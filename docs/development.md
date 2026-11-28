@@ -4,7 +4,7 @@ Practical routes through this repository: getting it running, the verification l
 
 ## Set up and run
 
-Install Rust. On Windows that is all the desktop app needs: the MSVC build tools and a Windows SDK come with the Rust installer's prerequisites. On Linux, install what gpui links against (the list is the `Install gpui system dependencies` step in `.github/workflows/ci.yml`), and a Vulkan driver to open a window. On macOS without full Xcode, add `--features runtime-shaders`, which compiles gpui's shaders when the app starts instead of at build time.
+Install Rust. On Windows, that means the MSVC toolchain with the Visual Studio C++ build tools and a Windows SDK, which a release build also uses to compile gpui's shaders. On Linux, install what gpui links against (the list is the `Install gpui system dependencies` step in `.github/workflows/ci.yml`), and a Vulkan driver to open a window. On macOS without full Xcode, add `--features runtime-shaders`, which compiles gpui's shaders when the app starts instead of at build time.
 
 ```bash
 cargo run --manifest-path src-tauri/Cargo.toml
@@ -112,6 +112,8 @@ The target desktops are Citrix virtual machines that may draw without a graphics
 `scripts/package-windows.ps1` builds the release executables and both Windows installers into `src-tauri/target/release/bundle/`: the per-user NSIS installer (`windows/installer.nsi`) and the machine-wide MSI (`windows/installer.wxs`). It needs NSIS and the WiX Toolset 3 beside the Rust toolchain. CI runs it on every push and keeps the installers as the `windows-application-bundles` artifact.
 
 Both installers keep the install folder, registry keys, and upgrade code of the 0.2 releases, so they upgrade those installs in place. Change one of those only with a plan for the copies already on people's PCs.
+
+`scripts/package-macos.sh` builds `Agent Plugins.app` into `src-tauri/target/release/bundle/macos/`, signed ad hoc. There is no Linux package; run the binary from `target/release`.
 
 ## Work on the marketplace server
 

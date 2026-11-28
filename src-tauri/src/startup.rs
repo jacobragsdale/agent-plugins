@@ -1668,21 +1668,20 @@ fn live_executable_extensions() -> Vec<String> {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && may_execute(&metadata))
+}
+
+/// Unix marks programs with a permission bit; Windows goes by the name.
+#[cfg(unix)]
+fn may_execute(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn may_execute(_metadata: &fs::Metadata) -> bool {
+    true
 }
 
 fn live_system_proxy() -> Option<SystemProxy> {

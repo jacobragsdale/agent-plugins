@@ -226,7 +226,12 @@ impl Workspace {
             return;
         };
         self.revealing = None;
-        self.list.scroll_to_reveal_item(row);
+        // To the top of the list, which needs no measuring: the rows between
+        // here and there have not been laid out yet.
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
         self.highlighted = Some(id.to_string());
         self.highlight_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HIGHLIGHT).await;
@@ -850,7 +855,12 @@ impl Workspace {
         let store = self.store.read(cx);
         let syncing = store.syncing();
         let message = |text: SharedString| div().text_color(theme::muted()).child(text);
-        let body = catalog_body(state, store.offline_hint(), self.filters.filtering());
+        let body = match catalog_body(state, store.offline_hint(), self.filters.filtering()) {
+            // The first check is still running: nothing is listed yet, which
+            // is not the same as nothing being published.
+            CatalogBody::Empty { offline: false, .. } if syncing => CatalogBody::Loading,
+            body => body,
+        };
         let no_matches = no_matches_text(
             &self.filters.query,
             self.filters.drift_only,
