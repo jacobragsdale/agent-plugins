@@ -100,24 +100,79 @@ pub(crate) fn claim(link: Option<&str>) -> Claim {
 }
 
 fn hand_over(name: &str, link: Option<&str>) -> bool {
-    // The first instance may still be starting; give it a moment to listen.
+    // The first instance may still be starting, or busy with another launch;
+    // give it a moment.
+    let mut unanswered = 0;
     for _ in 0..10 {
         let connected = name
             .to_ns_name::<GenericNamespaced>()
             .and_then(Stream::connect);
-        if let Ok(mut stream) = connected {
-            let sent =
-                writeln!(stream, "{}", link.unwrap_or_default()).and_then(|()| stream.flush());
-            return sent.is_ok();
+        match connected {
+            Ok(mut stream) => {
+                let sent =
+                    writeln!(stream, "{}", link.unwrap_or_default()).and_then(|()| stream.flush());
+                return sent.is_ok();
+            }
+            // Nobody is listening behind the name. On macOS that is how every
+            // start after the first finds it: the name is a file, which
+            // outlives the app. Waiting out the full second here would add
+            // that second to each of those starts.
+            Err(error) if nobody_listens(&error) => {
+                unanswered += 1;
+                if unanswered == 3 {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+fn nobody_listens(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionRefused | ErrorKind::NotFound
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gives_up_at_once_on_a_name_nobody_listens_behind() {
+        let started = std::time::Instant::now();
+        assert!(!hand_over("agent-plugins-test-nobody-listens", None));
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_later_launch_reaches_the_first() {
+        // Not the real name: an Agent Plugins running on this computer has that.
+        let name = format!("agent-plugins-test-{}", std::process::id());
+        let listener = ListenerOptions::new()
+            .name(
+                name.as_str()
+                    .to_ns_name::<GenericNamespaced>()
+                    .expect("name"),
+            )
+            .create_sync()
+            .expect("listener");
+        let later = std::thread::spawn({
+            let name = name.clone();
+            move || hand_over(&name, Some("agent-plugins://open/sam/review"))
+        });
+        let connection = listener.incoming().next().expect("launch").expect("stream");
+        let mut line = String::new();
+        BufReader::new(connection)
+            .read_line(&mut line)
+            .expect("line");
+        assert_eq!(line.trim(), "agent-plugins://open/sam/review");
+        assert!(later.join().expect("later launch"));
+    }
 
     #[test]
     fn names_the_channel_for_one_person_in_one_session() {

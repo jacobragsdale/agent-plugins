@@ -274,8 +274,10 @@ mod tests {
 
     #[test]
     fn captures_streams_and_closes_stdin() {
+        // Long enough for PowerShell to start on a busy build machine, where
+        // it has taken more than five seconds.
         let output =
-            run(capture_command(), "capture", Duration::from_secs(5)).expect("process output");
+            run(capture_command(), "capture", Duration::from_secs(60)).expect("process output");
         assert!(output.status.success());
         assert_eq!(output.stdout, b"stdout");
         assert_eq!(output.stderr, b"stderr");
