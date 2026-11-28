@@ -3,15 +3,9 @@
 //! its own window before it changes anything, because any web page can open
 //! one.
 
-use serde::Serialize;
-use std::sync::Mutex;
-
 pub(crate) const SCHEME: &str = "agent-plugins";
-/// Tells the window a link is waiting; it answers with `take_pending_link`.
-pub(crate) const EVENT: &str = "deep-link";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeepLinkKind {
     /// Install a package or bundle, or one component of a package.
     Install,
@@ -19,8 +13,7 @@ pub(crate) enum DeepLinkKind {
     Open,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeepLink {
     pub(crate) kind: DeepLinkKind,
     pub(crate) namespace: String,
@@ -69,32 +62,11 @@ pub(crate) fn parse(url: &str) -> Option<DeepLink> {
     })
 }
 
-/// The first argument that is a link: Windows passes the URL as its own
-/// argument, after the executable.
-pub(crate) fn from_args<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Option<DeepLink> {
-    args.into_iter().find_map(|arg| parse(arg.as_ref()))
-}
-
 /// True when `arg` is meant as a link, valid or not, so the command line hands
 /// it to the window instead of calling it an unknown command.
 pub(crate) fn looks_like_link(arg: &str) -> bool {
     arg.get(..SCHEME.len() + 1)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&format!("{SCHEME}:")))
-}
-
-static PENDING: Mutex<Option<DeepLink>> = Mutex::new(None);
-
-/// Holds the latest link until the window takes it. A newer link replaces one
-/// that is still waiting, so a page cannot stack up dialogs.
-pub(crate) fn set_pending(link: DeepLink) {
-    *PENDING.lock().unwrap_or_else(|error| error.into_inner()) = Some(link);
-}
-
-pub(crate) fn take_pending() -> Option<DeepLink> {
-    PENDING
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take()
 }
 
 #[cfg(test)]
@@ -123,13 +95,6 @@ mod tests {
         );
         assert_eq!(
             parse("Agent-Plugins://OPEN/jacob/review"),
-            Some(link(Open, "jacob", "review", None))
-        );
-        assert_eq!(
-            from_args([
-                "C:\\Apps\\agent-plugins.exe",
-                "agent-plugins://open/jacob/review"
-            ]),
             Some(link(Open, "jacob", "review", None))
         );
     }
@@ -161,13 +126,5 @@ mod tests {
         assert!(looks_like_link("AGENT-PLUGINS://nonsense"));
         assert!(!looks_like_link("--background"));
         assert!(!looks_like_link("agent"));
-    }
-
-    #[test]
-    fn a_newer_link_replaces_one_still_waiting() {
-        set_pending(link(DeepLinkKind::Install, "jacob", "one", None));
-        set_pending(link(DeepLinkKind::Install, "jacob", "two", None));
-        assert_eq!(take_pending().map(|link| link.id), Some("two".to_string()));
-        assert_eq!(take_pending(), None);
     }
 }

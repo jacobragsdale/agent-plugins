@@ -1,4 +1,5 @@
-//! Application and IPC DTOs. Commands serialize these; they do not own use-case logic.
+//! What the application layer hands the window and the command line: plain
+//! data, with no use-case logic of its own.
 
 use crate::agent_profiles::AgentProfileState;
 use crate::catalog::CatalogError;
@@ -389,34 +390,13 @@ pub(crate) struct BulkResult {
     pub(crate) backup_paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub(crate) enum ScheduledSync {
-    Updated { state: Box<AppState> },
-    Failed { error: crate::ipc_error::IpcError },
-}
-
-impl ScheduledSync {
-    pub(crate) fn from_result(result: Result<AppState, String>) -> Self {
-        match result {
-            Ok(state) => Self::Updated {
-                state: Box::new(state),
-            },
-            Err(message) => Self::Failed {
-                error: message.into(),
-            },
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
+/// A realistic offline state with every status the window draws, a stale
+/// and an errored source, and the report of the last good sync. The window's
+/// tests use it, and a debug build shows it with `AGENT_PLUGINS_SAMPLE=1`.
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod sample {
     use super::*;
 
-    const FIXTURE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../src/ipc/fixtures/app-state.json"
-    );
     const OFFICIAL_URL: &str = "https://marketplace.ragsdale.dev/api/sources/official/archive";
     const DATA_URL: &str = "https://marketplace.ragsdale.dev/api/sources/team-data/archive";
 
@@ -494,9 +474,7 @@ mod tests {
         }
     }
 
-    /// A realistic offline state: every status the window draws, a stale and
-    /// an errored source, and the auto-update report of the last good sync.
-    fn fixture_state() -> AppState {
+    pub(crate) fn state() -> AppState {
         use crate::agent_profiles::TargetId;
         use crate::preflight::{CheckStatus, PreflightCheck, PreflightReport, Remediation};
         use crate::resource::CapabilityResult;
@@ -788,30 +766,11 @@ mod tests {
             log_path: Some(text("C:\\Users\\sam\\AppData\\Local\\agent-plugins\\agent-plugins.log")),
         }
     }
+}
 
-    /// The window's contract test parses this file. Regenerate with
-    /// `UPDATE_FIXTURES=1 cargo test --manifest-path src-tauri/Cargo.toml app_state_fixture`,
-    /// then `pnpm exec prettier --write src/ipc/fixtures/app-state.json`; the
-    /// comparison is by value, so Prettier's layout does not matter.
-    #[test]
-    fn app_state_fixture_matches_the_checked_in_contract() {
-        let state = fixture_state();
-        if std::env::var_os("UPDATE_FIXTURES").is_some_and(|value| value == "1") {
-            // From the struct, not a `Value`, so fields keep their declared order.
-            let mut text = serde_json::to_string_pretty(&state).expect("json");
-            text.push('\n');
-            std::fs::write(FIXTURE, text).expect("write fixture");
-            return;
-        }
-        let generated = serde_json::to_value(&state).expect("json");
-        let checked_in: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(FIXTURE).expect("read fixture"))
-                .expect("parse fixture");
-        assert!(
-            generated == checked_in,
-            "{FIXTURE} is out of date; rerun this test with UPDATE_FIXTURES=1"
-        );
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn app_state_json_includes_catalog_fields() {

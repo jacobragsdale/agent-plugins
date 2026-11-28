@@ -9,9 +9,9 @@ use crate::agent_profiles::{AgentProfile, TargetId};
 use crate::app_state::{AppState, AutoUpdateReport, BulkAction};
 use crate::application::{self, RuntimeState};
 use crate::catalog::CatalogComponent;
+use crate::failure::{Failure, FailureKind};
 use crate::host_identity;
 use crate::install::ItemStatus;
-use crate::ipc_error::{IpcError, IpcErrorKind};
 use crate::marketplace;
 use crate::staging::{scan_for_secrets, stage_tree, zip_tree, StageRequest};
 use reqwest::blocking::multipart::{Form, Part};
@@ -72,7 +72,7 @@ fn exit_code(message: &str) -> i32 {
         EXIT_NEEDS_APPROVAL
     } else if NOT_FOUND.iter().any(|marker| message.contains(marker)) {
         EXIT_NOT_FOUND
-    } else if IpcError::from(message.to_string()).kind == IpcErrorKind::Offline
+    } else if Failure::from(message.to_string()).kind == FailureKind::Offline
         || crate::artifact::is_unreachable(message)
     {
         // A server that accepted the connection but never answered was not reached either.

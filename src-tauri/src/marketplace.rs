@@ -1301,8 +1301,8 @@ mod tests {
             "{message}"
         );
         assert_eq!(
-            crate::ipc_error::IpcError::from(message).kind,
-            crate::ipc_error::IpcErrorKind::NeedsUser
+            crate::failure::Failure::from(message).kind,
+            crate::failure::FailureKind::NeedsUser
         );
     }
 

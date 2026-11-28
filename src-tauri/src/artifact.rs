@@ -989,8 +989,8 @@ mod tests {
         assert!(is_connect_failure(&error));
         assert!(is_unreachable(&error));
         assert_eq!(
-            crate::ipc_error::IpcError::from(error).kind,
-            crate::ipc_error::IpcErrorKind::Offline
+            crate::failure::Failure::from(error).kind,
+            crate::failure::FailureKind::Offline
         );
     }
 }

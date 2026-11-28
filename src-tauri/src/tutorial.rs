@@ -380,7 +380,7 @@ fn hand_over(mut command: Command, home: &Path) -> Result<(), String> {
 /// Opens `link` with the app registered for it.
 #[cfg(feature = "app")]
 fn open_link(link: &str) -> Result<(), String> {
-    tauri_plugin_opener::open_url(link, None::<&str>).map_err(|error| error.to_string())
+    open::that_detached(link).map_err(|error| error.to_string())
 }
 
 #[cfg(not(feature = "app"))]
