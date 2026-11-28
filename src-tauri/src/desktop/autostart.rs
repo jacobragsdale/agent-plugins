@@ -79,9 +79,10 @@ pub(crate) fn apply_default() -> bool {
             }
             wanted
         }
-        // Written again so an entry from an older version, or one that names
-        // a copy since moved, points at this program.
-        Some(true) | None if enabled => {
+        // On Windows the entry is a command line. Written again, so one an
+        // older version left unquoted, or one that names a copy since moved,
+        // runs this program.
+        Some(true) | None if enabled && cfg!(windows) => {
             if let Err(error) = set_enabled(true) {
                 eprintln!("{error}");
             }
