@@ -12,11 +12,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 crate="$root/src-tauri"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate/Cargo.toml" | head -n 1)
 
-# gpui compiles its shaders with the Metal toolchain, which full Xcode has
-# and the Command Line Tools alone do not. Without it, compile them when the
-# app starts.
+# gpui compiles its shaders with the Metal toolchain, a separate Xcode
+# download that the Command Line Tools alone do not have. Without it, compile
+# the shaders when the app starts.
 features=""
-if ! xcrun -f metal >/dev/null 2>&1; then
+if ! xcrun metal --version >/dev/null 2>&1; then
   features="--features runtime-shaders"
 fi
 
