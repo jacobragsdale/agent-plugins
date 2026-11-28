@@ -4,7 +4,6 @@ website/.angular
 website/dist
 dist
 src-tauri/target
-src-tauri/gen
 server/**/bin
 server/**/obj
 server/**/TestResults

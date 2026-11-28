@@ -1060,3 +1060,189 @@ impl Render for Workspace {
             .children(modals.collect::<Vec<_>>())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_state::sample;
+    use crate::ui::catalog::Row;
+    use futures::FutureExt;
+    use gpui::{TestAppContext, VisualTestContext, WindowHandle};
+
+    fn open(cx: &mut TestAppContext) -> WindowHandle<Workspace> {
+        cx.update(crate::ui::bind_keys);
+        let store = cx.new(|cx| {
+            let mut store = Store::new(None);
+            store.apply_state(sample::state(), cx);
+            store
+        });
+        let window = cx.add_window(|window, cx| {
+            let workspace = Workspace::new(store, None, window, cx);
+            window.focus(&workspace.focus);
+            workspace
+        });
+        cx.run_until_parked();
+        window
+    }
+
+    fn review() -> Confirm {
+        Confirm {
+            title: "Reset",
+            message: "Uninstall every package?".to_string(),
+            ok: "Reset",
+            danger: true,
+        }
+    }
+
+    #[gpui::test]
+    fn lists_the_catalog_and_narrows_it_as_the_person_types(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        window
+            .update(&mut cx, |workspace, window, cx| {
+                assert_eq!(workspace.catalog.rows[0], Row::Tutorial);
+                assert_eq!(workspace.catalog.matches, 9);
+                assert_eq!(workspace.list.item_count(), workspace.catalog.rows.len());
+                window.focus(&workspace.search.focus_handle(cx));
+            })
+            .expect("window");
+        cx.run_until_parked();
+        cx.simulate_input("sql help");
+        window
+            .update(&mut cx, |workspace, _, _| {
+                assert_eq!(workspace.filters.query, "sql help");
+                assert_eq!(workspace.catalog.matches, 1);
+                assert_eq!(workspace.list.item_count(), workspace.catalog.rows.len());
+            })
+            .expect("window");
+        // Backspace is the field's own key; the catalog follows every edit.
+        cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+        window
+            .update(&mut cx, |workspace, _, _| {
+                assert_eq!(workspace.filters.query, "sql");
+                assert!(workspace.catalog.matches >= 1);
+            })
+            .expect("window");
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_top_dialog_and_answers_no(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let answer = window
+            .update(&mut cx, |workspace, window, cx| {
+                workspace.open_status(window, cx);
+                let answer = workspace.confirm(review(), window, cx);
+                assert_eq!(workspace.modals.len(), 2);
+                answer
+            })
+            .expect("window");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            answer.now_or_never(),
+            Some(Ok(false)),
+            "closing a question is a no"
+        );
+        window
+            .update(&mut cx, |workspace, window, cx| {
+                assert_eq!(workspace.modals.len(), 1, "only the question closed");
+                let status = workspace.modals[0].focus.clone();
+                assert!(
+                    status.contains_focused(window, cx),
+                    "the keyboard is back in the dialog underneath"
+                );
+            })
+            .expect("window");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |workspace, _, _| {
+                assert!(workspace.modals.is_empty())
+            })
+            .expect("window");
+    }
+
+    #[gpui::test]
+    fn tab_stays_inside_the_open_dialog(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        window
+            .update(&mut cx, |workspace, window, cx| {
+                drop(workspace.confirm(review(), window, cx));
+            })
+            .expect("window");
+        cx.run_until_parked();
+        for _ in 0..7 {
+            cx.simulate_keystrokes("tab");
+            window
+                .update(&mut cx, |workspace, window, cx| {
+                    let dialog = workspace.modals[0].focus.clone();
+                    assert!(dialog.contains_focused(window, cx), "Tab left the dialog");
+                })
+                .expect("window");
+        }
+        cx.simulate_keystrokes("shift-tab");
+        window
+            .update(&mut cx, |workspace, window, cx| {
+                assert!(workspace.modals[0].focus.contains_focused(window, cx));
+                assert!(
+                    crate::ui::widgets::keyboard_in_use(cx),
+                    "Tab turns the focus ring on"
+                );
+            })
+            .expect("window");
+    }
+
+    #[gpui::test]
+    fn revealing_a_card_clears_what_hid_it(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        window
+            .update(&mut cx, |workspace, _, cx| {
+                workspace.search_for("zebra", cx);
+                assert_eq!(workspace.catalog.matches, 0);
+                workspace.show_drift(cx);
+                assert_eq!(
+                    workspace.catalog.matches, 1,
+                    "only the package changed on this computer"
+                );
+                workspace.reveal("official/review", cx);
+                assert_eq!(workspace.filters, Filters::default());
+                assert_eq!(workspace.highlighted.as_deref(), Some("official/review"));
+                assert_eq!(workspace.revealing, None);
+            })
+            .expect("window");
+        // The outline fades on its own.
+        cx.executor()
+            .advance_clock(HIGHLIGHT + Duration::from_millis(100));
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |workspace, _, _| {
+                assert_eq!(workspace.highlighted, None)
+            })
+            .expect("window");
+    }
+
+    #[test]
+    fn words_a_failed_check_for_the_person_not_the_administrator() {
+        let check = |id: &str| PreflightCheck {
+            id: id.to_string(),
+            group: String::new(),
+            title: "Ledger".to_string(),
+            status: CheckStatus::Fail,
+            detail: "It is damaged.".to_string(),
+            remediation: None,
+            blocking: false,
+            duration_millis: 0,
+        };
+        assert!(plain_problem(&check("auth.ticket")).starts_with("Can't sign you in"));
+        assert!(plain_problem(&check("host.dns")).starts_with("Can't reach the marketplace"));
+        assert!(plain_problem(&check("host.tls")).contains("certificate"));
+        assert_eq!(
+            plain_problem(&check("agents.ledger")),
+            "Ledger: It is damaged."
+        );
+    }
+}

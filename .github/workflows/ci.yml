@@ -17,43 +17,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - name: Install Tauri system dependencies
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # What gpui links against on Linux: fontconfig for fonts, and the X11
+      # and Wayland client libraries. It loads Vulkan when a window opens,
+      # which the tests never do.
+      - name: Install gpui system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf
+            libfontconfig-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
 
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - run: pnpm test
-      - run: pnpm format:check
-      - run: pnpm build
-      # The web portal (website/) ships inside the marketplace server image, so
-      # one platform is enough; root format:check already covers its files.
-      - name: Check the web portal
-        if: runner.os == 'Linux'
-        run: |
-          pnpm --filter website lint
-          pnpm --filter website test
-          pnpm --filter website build
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -62,11 +47,13 @@ jobs:
       # builds, compiling and lint-clean too.
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features tools --bins -- -D warnings
 
-      - name: Build Windows application bundles
+      # NSIS and the WiX Toolset 3 come with the runner image.
+      - name: Build Windows installers
         if: runner.os == 'Windows'
-        run: pnpm tauri build
+        shell: pwsh
+        run: scripts/package-windows.ps1
 
-      - name: Upload Windows application bundles
+      - name: Upload Windows installers
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -82,11 +69,32 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-native-qa-tests
-          path: |
-            src-tauri/target/debug/deps/agent_plugins_lib-*.exe
-            src-tauri/target/debug/WebView2Loader.dll
+          path: src-tauri/target/debug/deps/agent_plugins_lib-*.exe
           if-no-files-found: error
           retention-days: 7
+
+  portal:
+    name: Web portal
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      # Prettier covers the whole repository: the portal, the docs, and the
+      # workflow files.
+      - run: pnpm format:check
+      - run: pnpm --filter website lint
+      - run: pnpm --filter website test
+      - run: pnpm --filter website build
 
   server:
     name: Marketplace server

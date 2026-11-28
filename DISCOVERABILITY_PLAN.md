@@ -3,6 +3,7 @@
 **Status:** Part 1 ready to implement; Part 2 deferred<br>
 **Date:** 2026-10-10<br>
 **Written against:** upstream commit `db77bc5` (version 0.2.2)<br>
+**Since then:** upstream's desktop window was rewritten in Rust on gpui ([ADR 0009](docs/decisions/0009-gpui-desktop-window.md)), so `src/` (React) and the IPC layer no longer exist there. Paths and symbols below are those of the commit named above; the upstream equivalents are under `src-tauri/src/ui/` (see [the codebase map](docs/codebase-map.md#the-desktop-app)).<br>
 **For:** an agent working in the internal (work) fork of this repository
 
 The marketplace will hold hundreds to thousands of skills. Today the desktop app lists every space alphabetically with every card on the page, so a person scrolls past everyone else's skills to reach their own, and search only helps someone who already knows a name.

@@ -1,7 +1,7 @@
 # Build from the repository root so the Rust validator and the .NET API share one context:
 #   docker build -f server/Dockerfile -t marketplace-api .
 #
-# Stage 1 builds `validate-source` without the Tauri feature, so no GTK or WebKit.
+# Stage 1 builds `validate-source` without the desktop app, so no windowing libraries.
 # Stage 2 builds the Angular portal (website/). Stage 3 publishes the API. Stage 4
 # is the runtime: ASP.NET plus Kerberos client libraries for Negotiate on Linux, the
 # validator under /app/bin, and the portal and JSON Schemas under /app/wwwroot.
@@ -9,7 +9,7 @@
 FROM rust:1-bookworm AS validator
 WORKDIR /build
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
-COPY src-tauri/build.rs src-tauri/windows-app-manifest.xml ./src-tauri/
+COPY src-tauri/build.rs ./src-tauri/
 COPY src-tauri/src ./src-tauri/src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/src-tauri/target \
@@ -20,7 +20,6 @@ FROM node:22-bookworm-slim AS web
 WORKDIR /build
 RUN npm install --global pnpm@11.9.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY patches ./patches
 COPY website/package.json ./website/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter website --ignore-scripts

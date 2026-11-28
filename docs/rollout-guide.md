@@ -128,12 +128,16 @@ downloads/
 
 Two installers are built for every release:
 
-| Installer                         | Installs for                                                                                               | Silent command                                                                    |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `Agent Plugins_<v>_x64-setup.exe` | The current user, in `%LOCALAPPDATA%\Agent Plugins`. Needs no admin rights.                                | `"Agent Plugins_0.3.0_x64-setup.exe" /S`                                          |
-| `Agent Plugins_<v>_x64_en-US.msi` | Every user when run elevated; the current user with `ALLUSERS=""`. Suits Intune and Configuration Manager. | `msiexec /i "Agent Plugins_0.3.0_x64_en-US.msi" /qn` (add `ALLUSERS=""` per user) |
+| Installer                         | Installs for                                                                                                                                          | Silent command                                       |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `Agent Plugins_<v>_x64-setup.exe` | The current user, in `%LOCALAPPDATA%\Agent Plugins`. Needs no admin rights.                                                                           | `"Agent Plugins_0.3.0_x64-setup.exe" /S`             |
+| `Agent Plugins_<v>_x64_en-US.msi` | Every user of the computer, in `C:\Program Files\Agent Plugins`. Needs admin rights. Suits Intune, Configuration Manager, and virtual desktop images. | `msiexec /i "Agent Plugins_0.3.0_x64_en-US.msi" /qn` |
 
-The app needs the Microsoft Edge WebView2 Runtime. Windows 11 includes it. On Windows 10, the installers download it during setup, which fails on a PC without internet access; deploy the WebView2 Evergreen Standalone Installer first.
+The app needs nothing else installed: no browser runtime and no .NET. It draws with DirectX 11, and on a computer or virtual desktop without a graphics card Windows renders it in software.
+
+Either installer replaces a 0.2 install of the same kind in place. To install for one person, use the `.exe`; the MSI is machine-wide only. Each person's own settings (the `agent-plugins` command on their PATH, the link handler, Launch at Login) are made by the app the first time that person runs it, whichever installer put it there.
+
+On a virtual desktop host, each signed-in person runs their own copy in the tray. A copy that sits hidden there costs no drawing and a few megabytes of working memory.
 
 ### Point it at your marketplace
 

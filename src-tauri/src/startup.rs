@@ -1000,9 +1000,17 @@ const LAUNCH_DEFAULT_MARKER: &str = "launch-at-login-default";
 const LAUNCH_DEFAULT_KEY: &str = r"Software\Agent Plugins";
 #[cfg(windows)]
 const LAUNCH_DEFAULT_VALUE: &str = "LaunchAtLoginDefaultApplied";
-/// The Run value the autostart plugin writes: the product name.
+/// The Run value Launch at Login writes: the product name.
 #[cfg(windows)]
 const RUN_VALUE_NAME: &str = "Agent Plugins";
+/// The identity Windows files the app's notifications and taskbar button
+/// under. The app registers it for the person when it starts.
+#[cfg(windows)]
+pub(crate) const APP_USER_MODEL_ID: &str = "dev.jacobragsdale.agentplugins";
+/// Where an app without a package tells Windows its name and icon.
+#[cfg(windows)]
+pub(crate) const APP_USER_MODEL_KEY: &str =
+    r"Software\Classes\AppUserModelId\dev.jacobragsdale.agentplugins";
 
 pub(crate) fn launch_default_applied(paths: &crate::paths::SystemPaths) -> bool {
     #[cfg(windows)]
@@ -1053,6 +1061,7 @@ pub(crate) fn forget_launch_at_login(paths: &crate::paths::SystemPaths) {
                 let _ = key.delete_value(value);
             }
         }
+        let _ = hkcu.delete_subkey_all(APP_USER_MODEL_KEY);
     }
     let _ = fs::remove_file(paths.app_data().join(LAUNCH_DEFAULT_MARKER));
 }

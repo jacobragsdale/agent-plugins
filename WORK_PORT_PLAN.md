@@ -25,7 +25,7 @@ There are three deliverables, and they come from one repository:
 
 | Deliverable                                                                                                                                                                                                                              | Source                                               | Built where                                 | Runs where                          |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------- | ----------------------------------- |
-| **Desktop app**: Tauri 2 (Rust in `src-tauri/`, React in `src/`). Ships as an NSIS `.exe` (per user) and an `.msi`. The installers also carry a console twin, `agent-plugins.com`, for the CLI.                                          | `src-tauri/`, `src/`                                 | Jacob's Windows workstation                 | Employee Windows PCs                |
+| **Desktop app**: Rust in `src-tauri/`, with a gpui window (no web view, no Node build). Ships as an NSIS `.exe` (per user) and an `.msi` (every user). The installers also carry a console twin, `agent-plugins.com`, for the CLI.       | `src-tauri/`                                         | Jacob's Windows workstation                 | Employee Windows PCs                |
 | **Marketplace server**: .NET 10 API, one container image. The image also holds the **Angular portal** (`website/`, served at `/`) and the Rust **`validate-source`** binary, which the API runs on every upload.                         | `server/`, `website/`, `src-tauri/` (validator only) | Azure DevOps pipeline (`server/Dockerfile`) | AKS                                 |
 | **Backing services**: PostgreSQL 16 holds the index, sharing, teams, usage, and the generated archives. A **blob store** holds every published version, immutably. Kerberos accepts Windows sign-in. `/downloads` serves the installers. | none                                                 | none                                        | Managed PostgreSQL, Artifactory, AD |
 
@@ -99,7 +99,7 @@ Fill this in during Phase 0 and keep it up to date. Every `<PLACEHOLDER>` in thi
 | Official publishers (accounts that may publish to `official`)                                                                                      |       |                    |
 | rangular: npm package name, version, the Angular versions it supports, the IdP it uses, token type, and which claim identifies the user            |       |                    |
 | Code-signing: Authenticode certificate (PFX, cert store, HSM, Azure Key Vault, Trusted Signing)?                                                   |       |                    |
-| Tauri updater key (minisign): does it exist, and is it wanted? (see §10.4)                                                                         |       |                    |
+| In-app auto-update: is it wanted? The app has none today (see §10.4)                                                                               |       |                    |
 | Can PCs reach `github.com` release downloads? (the app downloads `uv` from there)                                                                  |       |                    |
 | Teams/Slack webhook for admin notifications (optional)                                                                                             |       |                    |
 | Entra tenant ID, and who can create app registrations                                                                                              |       |                    |
@@ -175,7 +175,7 @@ Ask Jacob:
 
 **D5. Installer hosting.** Recommended: installers live in `<INSTALLERS_REPO>`, and an init container copies the current version into the pod at start (§7.4). The alternative is an Azure Files PVC mounted at `/srv/downloads`.
 
-**D6. Signing.** See §10.4. Is the key Jacob has a Tauri updater key (minisign) or an Authenticode code-signing certificate?
+**D6. Signing.** See §10.4. Is the key Jacob has an Authenticode code-signing certificate? That is the only kind the installers use.
 
 **Checkpoint 0:** every row of the Facts table is filled or marked "ask Jacob", and D1–D6 are answered.
 
@@ -228,9 +228,9 @@ Make each change as its own small commit.
    pub(crate) const MARKETPLACE_URL: &str = "https://<MARKETPLACE_FQDN>";
    ```
 
-   The `MarketplaceUrl` registry policy (`HKLM/HKCU\Software\Policies\AgentPlugins`) still overrides it, and debug builds honor `AGENT_PLUGINS_MARKETPLACE_URL`. The `ragsdale.dev` strings in `app_state.rs` and `src/ipc/fixtures/app-state.json` are test fixtures. Leave them alone, or the fixture test fails.
+   The `MarketplaceUrl` registry policy (`HKLM/HKCU\Software\Policies\AgentPlugins`) still overrides it, and debug builds honor `AGENT_PLUGINS_MARKETPLACE_URL`. The `ragsdale.dev` strings in `app_state.rs` are sample data for tests. Leave them alone.
 
-2. **App identifier.** **ASK** before changing this. In `src-tauri/tauri.conf.json`, `"identifier": "dev.jacobragsdale.agentplugins"` should become `com.<company>.agentplugins`. Change it now or never: the identifier names the app's data and WebView folders, so changing it after the fleet has installed the app orphans their state. Test PCs that have Jacob's personal build installed must uninstall it first. Both builds install into `%LOCALAPPDATA%\Agent Plugins`.
+2. **App identifier.** **ASK** before changing this. `dev.jacobragsdale.agentplugins` is the identity Windows files the app's notifications and taskbar button under (`APP_USER_MODEL_ID` and `APP_USER_MODEL_KEY` in `src-tauri/src/startup.rs`); it could become `com.<company>.agentplugins`. The installers' own identity is separate and must not change once the fleet has the app: the publisher key `jacobragsdale` and product name in `src-tauri/windows/installer.nsi`, and the `UpgradeCode` in `src-tauri/windows/installer.wxs`. Changing those makes a new product that installs beside the old one. Test PCs that have Jacob's personal build installed must uninstall it first. Both builds install into `%LOCALAPPDATA%\Agent Plugins`.
 3. **Metadata (optional).** Update `authors` in `src-tauri/Cargo.toml` and decide about `LICENSE` (MIT, © Jacob Ragsdale); that's Jacob's call. Replacing `ragsdale.dev` examples in `docs/` is cosmetic.
 4. **Portal CSP.** Only for Option B; see §4.3. The CSP is in `server/src/Marketplace.Api/Endpoints/PortalHosting.cs`.
 5. **`uv` download.** `src-tauri/src/startup.rs:~2022` downloads `uv` from `https://github.com/astral-sh/uv/releases/latest/download/...` on PCs that don't have it. MCP servers launched through `uvx` depend on it.
@@ -488,16 +488,10 @@ Create two pipelines, or one multi-stage file, following the house templates fou
 
 ### 6.1 CI (PR validation and `main`)
 
-**Job `app` (Rust and React).** Prefer a **Windows** agent. The desktop code has `cfg(windows)` paths that Linux clippy never compiles, and Windows needs no WebKit. If only Linux agents exist, install `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`, and make Jacob run the Windows gates locally before each release (§10.2).
+**Job `app` (Rust).** Prefer a **Windows** agent. The desktop code has `cfg(windows)` paths that Linux clippy never compiles, and Windows needs no extra packages. If only Linux agents exist, install `libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev`, and make Jacob run the Windows gates locally before each release (§10.2).
 
 ```text
-node 22, pnpm 11.9.0 (npm i -g pnpm@11.9.0), rust stable + clippy + rustfmt
-pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm lint
-pnpm test
-pnpm format:check
-pnpm build
+rust stable + clippy + rustfmt
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -507,7 +501,9 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --featur
 **Job `web` (Linux):**
 
 ```text
+node 22, pnpm 11.9.0 (npm i -g pnpm@11.9.0)
 pnpm install --frozen-lockfile
+pnpm format:check
 pnpm --filter website lint
 pnpm --filter website test
 pnpm --filter website build
@@ -724,9 +720,9 @@ The agent can prepare scripts. Jacob runs them.
 
 1. Visual Studio 2022 Build Tools with the **Desktop development with C++** workload (MSVC and a Windows 10/11 SDK).
 2. Rust via rustup, toolchain `stable-x86_64-pc-windows-msvc`, plus `clippy` and `rustfmt`. Set `RUSTUP_DIST_SERVER` if static.rust-lang.org is blocked.
-3. Node 22, and `npm i -g pnpm@11.9.0`.
+3. Node 22, and `npm i -g pnpm@11.9.0`. Only Prettier and the portal need them; the desktop app builds with cargo alone.
 4. The `.npmrc`, cargo config, and tokens from Phase 1, as user environment variables.
-5. **Bundler tools.** On its first `tauri build`, Tauri downloads NSIS, the `nsis_tauri_utils` plugin, and WiX 3.14 from GitHub into `%LOCALAPPDATA%\tauri\`. If GitHub is blocked, the build fails at bundling. Fix it by seeding `%LOCALAPPDATA%\tauri\NSIS` and `%LOCALAPPDATA%\tauri\WixTools314` from an allowed source (an Artifactory GitHub remote), or allow those downloads once.
+5. **Installer tools.** `scripts/package-windows.ps1` needs NSIS 3 (`makensis.exe`) and the WiX Toolset 3.14 (`candle.exe`, `light.exe`). Nothing is downloaded during the build: install both once, from the software center or an Artifactory remote, or unpack the WiX binaries zip anywhere and pass `-WixDir`.
 
 ### 10.2 Before a release
 
@@ -734,7 +730,7 @@ Run the full gates on Windows. These cover the `cfg(windows)` code that Linux CI
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm typecheck; pnpm lint; pnpm test; pnpm format:check
+pnpm format:check
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -745,33 +741,32 @@ cargo test --manifest-path src-tauri/Cargo.toml
 Set the new version `X.Y.Z` in all of these:
 
 - `package.json` (`version`)
-- `src-tauri/Cargo.toml` (`version`), then `cargo check` to refresh `Cargo.lock`
-- `src-tauri/tauri.conf.json` (`version`)
+- `src-tauri/Cargo.toml` (`version`), then `cargo check` to refresh `Cargo.lock`. The installers and the executable's version details read it from here.
 - `server/src/Marketplace.Api/Marketplace.Api.csproj` (`<Version>`), if the server changed too
 - `server/src/Marketplace.Api/appsettings.json` and the `MarketplaceOptions.cs` default `LatestVersion` (these are defaults only; the ConfigMap wins)
 - `server/releases/manifest.json` `release.version` (the development sample)
 
 ### 10.4 Signing: which key is which
 
-- **Tauri updater key** (minisign, `TAURI_SIGNING_PRIVATE_KEY`). This only signs update bundles for `tauri-plugin-updater`. **The app doesn't use the updater plugin**, so this key does nothing today. Updates reach PCs through the portal download page, Intune or ConfigMgr, and the `Client__LatestVersion` "new version available" notice. Adding in-app auto-update is a feature: the plugin, `plugins.updater.pubkey`, an endpoint serving `latest.json`, and `bundle.createUpdaterArtifacts: true`. **ASK** before building it.
-- **Authenticode code-signing certificate.** This is what SmartScreen, Defender, AppLocker, and WDAC check. If the company has one:
-  - Certificate in the Windows store: add to `src-tauri/tauri.windows.conf.json` under `bundle.windows`: `"certificateThumbprint": "<thumbprint>", "digestAlgorithm": "sha256", "timestampUrl": "<company or public RFC 3161 TSA>"`.
-  - Key Vault, Trusted Signing, or an HSM: use `"signCommand": "<tool> ... %1"` instead.
-  - **The console twin isn't signed by Tauri.** `agent-plugins-console.exe` is added by `windows/installer-hooks.nsh` and `windows/console-twin.wxs` straight from `target/release`, and it's installed as `agent-plugins.com`. Build in two steps so you can sign it in between:
+- **There is no updater key.** The app has no in-app updater. Updates reach PCs through the portal download page, Intune or ConfigMgr, and the `Client__LatestVersion` "new version available" notice. Adding in-app auto-update is a feature. **ASK** before building it.
+- **Authenticode code-signing certificate.** This is what SmartScreen, Defender, AppLocker, and WDAC check. If the company has one, sign the two executables before they are packaged, then the installers themselves:
 
-    ```powershell
-    pnpm tauri build --no-bundle
-    signtool sign /sha1 <thumbprint> /fd sha256 /tr <tsa> /td sha256 src-tauri\target\release\agent-plugins-console.exe
-    pnpm tauri bundle
-    ```
+  ```powershell
+  cargo build --release --manifest-path src-tauri\Cargo.toml --bin agent-plugins --bin agent-plugins-console
+  signtool sign /sha1 <thumbprint> /fd sha256 /tr <tsa> /td sha256 src-tauri\target\release\agent-plugins.exe src-tauri\target\release\agent-plugins-console.exe
+  pwsh scripts\package-windows.ps1 -SkipBuild
+  signtool sign /sha1 <thumbprint> /fd sha256 /tr <tsa> /td sha256 "src-tauri\target\release\bundle\nsis\Agent Plugins_<v>_x64-setup.exe" "src-tauri\target\release\bundle\msi\Agent Plugins_<v>_x64_en-US.msi"
+  ```
+
+  With Key Vault, Trusted Signing, or an HSM, use that tool in place of `signtool`. The uninstaller inside the `.exe` installer is written at build time and stays unsigned; sign it only if AppLocker or WDAC requires it, with NSIS's `!uninstfinalize`.
 
   - Afterwards, install the app and check that `Get-AuthenticodeSignature "$env:LOCALAPPDATA\Agent Plugins\*.exe","$env:LOCALAPPDATA\Agent Plugins\agent-plugins.com"` shows `Valid` for every file.
 
 ### 10.5 Build and publish
 
 ```powershell
-pnpm tauri build            # or the two-step signed build above
-$v   = (Get-Content src-tauri\tauri.conf.json | ConvertFrom-Json).version
+pwsh scripts\package-windows.ps1            # or the signed build above
+$v   = [regex]::Match((Get-Content src-tauri\Cargo.toml -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 $exe = "src-tauri\target\release\bundle\nsis\Agent Plugins_${v}_x64-setup.exe"
 $msi = "src-tauri\target\release\bundle\msi\Agent Plugins_${v}_x64_en-US.msi"
 $item = Get-Item -LiteralPath $exe
@@ -805,7 +800,7 @@ The agent should turn §10.5 into `scripts/publish-windows-release.ps1`, taking 
 
 Hand `docs/rollout-guide.md` §4 to whoever owns Intune or GPO, with these values filled in:
 
-- **Install.** The MSI via Intune or ConfigMgr (`msiexec /i "Agent Plugins_<v>_x64_en-US.msi" /qn`, and add `ALLUSERS=""` for a per-user install), or the NSIS `.exe` with `/S`. Deploy the WebView2 Evergreen runtime first on Windows 10 PCs without internet access.
+- **Install.** The MSI via Intune or ConfigMgr (`msiexec /i "Agent Plugins_<v>_x64_en-US.msi" /qn`, machine-wide, which is also what a virtual desktop image wants), or the NSIS `.exe` with `/S` for one person. The app needs no other runtime.
 - **Policy** under `HKLM\Software\Policies\AgentPlugins`:
   - `MarketplaceUrl = https://<MARKETPLACE_FQDN>`. Redundant after Phase 2, but it's harmless and lets IT move the server without a rebuild.
   - `LaunchAtLogin = 1`. Revocations and updates only happen while the app runs.
@@ -860,4 +855,4 @@ Keep this list current; it's the merge-conflict map for upstream syncs.
 - **Recursive deletes on Windows.** Use only `Remove-Item -LiteralPath <path> -Recurse -Force`, after asserting the resolved path is absolute and inside the expected parent. Never build `rd /s` or `rm -rf` from interpolated paths across shells.
 - **OpenAPI drift.** Any endpoint change needs `server/openapi.json` regenerated on port 5088 (`server/README.md`), or CI fails.
 - **Server tests.** Use `dotnet run --project server/tests/Marketplace.Api.Tests`; `dotnet test` fails on .NET 10 here. Set `MARKETPLACE_VALIDATOR` to a copied `validate-source` binary if Rust builds run at the same time.
-- **The Windows installer's per-user MSI** installs into `%LOCALAPPDATA%\Agent Plugins` regardless of `INSTALLDIR`, the same place as the NSIS build. Don't mix the two installers on one PC.
+- **Two installers, two places.** The MSI installs for every user into `C:\Program Files\Agent Plugins`; the NSIS `.exe` installs for one person into `%LOCALAPPDATA%\Agent Plugins`. Don't mix them on one PC: both would be installed, and each person's PATH and link handler would point at whichever copy ran last.

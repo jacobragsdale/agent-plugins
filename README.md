@@ -187,14 +187,14 @@ A shared Git repository of skills still leaves every person copying files into e
 
 ## What a rollout takes
 
-| Piece           | Requirement                                                                                                                                                                                                                                          |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server          | One container image (the .NET 10 API, the portal, and the validator) behind the company's reverse proxy or ingress, with TLS. Database migrations run when it starts.                                                                                |
-| Database        | PostgreSQL 16.                                                                                                                                                                                                                                       |
-| Package storage | An artifact repository with a generic repository and one service account. Artifact Keeper is supported out of the box; storage sits behind a four-method interface, so another repository needs one small class.                                     |
-| Sign-in         | An Active Directory service account with an SPN and a keytab.                                                                                                                                                                                        |
-| PCs             | Windows 10 or 11 with the WebView2 runtime, which Windows 11 includes. The per-user installer needs no admin rights, and an MSI suits Intune and Configuration Manager. Registry policies point the app at the server and keep it starting at login. |
-| Scale           | Designed for 50 users at launch and up to a few thousand, with search in the app sized for several thousand packages.                                                                                                                                |
+| Piece           | Requirement                                                                                                                                                                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server          | One container image (the .NET 10 API, the portal, and the validator) behind the company's reverse proxy or ingress, with TLS. Database migrations run when it starts.                                                                                                                                                           |
+| Database        | PostgreSQL 16.                                                                                                                                                                                                                                                                                                                  |
+| Package storage | An artifact repository with a generic repository and one service account. Artifact Keeper is supported out of the box; storage sits behind a four-method interface, so another repository needs one small class.                                                                                                                |
+| Sign-in         | An Active Directory service account with an SPN and a keytab.                                                                                                                                                                                                                                                                   |
+| PCs             | Windows 10 or 11, including virtual desktops; the window draws with DirectX 11 and needs no browser runtime. The per-user installer needs no admin rights, and a machine-wide MSI suits Intune, Configuration Manager, and virtual desktop images. Registry policies point the app at the server and keep it starting at login. |
+| Scale           | Designed for 50 users at launch and up to a few thousand, with search in the app sized for several thousand packages.                                                                                                                                                                                                           |
 
 [Roll out Agent Plugins in a company](docs/rollout-guide.md) walks through Kerberos, a production server, fleet policy, backups, and incident response.
 
@@ -213,7 +213,7 @@ A shared Git repository of skills still leaves every person copying files into e
 
 ## Status
 
-Agent Plugins is at version 0.2.2. The desktop app is built for Windows, and the marketplace server runs as a Linux container.
+Agent Plugins is at version 0.3.0. The desktop app is built for Windows, and the marketplace server runs as a Linux container.
 
 ## Documentation
 
@@ -242,7 +242,7 @@ Agent Plugins is at version 0.2.2. The desktop app is built for Windows, and the
 - [Source manifest](docs/manifest-reference.md) — `agent-plugins.json`, `SKILL.md`, and MCP document fields.
 - [Source repository](docs/source-repository-reference.md) — catalog document, locators, and identity.
 - [Target adapter contract](docs/adapter-contract.md) — pinned target mappings.
-- [Codebase map](docs/codebase-map.md) — what lives where, in Rust, React, and the server.
+- [Codebase map](docs/codebase-map.md) — what lives where, in the desktop app, the server, and the portal.
 
 ### Understand
 
@@ -256,30 +256,30 @@ Agent Plugins is at version 0.2.2. The desktop app is built for Windows, and the
 - [ADR 0006](docs/decisions/0006-web-portal-and-review.md) — the web portal and review before publishing.
 - [ADR 0007](docs/decisions/0007-self-service-marketplace.md) — self-service teams, sharing, owner review, bundles, and installing from the website.
 - [ADR 0008](docs/decisions/0008-primary-targets-and-connector-choices.md) — the primary apps, connector choices, and approvals that follow changes.
+- [ADR 0009](docs/decisions/0009-gpui-desktop-window.md) — the desktop window drawn with gpui instead of a web view.
 
 ## Develop
 
-Requirements: Rust, Node.js, pnpm, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/).
+Requirements: Rust. Node.js and pnpm are needed for the web portal and for Prettier.
 
 ```bash
-pnpm install
-pnpm tauri dev
+cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
 Run local verification before pushing:
 
 ```bash
-pnpm typecheck && pnpm lint && pnpm test && pnpm format:check && pnpm build
-pnpm --filter website lint && pnpm --filter website test && pnpm --filter website build
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features tools --bins -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets
+pnpm format:check
+pnpm --filter website lint && pnpm --filter website test && pnpm --filter website build
 ```
 
-`pnpm install` also configures the tracked pre-commit hook, which runs both formatting checks before each commit.
+`pnpm install` configures the tracked pre-commit hook, which runs both formatting checks before each commit.
 
-[How to work on Agent Plugins](docs/development.md) covers the rest: throwaway state with `AGENT_PLUGINS_QA_ROOT`, adding a target adapter, changing the manifest contract, regenerating the schemas, and building and testing the marketplace server in `server/`.
+[How to work on Agent Plugins](docs/development.md) covers the rest: what a Linux or macOS build needs, throwaway state with `AGENT_PLUGINS_QA_ROOT`, changing the window, adding a target adapter, changing the manifest contract, building the installers, and building and testing the marketplace server in `server/`.
 
 ## License
 

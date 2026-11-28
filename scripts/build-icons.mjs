@@ -3,9 +3,10 @@
 //   pnpm icons
 //
 // Writes assets/icon/*.svg (the readable sources), assets/icon/app-icon.png
-// (the 1024px master that `tauri icon` expands into the platform set),
-// src-tauri/icons/tray.png (the macOS menu bar template image), and the web
-// portal's website/public/icon.svg and og.png.
+// (the 1024px master), the desktop app's set in src-tauri/icons/ (icon.ico for
+// the Windows executable and installers, icon.icns for the macOS bundle,
+// icon.png, 32x32.png for the Linux tray, and tray.png, the macOS menu bar
+// template image), and the web portal's website/public/icon.svg and og.png.
 
 import { Resvg } from "@resvg/resvg-js";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -14,7 +15,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const assets = join(root, "assets", "icon");
-const trayOut = join(root, "src-tauri", "icons", "tray.png");
+const appIcons = join(root, "src-tauri", "icons");
+const trayOut = join(appIcons, "tray.png");
 const webPublic = join(root, "website", "public");
 
 // The mark: a chat bubble (the agent) with plug prongs (a plugin). Drawn on
@@ -68,14 +70,68 @@ function png(svg, width) {
   return new Resvg(svg, { fitTo: { mode: "width", value: width } }).render().asPng();
 }
 
+/** A Windows icon file: a directory of sizes, each stored as a PNG. */
+function ico(svg, sizes) {
+  const images = sizes.map((size) => ({ size, data: png(svg, size) }));
+  const header = Buffer.alloc(6 + 16 * images.length);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(images.length, 4);
+  let offset = header.length;
+  images.forEach(({ size, data }, index) => {
+    const entry = 6 + 16 * index;
+    // One byte each, where 0 stands for 256.
+    header.writeUInt8(size % 256, entry);
+    header.writeUInt8(size % 256, entry + 1);
+    header.writeUInt16LE(1, entry + 4);
+    header.writeUInt16LE(32, entry + 6);
+    header.writeUInt32LE(data.length, entry + 8);
+    header.writeUInt32LE(offset, entry + 12);
+    offset += data.length;
+  });
+  return Buffer.concat([header, ...images.map((image) => image.data)]);
+}
+
+/** A macOS icon file: tagged PNGs, the tag naming the size and scale. */
+function icns(svg) {
+  const entries = [
+    ["icp4", 16],
+    ["icp5", 32],
+    ["icp6", 64],
+    ["ic07", 128],
+    ["ic08", 256],
+    ["ic09", 512],
+    ["ic10", 1024],
+    ["ic11", 32],
+    ["ic12", 64],
+    ["ic13", 256],
+    ["ic14", 512]
+  ].map(([type, size]) => {
+    const data = png(svg, size);
+    const head = Buffer.alloc(8);
+    head.write(type, 0, "ascii");
+    head.writeUInt32BE(data.length + 8, 4);
+    return Buffer.concat([head, data]);
+  });
+  const head = Buffer.alloc(8);
+  head.write("icns", 0, "ascii");
+  head.writeUInt32BE(8 + entries.reduce((total, entry) => total + entry.length, 0), 4);
+  return Buffer.concat([head, ...entries]);
+}
+
 mkdirSync(assets, { recursive: true });
+mkdirSync(appIcons, { recursive: true });
 writeFileSync(join(assets, "app-icon.svg"), appIconSvg);
 writeFileSync(join(assets, "tray.svg"), traySvg);
 writeFileSync(join(assets, "app-icon.png"), png(appIconSvg, APP_SIZE));
 writeFileSync(trayOut, png(traySvg, TRAY_PX));
+writeFileSync(join(appIcons, "icon.png"), png(appIconSvg, 512));
+writeFileSync(join(appIcons, "32x32.png"), png(appIconSvg, 32));
+writeFileSync(join(appIcons, "icon.ico"), ico(appIconSvg, [16, 24, 32, 48, 64, 256]));
+writeFileSync(join(appIcons, "icon.icns"), icns(appIconSvg));
 writeFileSync(join(webPublic, "icon.svg"), appIconSvg);
 writeFileSync(join(webPublic, "og.png"), png(ogSvg, OG_W));
 
 console.log(`assets/icon/app-icon.png (${APP_SIZE}px)`);
+console.log("src-tauri/icons/icon.ico, icon.icns, icon.png, 32x32.png");
 console.log(`src-tauri/icons/tray.png (${TRAY_PX}px template)`);
 console.log("website/public/icon.svg, website/public/og.png");

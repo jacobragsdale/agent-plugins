@@ -37,7 +37,8 @@ pub(crate) fn show(window: &mut Window, cx: &mut App) {
 fn show_command(window: &Window, command: i32) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
-    let Ok(handle) = window.window_handle() else {
+    // gpui's own `window_handle` names the window; this is the system's handle.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     if let RawWindowHandle::Win32(handle) = handle.as_raw() {

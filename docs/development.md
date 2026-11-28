@@ -4,16 +4,15 @@ Practical routes through this repository: getting it running, the verification l
 
 ## Set up and run
 
-Install Rust, Node.js, pnpm, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/), then:
+Install Rust. On Windows that is all the desktop app needs: the MSVC build tools and a Windows SDK come with the Rust installer's prerequisites. On Linux, install what gpui links against (the list is the `Install gpui system dependencies` step in `.github/workflows/ci.yml`), and a Vulkan driver to open a window. On macOS without full Xcode, add `--features runtime-shaders`, which compiles gpui's shaders when the app starts instead of at build time.
 
 ```bash
-pnpm install
-pnpm tauri dev
+cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-`pnpm install` also configures the tracked pre-commit hook, which runs `prettier --check` and `cargo fmt --check` before every commit.
+The desktop app is the default `agent-plugins` binary. Passing a CLI verb as the first argument runs headless instead, so `cargo run --manifest-path src-tauri/Cargo.toml -- search` exercises the CLI without a window.
 
-The desktop app is the default `agent-plugins` binary. Passing a CLI verb as the first argument runs headless instead, so `cargo run --bin agent-plugins -- search` exercises the CLI without a window.
+Node.js and pnpm are needed only for the web portal and for Prettier, which formats every Markdown, YAML, and JSON file here. `pnpm install` also configures the tracked pre-commit hook, which runs `prettier --check` and `cargo fmt --check` before every commit.
 
 Work on the server needs the .NET 10 SDK and Docker; see [`server/README.md`](../server/README.md).
 
@@ -22,33 +21,33 @@ Work on the server needs the .NET 10 SDK and Docker; see [`server/README.md`](..
 Run what the change touched, and everything before you push:
 
 ```bash
-pnpm typecheck                                                    # both tsconfigs
-pnpm lint                                                         # eslint, zero warnings
-pnpm test                                                         # vitest
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features tools --bins -- -D warnings  # the validators, built without the desktop app
+cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 pnpm format:check
-pnpm build                                                        # typecheck + vite build
 pnpm --filter website lint                                        # the web portal
 pnpm --filter website test
 pnpm --filter website build
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
-cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features tools --bins -- -D warnings  # the validators, built without Tauri
-cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 ```
 
-`pnpm test` runs Vitest over the `*.test.ts` files under `src/`: the pure logic in `src/lib/` and `src/ipc/client.ts`, and the IPC contract, which parses the Rust-generated `src/ipc/fixtures/app-state.json` with the Zod schemas. Components have no tests; the behavior that decides what is written lives in Rust, so a change that matters there belongs in a Rust test.
-
 Rust tests build real trees in `tempfile` directories and drive the actual planner, executor, and ledger. Copy the shape from `src-tauri/src/application/project.rs`: build a `SystemPaths` under a temp root, write a source tree, `read_manifest_catalog`, then assert on what the code produced.
+
+The window's logic is tested the same way, in Rust. What a label says, which rows a search leaves, and what a failure turns into are pure functions with unit tests beside them (`ui/status.rs`, `ui/catalog.rs`, `ui/problem.rs`). The store and the workspace have `#[gpui::test]` tests, which run real views on gpui's test platform: no screen, a clock you advance by hand, and simulated keys. `app_state::sample::state()` is one state with every status in it; use it rather than building another.
 
 ## Run the app against throwaway state
 
 A debug build honours `AGENT_PLUGINS_QA_ROOT`, which relocates the home, config, data, and cache roots. It must be an absolute path strictly beneath the system temp directory — anything else is refused, so a mistake cannot point the app at a real home.
 
 ```bash
-AGENT_PLUGINS_QA_ROOT="$TMPDIR/agent-plugins-qa" pnpm tauri dev
+AGENT_PLUGINS_QA_ROOT="$TMPDIR/agent-plugins-qa" cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
 Release builds ignore it. Use it whenever a change writes files: it is the only way to exercise install, drift, rollback, and reset without touching your own agents.
+
+To see every card state at once without a marketplace, start a debug build with `AGENT_PLUGINS_SAMPLE=1`. It shows `app_state::sample::state()` and runs no use case, so nothing is read or written; buttons that would change something do nothing.
+
+A debug build draws slowly unless its dependencies are optimized, which `[profile.dev.package."*"]` in `Cargo.toml` does. The first build takes several minutes for that reason.
 
 ## Add or change a target adapter
 
@@ -93,24 +92,26 @@ Checks are declarative and live in `preflight.rs`. Give the check a stable dotte
 
 Only make a check blocking when its failure makes every install and update fail on its own — today only `host.homeDirs` and `agents.ledger` qualify. Nothing enforces the flag; it tells the person why everything fails. An ID is never renamed: retire it and add a new one, because the report is sent with the heartbeat and read centrally.
 
-A new `action` remediation needs a matching handler in `App.tsx` and a label in `SystemStatusDialog.tsx`, or the button will render its raw action name. Update [the preflight reference](preflight-reference.md) with the new row.
+A new `action` remediation needs a matching arm in `handle_status_action` (`ui/flows.rs`) and a label in `action_label` (`ui/dialogs/status.rs`), or the button shows its raw action name and does nothing. Update [the preflight reference](preflight-reference.md) with the new row.
 
-## Change the IPC surface
+## Change what the window shows or does
 
-Commands live in `ipc.rs`, are registered in `lib.rs`, are named in the `IpcCommand` type in `src/ipc/client.ts`, and are validated on the React side by a Zod schema in `src/ipc/schemas.ts`. All four change together. A name missing from `IpcCommand` fails the typecheck, but nothing checks it against `lib.rs`, and a command registered but unparsed fails at runtime, not at build time.
+The window reads `AppState` and the other types in `app_state.rs` directly, so a new field is available to a view as soon as the application layer fills it in. There is no second schema to keep in step.
 
-IPC returns plain data. Filesystem and manifest policy stays in Rust — React must not decide what is safe to write.
+- **Something new to show.** Add the field where `application/project.rs` builds the state, add it to `app_state::sample::state()` so the tests and `AGENT_PLUGINS_SAMPLE=1` have it, and draw it in `ui/cards.rs` or the dialog it belongs to. Put the wording in the pure module (`ui/status.rs`, `ui/connectivity.rs`, `ui/marketplace.rs`) with a test.
+- **Something new to do.** Add the use case to `application/`, then a flow in `ui/flows.rs` that asks first when something is lost, runs the use case through the backend, and reports the outcome. A flow never blocks the window's thread: it awaits the backend's answer.
+- **A new failure the window should retry or treat as offline.** The kind comes from markers such as `fs_retry::is_locked` and `artifact::is_connect_failure`, so the message has to carry one of those markers, or `failure.rs` needs a new case. The kinds are listed in [the codebase map](codebase-map.md#failures).
+- **A new control.** gpui has no buttons or text fields of its own; the window's are in `ui/widgets/`. Add to them rather than styling a `div` in place, so every dialog gets the same keyboard behavior.
 
-Commands return `Result<_, IpcError>` and convert internal strings with `.map_err(IpcError::from)`. The kind comes from markers such as `fs_retry::is_locked` and `artifact::is_connect_failure`, so a new failure that the window should retry or treat as offline needs its message to carry one of those markers, or a new case in `ipc_error.rs`. The kinds are listed in [the codebase map](codebase-map.md#ipc-errors).
+Filesystem and manifest policy stays in the application layer. A view must not decide what is safe to write.
 
-`src/ipc/fixtures/app-state.json` is generated from `AppState` by the Rust test `app_state_fixture_matches_the_checked_in_contract`, which fails when the checked-in copy is out of date. After changing `AppState` or anything it contains, regenerate it and let Prettier format it:
+The target desktops are Citrix virtual machines that may draw without a graphics card, where every frame costs processor time and network. Nothing in the window redraws on its own while idle: the spinner turns in steps, the text caret does not blink, and there are no transitions. Keep it that way.
 
-```bash
-UPDATE_FIXTURES=1 cargo test --manifest-path src-tauri/Cargo.toml app_state_fixture
-pnpm exec prettier --write src/ipc/fixtures/app-state.json
-```
+## Build the installers
 
-Then update `src/ipc/schemas.ts` until `pnpm test` passes. The comparison is by value, so Prettier's layout does not matter.
+`scripts/package-windows.ps1` builds the release executables and both Windows installers into `src-tauri/target/release/bundle/`: the per-user NSIS installer (`windows/installer.nsi`) and the machine-wide MSI (`windows/installer.wxs`). It needs NSIS and the WiX Toolset 3 beside the Rust toolchain. CI runs it on every push and keeps the installers as the `windows-application-bundles` artifact.
+
+Both installers keep the install folder, registry keys, and upgrade code of the 0.2 releases, so they upgrade those installs in place. Change one of those only with a plan for the copies already on people's PCs.
 
 ## Work on the marketplace server
 
@@ -120,7 +121,7 @@ dotnet build server/Marketplace.slnx
 dotnet run --project server/tests/Marketplace.Api.Tests
 ```
 
-`--no-default-features --features tools` swaps the `app` feature for the validators, so they build without Tauri, GTK, or WebKit — that is what the server image does. The test suite starts PostgreSQL in a container and uses the real validator when `src-tauri/target/debug/validate-source` exists.
+`--no-default-features --features tools` swaps the `app` feature for the validators, so they build without gpui or any windowing library — that is what the server image does. The test suite starts PostgreSQL in a container and uses the real validator when `src-tauri/target/debug/validate-source` exists.
 
 `docker compose -f server/compose.yaml up --build` runs the API in Development mode on `http://localhost:8080`, where `X-Dev-User` stands in for Windows authentication:
 

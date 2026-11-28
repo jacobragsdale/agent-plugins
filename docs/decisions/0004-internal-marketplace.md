@@ -57,7 +57,7 @@ The application binary gains `validate`, `publish`, `search`, `install`, and `wh
 
 An official `publish` skill instructs the agent to locate the skill directory, run `validate`, tighten the description, propose tags and a version, and run `publish`. The agent does the judgment; the CLI does the trust-sensitive part. Agent Plugins itself still never executes source content; the agent executes the skill.
 
-The server re-validates every upload with the same Rust `validate-source` binary, built without the desktop feature (no Tauri, GTK, or WebKit) inside the server image. There is one validator.
+The server re-validates every upload with the same Rust `validate-source` binary, built without the desktop feature (no windowing libraries) inside the server image. There is one validator.
 
 ### Startup is a visible preflight
 

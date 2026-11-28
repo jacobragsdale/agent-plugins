@@ -2,7 +2,8 @@
 
 **Status:** Ready to implement<br>
 **Date:** 2026-10-14<br>
-**Written against:** upstream commit `31161ba` (version 0.2.2)
+**Written against:** upstream commit `31161ba` (version 0.2.2)<br>
+**Since then:** upstream's desktop window was rewritten in Rust on gpui ([ADR 0009](docs/decisions/0009-gpui-desktop-window.md)), so `src/` (React) and the IPC layer no longer exist there. Paths and symbols below are those of the commit named above; the upstream equivalents are under `src-tauri/src/ui/` (see [the codebase map](docs/codebase-map.md#the-desktop-app)).
 
 Making, publishing, and improving a skill takes too many steps. Skills that live in Git drift away from the marketplace, and agents can't send feedback. MCP servers can't ship their own code. Our `mcp.json` claims the Agent Plugins 1.0 schema but doesn't follow it.
 

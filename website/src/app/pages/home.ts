@@ -10,7 +10,7 @@ import { formatBytes } from "../format";
 import { Icon } from "../shared/icon";
 import { PackageCard } from "../shared/package-card";
 
-/** Tauri names installers like "Agent Plugins_0.2.2_x64-setup.exe", so spaces are allowed; each segment is URL-encoded. */
+/** Installers are named like "Agent Plugins_0.2.2_x64-setup.exe", so spaces are allowed; each segment is URL-encoded. */
 const safeReleasePath = z
   .string()
   .regex(/^[a-zA-Z0-9 ._/-]+$/u)

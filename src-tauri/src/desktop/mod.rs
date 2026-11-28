@@ -97,6 +97,7 @@ fn start(
     })
     .detach();
 
+    notify::register();
     let window = open_window(cx, store.clone(), backend, !background)?;
     cx.set_global(MainWindow(window));
 

@@ -4,7 +4,8 @@ use crate::ui::theme::{self, Tone};
 use crate::ui::widgets::{dialog_actions, Button, DialogFrame};
 use futures::channel::oneshot;
 use gpui::{
-    div, prelude::*, px, App, Context, EventEmitter, FocusHandle, Focusable, ScrollHandle, Window,
+    div, prelude::*, px, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    ScrollHandle, Window,
 };
 
 /// A question to answer before something that cannot be taken back. Closing
@@ -60,29 +61,39 @@ impl Render for ConfirmDialog {
         } else {
             Tone::Blue
         };
-        div().track_focus(&self.focus).child(
-            DialogFrame::new(self.confirm.title, &self.scroll)
-                .width(px(460.))
-                .child(
-                    div()
-                        .mt_3()
-                        .text_size(theme::TEXT_SM)
-                        .child(self.confirm.message.clone()),
-                )
-                .footer(
-                    dialog_actions()
-                        .child(
-                            Button::new("cancel", "Cancel")
-                                .soft()
-                                .tone(Tone::Gray)
-                                .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
-                        )
-                        .child(
-                            Button::new("confirm", self.confirm.ok)
-                                .tone(tone)
-                                .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
-                        ),
-                ),
-        )
+        div()
+            .track_focus(&self.focus)
+            // Enter says yes, as it does in a system dialog, unless Tab has
+            // moved to a button: then Enter presses that button.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" && this.focus.is_focused(window) {
+                    cx.stop_propagation();
+                    this.answer(true, cx);
+                }
+            }))
+            .child(
+                DialogFrame::new(self.confirm.title, &self.scroll)
+                    .width(px(460.))
+                    .child(
+                        div()
+                            .mt_3()
+                            .text_size(theme::TEXT_SM)
+                            .child(self.confirm.message.clone()),
+                    )
+                    .footer(
+                        dialog_actions()
+                            .child(
+                                Button::new("cancel", "Cancel")
+                                    .soft()
+                                    .tone(Tone::Gray)
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
+                            )
+                            .child(
+                                Button::new("confirm", self.confirm.ok)
+                                    .tone(tone)
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                            ),
+                    ),
+            )
     }
 }

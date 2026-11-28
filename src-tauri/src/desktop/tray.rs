@@ -111,10 +111,12 @@ mod platform {
             }
         }));
 
-        let icon = TrayIconBuilder::new()
-            .with_id("agent-plugins")
-            .with_icon(icon()?)
-            .with_icon_as_template(cfg!(target_os = "macos"))
+        let builder = TrayIconBuilder::new().with_id("agent-plugins");
+        #[cfg(windows)]
+        let builder = builder.with_icon(icon()?);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon()?);
+        let icon = builder
             .with_tooltip("Agent Plugins")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(cfg!(not(windows)))
