@@ -412,7 +412,7 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap_6()
                     .child(copy)
@@ -778,7 +778,7 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap_6()
                     .child(

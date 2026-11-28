@@ -44,6 +44,9 @@ pub(crate) trait Dialog: Render + Focusable + EventEmitter<Closed> + Sized {
     }
 }
 
+/// Closes a dialog the way Escape does.
+pub(crate) type Cancel = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// One dialog on the window's stack.
 pub(crate) struct Modal {
     pub(crate) id: EntityId,
@@ -51,7 +54,7 @@ pub(crate) struct Modal {
     pub(crate) focus: FocusHandle,
     /// What had the keyboard before the dialog opened, to hand it back.
     pub(crate) restore: Option<FocusHandle>,
-    pub(crate) cancel: Box<dyn Fn(&mut Window, &mut App)>,
+    pub(crate) cancel: Cancel,
     pub(crate) _closed: Subscription,
 }
 

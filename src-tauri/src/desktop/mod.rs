@@ -85,7 +85,7 @@ fn start(
     crate::STARTUP_REPORT.set(report);
 
     let (store, backend) = if sample_requested() {
-        (cx.new(|cx| sample_store(cx)), None)
+        (cx.new(sample_store), None)
     } else {
         let backend = Backend::new()?;
         cx.set_global(backend.clone());

@@ -12,11 +12,11 @@ pub(crate) const PANEL: u32 = 0x16191c;
 pub(crate) const TEXT: u32 = 0xf5f7f8;
 pub(crate) const MUTED: u32 = 0x9ba7ad;
 /// A hairline between surfaces, and the same line when the pointer is over a card.
-pub(crate) const BORDER: u32 = 0xa8bec9_29;
-pub(crate) const BORDER_STRONG: u32 = 0xa8bec9_47;
+pub(crate) const BORDER: u32 = 0xa8be_c929;
+pub(crate) const BORDER_STRONG: u32 = 0xa8be_c947;
 pub(crate) const FIELD: u32 = 0x0c0e10;
-pub(crate) const BACKDROP: u32 = 0x000000_99;
-pub(crate) const SELECTION: u32 = 0x0090ff_55;
+pub(crate) const BACKDROP: u32 = 0x0000_0099;
+pub(crate) const SELECTION: u32 = 0x0090_ff55;
 
 pub(crate) const RADIUS: Pixels = px(6.);
 pub(crate) const RADIUS_LARGE: Pixels = px(12.);

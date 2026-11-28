@@ -671,8 +671,8 @@ impl Workspace {
             .mb_3()
             .child(
                 div()
-                    .flex_1()
-                    .max_w(px(448.))
+                    .w(px(448.))
+                    .flex_shrink()
                     .min_w(px(160.))
                     .child(self.search.clone()),
             )
@@ -706,13 +706,13 @@ impl Workspace {
                         })),
                 )
             })
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .ml_auto()
                     .child(self.show.clone())
                     .child(self.sort.clone())
                     .child(

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The machine-wide installer: Agent Plugins_<version>_x64_en-US.msi, for
+     Intune, Configuration Manager, and virtual desktop images. It installs
+     into Program Files for everyone who signs in; each person's own settings
+     (the PATH entry, the link handler, Launch at Login) are made by the app
+     the first time they run it.
+
+     Built by scripts/package-windows.ps1, which defines Version, SourceDir
+     (the folder with the built executables) and Icon.
+
+     The UpgradeCode is the one the 0.2 installers used, so this package
+     replaces those installs instead of sitting beside them. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Agent Plugins"
+    Manufacturer="jacobragsdale"
+    Language="1033"
+    Version="$(var.Version)"
+    UpgradeCode="5d96723d-e893-594a-b7a4-676f5a034caf">
+    <Package
+      InstallerVersion="450"
+      Compressed="yes"
+      InstallScope="perMachine"
+      Platform="x64"
+      Description="A desktop app for installing Agent Skills and MCP servers" />
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of Agent Plugins is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="ProductIcon" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Agent Plugins" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="Application" Guid="*" Win64="yes">
+        <File Id="Path" Name="agent-plugins.exe" Source="$(var.SourceDir)\agent-plugins.exe" KeyPath="yes">
+          <Shortcut
+            Id="StartMenuShortcut"
+            Directory="ProgramMenuFolder"
+            Name="Agent Plugins"
+            WorkingDirectory="INSTALLDIR"
+            Icon="ProductIcon"
+            Advertise="yes" />
+        </File>
+      </Component>
+      <!-- agent-plugins.com is the console twin of agent-plugins.exe. For a
+           bare `agent-plugins`, shells run .com before .exe and wait for it,
+           so commands print their output and return their exit code. -->
+      <Component Id="ConsoleTwin" Guid="*" Win64="yes">
+        <File Id="ConsoleTwin" Name="agent-plugins.com" Source="$(var.SourceDir)\agent-plugins-console.exe" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="Agent Plugins" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="ConsoleTwin" />
+    </Feature>
+
+    <!-- The app puts its folder on the user PATH. Take it off while the app
+         is still here to do it, unless an update is replacing this copy. It
+         runs as the person uninstalling, whose PATH it is. -->
+    <CustomAction
+      Id="RemoveFromPath"
+      FileKey="Path"
+      ExeCommand="remove-from-path"
+      Execute="deferred"
+      Impersonate="yes"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveFromPath" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>
