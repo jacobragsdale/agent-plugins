@@ -1,4 +1,4 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "bundle": { "windows": { "nsis": { "installerHooks": "windows/installer-hooks.nsh" }, "wix": { "fragmentPaths": ["windows/console-twin.wxs"], "componentRefs": ["ConsoleTwin"] } } }
+  "bundle": { "resources": { "../target/release/agent-plugins.exe": "agent-plugins.exe", "tools/": "tools/" }, "windows": { "nsis": { "installerHooks": "windows/installer-hooks.nsh" } } }
 }
