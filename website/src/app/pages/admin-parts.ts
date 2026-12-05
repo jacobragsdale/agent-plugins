@@ -6,7 +6,7 @@ import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { RouterLink } from "@angular/router";
-import type { AuditEntry, PublicReview, Report, Summary } from "../api";
+import type { AuditEntry, PublicReview, Summary } from "../api";
 import { Api, ApiError, archiveUrl, auditCsvUrl, installsUrl, versionFiles } from "../api";
 import { formatAge } from "../format";
 import { FileViewer } from "../shared/file-viewer";
@@ -96,63 +96,6 @@ export class ReviewCard {
   protected readonly age = computed(() => formatAge(this.review().publishedAt));
   protected readonly archive = computed(() => archiveUrl(this.review().namespace, this.review().packageId, this.review().version));
   protected readonly files = computed(() => versionFiles(this.review().namespace, this.review().packageId, this.review().version));
-}
-
-interface ReportRow {
-  readonly report: Report;
-  readonly link: readonly string[];
-  readonly age: string;
-}
-
-@Component({
-  selector: "app-report-list",
-  imports: [RouterLink, MatButtonModule, Icon],
-  template: `
-    @for (row of rows(); track row.report.id) {
-      <article class="card" [class.resolved]="row.report.resolvedAt !== null">
-        <div class="row">
-          <a [routerLink]="row.link"
-            ><code>{{ row.report.packageId }}</code></a
-          >
-          <span class="muted">from {{ row.report.account }} · {{ row.age }}</span>
-          <span class="spacer"></span>
-          @if (row.report.resolvedBy; as resolvedBy) {
-            <span class="badge live">Resolved by {{ resolvedBy }}</span>
-          } @else {
-            <button mat-stroked-button type="button" (click)="resolve.emit(row.report)"><app-icon name="check" />Mark resolved</button>
-          }
-        </div>
-        <p class="reason">{{ row.report.reason }}</p>
-        @if (row.report.note; as note) {
-          <p class="muted"><strong>Answer:</strong> {{ note }}</p>
-        }
-      </article>
-    } @empty {
-      <p class="muted">No reports.</p>
-    }
-    <p class="muted">To take something down, open it and choose Remove from every PC.</p>
-  `,
-  styles: `
-    :host {
-      display: grid;
-      gap: 1rem;
-    }
-    article p {
-      margin: 0.75rem 0 0;
-    }
-    .reason {
-      white-space: pre-line;
-    }
-    .resolved {
-      opacity: 0.7;
-    }
-  `
-})
-export class ReportList {
-  public readonly reports = input.required<readonly Report[]>();
-  public readonly resolve = output<Report>();
-
-  protected readonly rows = computed<readonly ReportRow[]>(() => this.reports().map((report) => ({ report, link: ["/p", ...report.packageId.split("/")], age: formatAge(report.createdAt) })));
 }
 
 interface Bar {

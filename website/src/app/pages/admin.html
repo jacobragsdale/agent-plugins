@@ -24,7 +24,8 @@
     <mat-tab [label]="reportsLabel()">
       <div class="tab">
         @if (reports.hasValue()) {
-          <app-report-list [reports]="reports.value()" (resolve)="resolve($event)" />
+          <app-report-list [reports]="reports.value()" (changed)="reportsChanged()" />
+          <p class="muted">To take something down, open it and choose Remove from every PC.</p>
         } @else if (reports.error(); as error) {
           <p class="problem">{{ message(error) }}</p>
         } @else {

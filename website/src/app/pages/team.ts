@@ -1,10 +1,10 @@
-import { Component, computed, inject, input, resource, signal } from "@angular/core";
+import { Component, computed, inject, input, linkedSignal, resource, signal } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
 import { MatDialog } from "@angular/material/dialog";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { GroupBinding, Member, Team } from "../api";
+import type { FeedbackPage, FeedbackStatus, GroupBinding, Member, Team } from "../api";
 import { Api, ApiError } from "../api";
 import { Session } from "../session";
 import { prompt } from "../shared/dialogs";
@@ -17,19 +17,30 @@ import { runTask } from "../shared/tasks";
 import type { RoleChange } from "./team-parts";
 import { roleLabels, TeamGroups, TeamMembers, TeamStarterKit } from "./team-parts";
 
-/** At most this many of the team's packages are asked for feedback, newest first. */
-const feedbackPackages = 40;
-
-/** Feedback on every package the team publishes, for its publishers. */
+/** Feedback on every package the team publishes, for its publishers: one status at a time, newest first, a page at a time. */
 @Component({
   selector: "app-team-feedback",
   imports: [FeedbackInbox],
   template: `
     <h2>Feedback</h2>
-    <app-feedback-inbox [items]="items()" [canResolve]="true" [showPackage]="true" (changed)="changed()" />
+    @if (problem(); as text) {
+      <p class="problem">{{ text }}</p>
+    }
+    <app-feedback-inbox
+      [items]="items()"
+      [canResolve]="true"
+      [showPackage]="true"
+      [paged]="true"
+      [more]="next() !== null"
+      [loading]="loading()"
+      [(show)]="show"
+      (changed)="changed()"
+      (loadMore)="loadMore()"
+    />
   `,
   styles: `
-    h2 {
+    h2,
+    p {
       margin: 0;
     }
   `,
@@ -40,26 +51,54 @@ export class TeamFeedback {
 
   private readonly api = inject(Api);
   private readonly session = inject(Session);
+  private readonly snackBar = inject(MatSnackBar);
 
-  private readonly inbox = resource({
-    params: () => ({ ns: this.ns() }),
-    loader: async ({ params }): Promise<readonly InboxItem[]> => {
-      const catalog = await this.api.catalog();
-      const packages = catalog.packages
-        .filter((item) => item.namespace === params.ns)
-        .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
-        .slice(0, feedbackPackages);
-      // A package whose feedback won't load leaves the others readable.
-      const lists = await Promise.all(packages.map(async (item) => this.api.feedback(item.namespace, item.packageId).catch(() => [])));
-      return packages.flatMap((item, index) => (lists[index] ?? []).map((feedback) => ({ feedback, packageId: item.id, packageName: item.name, gitManaged: item.provenance?.managedByGit === true })));
-    }
+  protected readonly show = signal<FeedbackStatus>("open");
+  /** The first page of the shown status. */
+  private readonly first = resource({ params: () => ({ ns: this.ns(), status: this.show() }), loader: ({ params }) => this.api.teamFeedback(params.ns, params.status) });
+  /** Pages loaded with Load more; a new first page starts over. */
+  private readonly later = linkedSignal<FeedbackPage | undefined, readonly FeedbackPage[]>({ source: () => (this.first.hasValue() ? this.first.value() : undefined), computation: () => [] });
+  /** Names and Git provenance of the team's packages, which feedback items name only by ID. */
+  private readonly catalog = resource({ loader: () => this.api.catalog() });
+  protected readonly loading = signal(false);
+
+  private readonly pages = computed(() => (this.first.hasValue() ? [this.first.value(), ...this.later()] : []));
+  protected readonly next = computed(() => this.pages().at(-1)?.nextBefore ?? null);
+  protected readonly problem = computed(() => (this.first.error() === undefined ? null : ApiError.from(this.first.error()).message));
+  protected readonly items = computed<readonly InboxItem[]>(() => {
+    const packages = new Map((this.catalog.hasValue() ? this.catalog.value().packages : []).map((item) => [item.id, item] as const));
+    return this.pages()
+      .flatMap((page) => page.items)
+      .map((feedback) => {
+        const item = packages.get(feedback.packageId);
+        return { feedback, packageId: feedback.packageId, packageName: item?.name ?? feedback.packageId, gitManaged: item?.provenance?.managedByGit === true };
+      });
   });
 
-  protected readonly items = computed(() => (this.inbox.hasValue() ? this.inbox.value() : []));
-
   protected changed(): void {
-    this.inbox.reload();
+    this.first.reload();
     runTask(this.session.refreshMe());
+  }
+
+  protected loadMore(): void {
+    runTask(this.nextPage());
+  }
+
+  private async nextPage(): Promise<void> {
+    const before = this.next();
+    if (before === null || this.loading()) {
+      return;
+    }
+
+    this.loading.set(true);
+    try {
+      const page = await this.api.teamFeedback(this.ns(), this.show(), before);
+      this.later.update((pages) => [...pages, page]);
+    } catch (error) {
+      this.snackBar.open(ApiError.from(error).message, "Dismiss");
+    } finally {
+      this.loading.set(false);
+    }
   }
 }
 

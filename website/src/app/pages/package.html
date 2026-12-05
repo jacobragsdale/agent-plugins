@@ -50,6 +50,11 @@
             <app-package-feedback [items]="inbox()" [owner]="owner()" (changed)="feedback.reload(); session.refreshMe()" />
           </mat-tab>
         }
+        @if (owner()) {
+          <mat-tab [label]="reportsLabel()">
+            <app-package-reports [reports]="reportList()" [problem]="reportsProblem()" (changed)="reportsChanged()" />
+          </mat-tab>
+        }
         @if (usage(); as stats) {
           <mat-tab label="Usage">
             <app-package-usage [stats]="stats" />

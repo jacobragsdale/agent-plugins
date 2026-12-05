@@ -3,13 +3,14 @@ import { MatDialog } from "@angular/material/dialog";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { MatTabsModule } from "@angular/material/tabs";
-import type { PublicReview, Report } from "../api";
+import type { PublicReview } from "../api";
 import { Api, ApiError } from "../api";
 import { Session } from "../session";
 import { prompt } from "../shared/dialogs";
 import { Icon } from "../shared/icon";
+import { ReportList } from "../shared/report-list";
 import { runTask } from "../shared/tasks";
-import { AuditLog, InstallsLookup, McpTelemetry, PeopleAdmin, ReportList, ReviewCard, UsageSummary } from "./admin-parts";
+import { AuditLog, InstallsLookup, McpTelemetry, PeopleAdmin, ReviewCard, UsageSummary } from "./admin-parts";
 
 @Component({
   selector: "app-admin",
@@ -43,8 +44,11 @@ export class AdminPage {
     runTask(this.askWhy(review));
   }
 
-  protected resolve(report: Report): void {
-    runTask(this.markResolved(report));
+  /** A report was resolved: its count changes here and in the top bar. */
+  protected reportsChanged(): void {
+    this.reports.reload();
+    this.summary.reload();
+    runTask(Promise.all([this.session.refreshReviews(), this.session.refreshMe()]));
   }
 
   private async askWhy(review: PublicReview): Promise<void> {
@@ -57,28 +61,6 @@ export class AdminPage {
     });
     if (note !== undefined) {
       await this.decide(review, "decline", note);
-    }
-  }
-
-  private async markResolved(report: Report): Promise<void> {
-    const note = await prompt(this.dialog, {
-      title: "Mark this resolved?",
-      message: `${report.account} sees that it's resolved, with your note if you write one.`,
-      confirm: "Mark resolved",
-      field: { label: "Note (optional)", hint: "What was done about it.", required: false }
-    });
-    if (note === undefined) {
-      return;
-    }
-
-    try {
-      await this.api.resolveReport(report.id, note);
-    } catch (error) {
-      this.snackBar.open(ApiError.from(error).message, "Dismiss");
-    } finally {
-      this.reports.reload();
-      this.summary.reload();
-      await this.session.refreshReviews();
     }
   }
 

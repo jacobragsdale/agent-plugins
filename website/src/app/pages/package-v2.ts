@@ -3,7 +3,7 @@ import { MatButtonModule } from "@angular/material/button";
 import { MatDialog } from "@angular/material/dialog";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { RouterLink } from "@angular/router";
-import type { Deprecation, PackageDetail, Provenance } from "../api";
+import type { Deprecation, PackageDetail, Provenance, Report } from "../api";
 import { Api, ApiError } from "../api";
 import { repoFolderUrl } from "../catalog";
 import { trustCopy } from "../trust";
@@ -12,16 +12,37 @@ import { Icon } from "../shared/icon";
 import type { InboxItem } from "../shared/feedback-inbox";
 import { FeedbackInbox } from "../shared/feedback-inbox";
 import { McpServerFacts } from "../shared/mcp-server-facts";
+import { ReportList } from "../shared/report-list";
 import { runTask } from "../shared/tasks";
 
-/** Bugs and ideas from the people who use it. Problem reports go to the admins, who answer them; owners hear of each one. */
+/** Bugs and ideas from the people who use it. */
 @Component({
   selector: "app-package-feedback",
   imports: [FeedbackInbox],
+  template: `<app-feedback-inbox [items]="items()" [canResolve]="owner()" (changed)="changed.emit()" />`,
+  styles: `
+    :host {
+      display: block;
+      padding-top: 1rem;
+    }
+  `
+})
+export class PackageFeedback {
+  public readonly items = input.required<readonly InboxItem[]>();
+  public readonly owner = input.required<boolean>();
+  public readonly changed = output();
+}
+
+/** Problems reported with a package, for its publishers: the admins see them too, and either may resolve one. */
+@Component({
+  selector: "app-package-reports",
+  imports: [ReportList],
   template: `
-    <app-feedback-inbox [items]="items()" [canResolve]="owner()" (changed)="changed.emit()" />
-    @if (owner()) {
-      <p class="muted">Reports of harmful or leaking content go to the marketplace admins. You get a notification for each, and the admins answer them.</p>
+    <p class="muted">Someone thought it harmful, misleading, or leaking something. Fix it or take it down, then mark the report resolved; the reporter sees your note.</p>
+    @if (problem(); as text) {
+      <p class="problem">{{ text }}</p>
+    } @else {
+      <app-report-list [reports]="reports()" [showPackage]="false" empty="Nobody has reported a problem with it." (changed)="changed.emit()" />
     }
   `,
   styles: `
@@ -35,9 +56,10 @@ import { runTask } from "../shared/tasks";
     }
   `
 })
-export class PackageFeedback {
-  public readonly items = input.required<readonly InboxItem[]>();
-  public readonly owner = input.required<boolean>();
+export class PackageReports {
+  public readonly reports = input.required<readonly Report[]>();
+  /** Why the reports didn't load, if they didn't. */
+  public readonly problem = input.required<string | null>();
   public readonly changed = output();
 }
 

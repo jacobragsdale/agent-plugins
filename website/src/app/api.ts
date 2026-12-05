@@ -47,6 +47,8 @@ export const meSchema = z
     teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), role: teamRoleV2Schema }).readonly()).readonly(),
     /** Open problem reports on packages in the caller's namespaces. */
     reportsWaiting: z.number().int(),
+    /** Open feedback on packages in the caller's namespaces. */
+    openFeedback: z.number().int(),
     unreadNotifications: z.number().int(),
     app: appSchema.nullable()
   })
@@ -218,6 +220,13 @@ export const feedbackSchema = z
   })
   .readonly();
 export type Feedback = z.infer<typeof feedbackSchema>;
+
+/** A page of a team's feedback inbox; `nextBefore` is null on the last page. */
+export const feedbackPageSchema = z.object({ items: z.array(feedbackSchema).readonly(), nextBefore: z.number().int().nullable() }).readonly();
+export type FeedbackPage = z.infer<typeof feedbackPageSchema>;
+
+/** How many items a team's feedback inbox loads at a time. */
+const teamFeedbackPage = 50;
 
 export const tokenScopeSchema = z.enum(["publish", "read"]);
 export type TokenScope = z.infer<typeof tokenScopeSchema>;
@@ -811,10 +820,15 @@ export class Api {
     return this.get(`${v2}/reports/mine`, reportListSchema);
   }
 
-  /** Admins only. */
+  /** Problem reports on a package, unresolved first, for its publishers and the admins (403 for plain team members). */
+  public packageReports(ns: string, packageId: string): Promise<readonly Report[]> {
+    return this.get(`${packageUrl(ns, packageId)}/reports`, reportListSchema);
+  }
+
+  /** For the package's publishers and the admins; the reporter is told, with the note. */
   public resolveReport(id: number, note: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.post(`${v2}/admin/reports/${String(id)}/resolve`, note.length > 0 ? { note } : {}));
+      await firstValueFrom(this.http.post(`${v2}/reports/${String(id)}/resolve`, note.length > 0 ? { note } : {}));
     });
   }
 
@@ -828,6 +842,12 @@ export class Api {
     return this.request(async () => {
       await firstValueFrom(this.http.post(`${v2}/notifications/read`, { from, upTo }));
     });
+  }
+
+  /** One page of feedback across a team's packages, newest first; pass the previous page's `nextBefore` for the next. */
+  public teamFeedback(ns: string, status: FeedbackStatus, before: number | null = null): Promise<FeedbackPage> {
+    const params = before === null ? { status, limit: teamFeedbackPage } : { status, limit: teamFeedbackPage, before };
+    return this.send(() => firstValueFrom(this.http.get<unknown>(`${teamUrl(ns)}/feedback`, { params })), feedbackPageSchema);
   }
 
   public teams(): Promise<readonly TeamSummary[]> {

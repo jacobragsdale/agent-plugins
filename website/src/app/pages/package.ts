@@ -18,7 +18,7 @@ import { spaceWords } from "../shared/share-dialog";
 import { packageStatus } from "../shared/status";
 import { runTask } from "../shared/tasks";
 import { OwnerPanel, PackageHeader, PackageSide, PackageUsage, VersionFiles, VersionList } from "./package-parts";
-import { McpSection, PackageFeedback, PackageNotices } from "./package-v2";
+import { McpSection, PackageFeedback, PackageNotices, PackageReports } from "./package-v2";
 
 @Component({
   selector: "app-package",
@@ -36,7 +36,8 @@ import { McpSection, PackageFeedback, PackageNotices } from "./package-v2";
     PackageSide,
     PackageNotices,
     PackageFeedback,
-    McpSection
+    McpSection,
+    PackageReports
   ],
   templateUrl: "./package.html",
   styleUrl: "./package.scss"
@@ -120,6 +121,15 @@ export class PackagePage {
     return open === 0 ? "Feedback" : `Feedback (${String(open)})`;
   });
 
+  /** Problems reported with it, for its publishers and the admins; unresolved first. */
+  protected readonly reports = resource({ params: () => (this.owner() ? { ns: this.ns(), pkg: this.pkg() } : undefined), loader: ({ params }) => this.api.packageReports(params.ns, params.pkg) });
+  protected readonly reportList = computed(() => (this.reports.hasValue() ? this.reports.value() : []));
+  protected readonly reportsProblem = computed(() => (this.reports.error() === undefined ? null : ApiError.from(this.reports.error()).message));
+  protected readonly reportsLabel = computed(() => {
+    const open = this.reportList().filter((report) => report.resolvedAt === null).length;
+    return open === 0 ? "Problem reports" : `Problem reports (${String(open)})`;
+  });
+
   protected readonly versions = computed<readonly PackageVersion[]>(() => {
     if (!this.detail.hasValue()) {
       return [];
@@ -154,6 +164,12 @@ export class PackagePage {
         title.setTitle(`${name} · Agent Plugins`);
       }
     });
+  }
+
+  /** A report was resolved: its count changes here and in the top bar. */
+  protected reportsChanged(): void {
+    this.reports.reload();
+    runTask(this.session.refreshMe());
   }
 
   /** Something the owner changed. */

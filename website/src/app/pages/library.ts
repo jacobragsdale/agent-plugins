@@ -10,6 +10,7 @@ import { formatAge } from "../format";
 import { Session } from "../session";
 import type { IconName } from "../shared/icon";
 import { Icon } from "../shared/icon";
+import { ReportList } from "../shared/report-list";
 import { share, spaceWords } from "../shared/share-dialog";
 import type { PackageStatus } from "../shared/status";
 import { myPackageStatus } from "../shared/status";
@@ -197,9 +198,82 @@ export class MyReports {
   }
 }
 
+/** At most this many of the caller's packages are asked for their problem reports. */
+const reportedPackages = 60;
+
+/** What the top bar counts: open problem reports to resolve, and open feedback to answer. */
+@Component({
+  selector: "app-waiting-for-you",
+  imports: [RouterLink, ReportList],
+  template: `
+    @if (waiting()) {
+      <section class="card stack">
+        <h2>Waiting for you</h2>
+        @if (openReports().length > 0) {
+          <p class="muted">Problems people reported with what you publish. Fix it or take it down, then mark the report resolved; the reporter sees your note.</p>
+          <app-report-list [reports]="openReports()" (changed)="resolved()" />
+        }
+        @if (feedbackText(); as text) {
+          <p>
+            {{ text }}
+            @for (team of teams(); track team.namespace; let last = $last) {
+              <a [routerLink]="['/teams', team.namespace]">{{ team.displayName }}</a
+              >{{ last ? "." : ", " }}
+            }
+          </p>
+        }
+      </section>
+    }
+  `,
+  styles: `
+    h2,
+    p {
+      margin: 0;
+    }
+  `
+})
+export class WaitingForYou {
+  public readonly packages = input.required<readonly MyPackage[]>();
+  public readonly spaces = input.required<readonly Space[]>();
+
+  private readonly api = inject(Api);
+  private readonly session = inject(Session);
+
+  private readonly reportsWaiting = computed(() => this.session.me()?.reportsWaiting ?? 0);
+  private readonly openFeedback = computed(() => this.session.me()?.openFeedback ?? 0);
+  protected readonly waiting = computed(() => this.reportsWaiting() + this.openFeedback() > 0);
+
+  /** Each package's reports; there is no list across namespaces, so this asks only while the count says some wait. */
+  private readonly reports = resource({
+    params: () => (this.reportsWaiting() > 0 ? { packages: this.packages().slice(0, reportedPackages) } : undefined),
+    loader: async ({ params }) => {
+      // A package whose reports won't load leaves the others readable.
+      const lists = await Promise.all(params.packages.map(async (item) => this.api.packageReports(item.namespace, item.packageId).catch(() => [])));
+      return lists.flat().filter((report) => report.resolvedAt === null);
+    }
+  });
+  protected readonly openReports = computed(() => (this.reports.hasValue() ? this.reports.value() : []));
+
+  protected readonly teams = computed(() => (this.openFeedback() > 0 ? this.spaces().filter((space) => space.lane === "team") : []));
+  protected readonly feedbackText = computed(() => {
+    const open = this.openFeedback();
+    if (open === 0) {
+      return null;
+    }
+
+    const items = open === 1 ? "1 piece of feedback is open" : `${String(open)} pieces of feedback are open`;
+    return this.teams().length === 0 ? `${items}. Each package's page has a Feedback tab.` : `${items}. Each package's page has a Feedback tab, and each team an inbox: `;
+  });
+
+  protected resolved(): void {
+    this.reports.reload();
+    runTask(this.session.refreshMe());
+  }
+}
+
 @Component({
   selector: "app-library",
-  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, SpaceSection, MyReports],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, SpaceSection, MyReports, WaitingForYou],
   template: `
     <div class="page stack">
       <div class="page-head">
@@ -217,6 +291,9 @@ export class MyReports {
       } @else if (mine.isLoading()) {
         <mat-progress-bar mode="indeterminate" aria-label="Loading your library" />
       } @else {
+        @if (mine.hasValue()) {
+          <app-waiting-for-you [packages]="mine.value().packages" [spaces]="mine.value().spaces" />
+        }
         @for (group of groups(); track group.space.namespace) {
           <app-space-section [group]="group" (share)="shareSpace($event)" (sharePackage)="sharePackage($event)" />
         }

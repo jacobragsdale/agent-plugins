@@ -1,5 +1,5 @@
 import type { Feedback } from "./api";
-import { feedbackSchema } from "./api";
+import { feedbackPageSchema, feedbackSchema } from "./api";
 import { contextFacts, feedbackMarkdown, openCount, sortFeedback } from "./feedback";
 
 const bug: Feedback = feedbackSchema.parse({
@@ -76,5 +76,14 @@ describe("the inbox", () => {
   it("describes a passing test and an empty context", () => {
     expect(contextFacts({ mcpTest: { ok: true } })).toEqual([{ label: "MCP test", value: "passed" }]);
     expect(contextFacts({})).toEqual([]);
+  });
+});
+
+describe("a team's feedback page", () => {
+  it("reads the items and the cursor for the next page, null on the last", () => {
+    const page = feedbackPageSchema.parse({ items: [bug, idea], nextBefore: 7 });
+    expect(page.items.map((item) => item.id)).toEqual([7, 8]);
+    expect(page.nextBefore).toBe(7);
+    expect(feedbackPageSchema.parse({ items: [], nextBefore: null }).nextBefore).toBeNull();
   });
 });

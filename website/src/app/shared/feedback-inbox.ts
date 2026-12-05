@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, signal } from "@angular/core";
+import { Component, computed, inject, input, model, output, signal } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
 import { MatButtonToggleModule } from "@angular/material/button-toggle";
 import { MatSnackBar } from "@angular/material/snack-bar";
@@ -114,16 +114,19 @@ export class FeedbackRow {
 /** Feedback on one package or a team's packages: open first, with the resolved ones a click away. */
 @Component({
   selector: "app-feedback-inbox",
-  imports: [MatButtonToggleModule, FeedbackRow],
+  imports: [MatButtonModule, MatButtonToggleModule, FeedbackRow],
   template: `
     <mat-button-toggle-group aria-label="Which feedback" hideSingleSelectionIndicator [value]="show()" (change)="setShow($event.value)">
-      <mat-button-toggle value="open">Open ({{ open().length }})</mat-button-toggle>
-      <mat-button-toggle value="resolved">Resolved ({{ resolved().length }})</mat-button-toggle>
+      <mat-button-toggle value="open">{{ openLabel() }}</mat-button-toggle>
+      <mat-button-toggle value="resolved">{{ resolvedLabel() }}</mat-button-toggle>
     </mat-button-toggle-group>
     @for (item of shown(); track item.feedback.id) {
       <app-feedback-row [item]="item" [canResolve]="canResolve()" [showPackage]="showPackage()" (changed)="changed.emit()" />
     } @empty {
       <p class="muted">{{ show() === "open" ? "Nothing open." : "Nothing resolved yet." }}</p>
+    }
+    @if (more()) {
+      <button mat-button type="button" class="more" [disabled]="loading()" (click)="loadMore.emit()">Load more</button>
     }
   `,
   styles: `
@@ -131,7 +134,8 @@ export class FeedbackRow {
       display: grid;
       gap: 0.5rem;
     }
-    mat-button-toggle-group {
+    mat-button-toggle-group,
+    .more {
       justify-self: start;
     }
   `
@@ -142,9 +146,18 @@ export class FeedbackInbox {
   public readonly canResolve = input.required<boolean>();
   /** A team's inbox names the package of each item. */
   public readonly showPackage = input(false);
+  /**
+   * The items are one page of the shown status at a time, so the inbox can't count them: the toggle carries no
+   * counts, and Load more asks for the next page.
+   */
+  public readonly paged = input(false);
+  /** Another page waits. */
+  public readonly more = input(false);
+  public readonly loading = input(false);
   public readonly changed = output();
+  public readonly loadMore = output();
 
-  protected readonly show = signal<FeedbackStatus>("open");
+  public readonly show = model<FeedbackStatus>("open");
   private readonly sorted = computed(() => {
     const order = sortFeedback(this.items().map((item) => item.feedback));
     return [...this.items()].sort((a, b) => order.indexOf(a.feedback) - order.indexOf(b.feedback));
@@ -152,6 +165,8 @@ export class FeedbackInbox {
   protected readonly open = computed(() => this.sorted().filter((item) => item.feedback.status === "open"));
   protected readonly resolved = computed(() => this.sorted().filter((item) => item.feedback.status === "resolved"));
   protected readonly shown = computed(() => (this.show() === "open" ? this.open() : this.resolved()));
+  protected readonly openLabel = computed(() => (this.paged() ? "Open" : `Open (${String(this.open().length)})`));
+  protected readonly resolvedLabel = computed(() => (this.paged() ? "Resolved" : `Resolved (${String(this.resolved().length)})`));
 
   protected setShow(value: unknown): void {
     if (value === "open" || value === "resolved") {
