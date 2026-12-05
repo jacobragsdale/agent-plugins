@@ -1,6 +1,6 @@
 ---
 name: publish
-description: Publish a skill or MCP server configuration to the company marketplace with the Agent Plugins CLI, for the user or one of their teams, or suggest a change to someone else's. Use when the user wants to share, publish, release, or upload a skill they wrote, bump a published version, improve a colleague's skill, or asks how to put something on the marketplace.
+description: Publish a skill or MCP server configuration to the company marketplace with the Agent Plugins CLI, for the user or one of their teams, or a team. Use when the user wants to share, publish, release, or upload a skill they wrote, bump a published version or asks how to put something on the marketplace.
 ---
 
 # Publish to the marketplace
@@ -15,14 +15,9 @@ scan, upload).
 
 ## Find the command
 
-Try `agent-plugins help`. If it is not on PATH, use the installed executable:
-
-- Windows: `"%LOCALAPPDATA%\Agent Plugins\agent-plugins.com"`. An older install has only `agent-plugins.exe`, which PowerShell neither waits for nor reads, so pipe it: `& "$env:LOCALAPPDATA\Agent Plugins\agent-plugins.exe" help | Out-String`.
-- macOS (development): `/Applications/Agent Plugins.app/Contents/MacOS/agent-plugins`
-
-If a command prints nothing in PowerShell, run it again piped to `Out-String`.
-
-Every command below accepts the full path in place of `agent-plugins`.
+Run `agent-plugins --version`. If it is not on PATH on Windows, use
+`"%LOCALAPPDATA%\Agent Plugins\agent-plugins.exe"`. Pass `--json` to read
+results as data.
 
 ## Steps
 
@@ -73,24 +68,22 @@ Every command below accepts the full path in place of `agent-plugins`.
    refuses because of a secret or a validation error, show the message and fix
    the cause with the user; never work around the secret scan.
 
-8. **Check on it later.** `agent-plugins status <ns>/<package>` shows the live
+8. **Check on it later.** `agent-plugins show <ns>/<package>` shows the live
    version, every version, the MCP review state, and how many people use it.
    If a version turns out bad, `agent-plugins withdraw <ns>/<package> <version>`
    takes it back; PCs move to the newest version left at their next check.
 
-## Improving someone else's package
+## Packages in a Git repository
 
-To change a package the user doesn't own, publish the edited copy to the
-owner's namespace with a message instead of a version. The CLI sends it to the
-owners as a suggestion; they decide whether to publish it, credited to the
-user:
+If the package lives in a repository that CI publishes (`agent-plugins
+publish-repo`), do not publish it by hand: the marketplace refuses portal and
+CLI edits to Git-managed packages. Change the repository instead, and run
+`agent-plugins validate --repo .` before opening the pull request.
 
-```
-agent-plugins publish <path> --namespace <owner-namespace> --message "<what changed and why>"
-```
+## Someone else's package
 
-Owners answer suggestions with `agent-plugins review`, which lists them, then
-`agent-plugins review <number> --accept` or `--decline "<note>"`.
+The user can't publish to a namespace they don't belong to. To suggest a
+change, use the `feedback` skill to tell the owners.
 
 ## Who can see it
 
@@ -103,7 +96,7 @@ access. Change visibility only when the user asks.
 ## Rules
 
 - Publish only under the user's namespace, or a team that `whoami` lists
-  when the user chooses it. Anything else is a suggestion to its owners.
+  when the user chooses it.
 - Never include `.env` files, private keys, tokens, or personal data.
 - Do not edit the CLI's output or claim a publish succeeded without the
   `published` line.

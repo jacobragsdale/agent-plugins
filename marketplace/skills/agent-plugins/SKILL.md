@@ -1,0 +1,75 @@
+---
+name: agent-plugins
+description: Find, install, update, and troubleshoot skills, MCP servers, and bundles from the company marketplace with the agent-plugins CLI. Use when the user asks whether a skill or MCP server exists for a task, wants to search the marketplace, install or remove something by name, check what is installed, set up an MCP server's environment variables, or test why an MCP server does not connect.
+---
+
+# Agent Plugins CLI
+
+`agent-plugins` is the company marketplace's headless command line. It installs
+skills and MCP servers into every AI app on this machine (Claude Desktop and
+Cowork, Cursor, Grok Build, GitHub Copilot, and others) in one transaction.
+Authentication is the user's Windows logon, or `AGENT_PLUGINS_TOKEN` in
+containers and CI.
+
+## Find the command
+
+Run `agent-plugins --version`. If it is not on PATH on Windows, use
+`"%LOCALAPPDATA%\Agent Plugins\agent-plugins.exe"`.
+
+Always pass `--json` and read the envelope: `{ "ok": true, "data": … }` or
+`{ "ok": false, "error": { "code", "message", "hint" } }`. Exit codes: 0 ok,
+2 usage, 3 approval required, 4 not found, 5 offline, 6 conflict, 7 auth,
+8 validation. The CLI never waits for input when it is not attached to a
+terminal: it fails and names the flag it needs instead.
+
+## Find something
+
+```
+agent-plugins search <words> [--kind skill|mcp|bundle] [--tag <t>] [--team <ns>] --json
+agent-plugins show <ns>/<id> --json        # components, MCP spec, env status, compatibility
+```
+
+Summarize the best matches and say who published each one; prefer the
+`official` namespace when several match. Deprecated packages are hidden; if the
+user names one, `show` says what replaced it.
+
+## Install, update, remove
+
+```
+agent-plugins install <ns>/<id>[@<version>] [--dry-run] --json
+agent-plugins update [<ns>/<id> | --all] --json
+agent-plugins uninstall <ns>/<id> --json
+agent-plugins list [--updates] --json
+```
+
+- Install only what the user asked for.
+- Skills install without further approval. An MCP server needs
+  `--approve-mcp`. Remote MCP servers connect the user's AI apps to a URL; local
+  (`stdio`) ones run a program on this PC. Describe which it is, from `show`,
+  and get the user's explicit yes before adding the flag.
+- If files Agent Plugins did not install are in the way (exit 6), ask before
+  re-running with `--replace`, which backs them up first.
+- Installed skills are kept exactly as published: edits inside them are backed
+  up to `~/.agents/.agent-plugins-backups` and undone at the next sync. To
+  change a skill, the owner publishes a new version.
+- Tell the user which apps were configured and that a running app may need a
+  restart.
+
+## MCP server settings
+
+```
+agent-plugins mcp env <ns>/<id> --json      # which variables are set (never their values)
+agent-plugins mcp env set <NAME> --prompt   # the user types the secret; never pass it yourself
+agent-plugins mcp test <ns>/<id> --json     # runtime, env vars, and a real connection check
+```
+
+Never ask the user to paste a token into the chat, and never put a secret on a
+command line. `mcp env set` reads the value from the terminal (`--prompt`) or
+from standard input (`--from-stdin`).
+
+## When something is wrong
+
+`agent-plugins doctor --json` checks uv, the internal Python package index,
+TLS and proxy settings, PATH, and the detected AI apps. `doctor --fix` repairs
+what it can. If the user wants to tell a package's owners about a problem, use
+the `feedback` skill.
