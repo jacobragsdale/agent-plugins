@@ -1,11 +1,14 @@
 import { Component, computed, input } from "@angular/core";
 import { RouterLink } from "@angular/router";
-import type { IndexPackage } from "../api";
-import { worksInNote } from "../format";
+import type { CatalogPackage } from "../api";
+import { byline, kindLabel, laneOf, transportsOf } from "../catalog";
+import { compatibilityNote } from "../targets";
+import { trustCopy } from "../trust";
 import { AccessBadge } from "./access-badge";
 import { InstallButton } from "./install-button";
 import { LaneBadge } from "./lane-badge";
 
+/** A Skill or MCP Server in a grid: what it is, who publishes it, and how risky its server is. */
 @Component({
   selector: "app-package-card",
   imports: [RouterLink, AccessBadge, InstallButton, LaneBadge],
@@ -19,18 +22,15 @@ import { LaneBadge } from "./lane-badge";
     <p class="description">{{ item().description }}</p>
     <div class="foot">
       <div class="meta">
-        <app-lane-badge [lane]="item().lane" [publisher]="item().publisher.displayName" />
-        @if (item().installedBase > 0) {
-          <span>· {{ item().installedBase }} using it</span>
+        <app-lane-badge [lane]="lane()" [publisher]="publisher()" />
+        @if (item().activeUsers > 0) {
+          <span>· {{ item().activeUsers }} using it</span>
         }
-        @if (hasServer()) {
-          <span class="badge" title="Lets the assistant use a tool or service">MCP server</span>
-        }
-        @if (note(); as missing) {
-          <span class="badge">{{ missing }}</span>
+        @for (badge of badges(); track badge.label) {
+          <span [class]="badge.badge" [title]="badge.title">{{ badge.label }}</span>
         }
       </div>
-      @if (install()) {
+      @if (installable()) {
         <app-install-button class="install" [target]="item().id" label="Install" [compact]="true" />
       }
     </div>
@@ -57,7 +57,7 @@ import { LaneBadge } from "./lane-badge";
       justify-content: space-between;
       gap: 0.5rem;
     }
-    /* The name's link covers the card, so the whole card opens the skill; the install button sits above it. */
+    /* The name's link covers the card, so the whole card opens it; the install button sits above it. */
     .name {
       color: inherit;
       text-decoration: none;
@@ -99,16 +99,24 @@ import { LaneBadge } from "./lane-badge";
   `
 })
 export class PackageCard {
-  public readonly item = input.required<IndexPackage>();
+  public readonly item = input.required<CatalogPackage>();
   public readonly install = input(true);
 
   protected readonly link = computed(() => ["/p", this.item().namespace, this.item().packageId]);
-  protected readonly hasServer = computed(() => this.item().componentKinds.includes("mcpServer"));
-  protected readonly note = computed(() => worksInNote(this.item().componentKinds, this.item().mcpTransports));
-}
+  protected readonly lane = computed(() => laneOf(this.item()));
+  protected readonly publisher = computed(() => byline(this.item()));
+  protected readonly installable = computed(() => this.install() && (this.item().deprecated ?? null) === null);
 
-/** "Skill", "MCP server", or "Skill + MCP server", in words non-developers know. */
-export function describeKinds(kinds: readonly string[]): string {
-  const words = kinds.map((kind) => (kind === "mcpServer" ? "MCP server" : kind === "skill" ? "Skill" : kind));
-  return words.length === 0 ? "Package" : words.join(" + ");
+  /** Its kind (unless it's just a skill), its server's trust tier, deprecation, and a Tier 1 app that can't use it. */
+  protected readonly badges = computed<readonly { readonly label: string; readonly badge: string; readonly title: string }[]>(() => {
+    const item = this.item();
+    const trust = trustCopy(item.trustTier, item.mcpServers);
+    const note = compatibilityNote(item.kind !== "mcp", transportsOf(item));
+    return [
+      ...(item.kind === "skill" ? [] : [{ label: kindLabel(item), badge: "badge", title: "Lets the assistant use a tool or service" }]),
+      ...(trust === null ? [] : [{ label: trust.label, badge: trust.badge, title: trust.summary }]),
+      ...((item.deprecated ?? null) === null ? [] : [{ label: "Deprecated", badge: "badge pending", title: item.deprecated?.message ?? "Its publisher recommends something else." }]),
+      ...(note === null ? [] : [{ label: note, badge: "badge", title: note }])
+    ];
+  });
 }

@@ -1,7 +1,7 @@
 <app-get-it class="card" [item]="item()" [skills]="skills()" [hasServer]="hasServer()" />
 
-@if (version(); as shown) {
-  <app-works-in [kinds]="shown.componentKinds" [transports]="transports()" />
+@if (version()) {
+  <app-works-in [hasSkills]="hasSkills()" [transports]="transports()" />
 }
 
 @if (live(); as current) {

@@ -7,7 +7,7 @@ import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatRadioModule } from "@angular/material/radio";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { IndexPackage } from "../api";
+import type { CatalogPackage } from "../api";
 import { Api, ApiError } from "../api";
 import { idPattern, slugify } from "../format";
 import { Session } from "../session";
@@ -147,7 +147,7 @@ export class BundleIdentity {
   `
 })
 export class BundleMembers {
-  public readonly packages = input.required<readonly IndexPackage[]>();
+  public readonly packages = input.required<readonly CatalogPackage[]>();
   public readonly members = model.required<readonly string[]>();
 
   protected readonly maxMembers = maxMembers;
@@ -244,7 +244,7 @@ export class BundleEditPage {
   protected readonly editing = computed(() => this.id() !== undefined);
 
   protected readonly mine = resource({ loader: () => this.api.mine() });
-  protected readonly index = resource({ loader: () => this.api.index() });
+  protected readonly catalog = resource({ loader: () => this.api.catalog() });
   protected readonly existing = resource({
     params: () => {
       const ns = this.ns();
@@ -262,9 +262,9 @@ export class BundleEditPage {
   protected readonly saving = signal(false);
   protected readonly problem = signal<string | null>(null);
 
-  protected readonly ready = computed(() => this.mine.hasValue() && this.index.hasValue() && (!this.editing() || this.existing.hasValue()));
+  protected readonly ready = computed(() => this.mine.hasValue() && this.catalog.hasValue() && (!this.editing() || this.existing.hasValue()));
   protected readonly loadProblem = computed(() => {
-    const error = this.mine.error() ?? this.index.error() ?? this.existing.error();
+    const error = this.mine.error() ?? this.catalog.error() ?? this.existing.error();
     return error === undefined ? null : ApiError.from(error).message;
   });
 
@@ -272,7 +272,7 @@ export class BundleEditPage {
     (this.mine.hasValue() ? this.mine.value().spaces : []).map((space) => ({ namespace: space.namespace, label: space.lane === "personal" ? "Mine" : space.displayName }))
   );
 
-  protected readonly packages = computed<readonly IndexPackage[]>(() => (this.index.hasValue() ? this.index.value().packages : []));
+  protected readonly packages = computed<readonly CatalogPackage[]>(() => (this.catalog.hasValue() ? this.catalog.value().packages : []));
 
   protected readonly idProblem = computed(() =>
     this.name().trim().length > 0 && !idPattern.test(this.bundleId()) ? "The bundle ID can only use lowercase letters, digits, and single hyphens. Set one under Technical details." : null
@@ -282,7 +282,7 @@ export class BundleEditPage {
     () => !this.saving() && this.name().trim().length > 0 && idPattern.test(this.bundleId()) && this.space() !== "" && this.members().length > 0 && this.members().length <= maxMembers
   );
 
-  protected readonly cancelLink = computed(() => (this.editing() ? ["/b", this.ns() ?? "", this.id() ?? ""] : ["/browse"]));
+  protected readonly cancelLink = computed(() => (this.editing() ? ["/b", this.ns() ?? "", this.id() ?? ""] : ["/bundles"]));
 
   constructor() {
     // An edit starts from the saved bundle.
@@ -332,7 +332,7 @@ export class BundleEditPage {
     try {
       await this.api.deleteBundle(ns, id);
       this.snackBar.open("Bundle deleted.", undefined, { duration: 4000 });
-      await this.router.navigate(["/mine"]);
+      await this.router.navigate(["/library"]);
     } catch (error) {
       this.problem.set(ApiError.from(error).message);
     }

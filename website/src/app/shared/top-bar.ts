@@ -1,15 +1,16 @@
 import { NgOptimizedImage } from "@angular/common";
 import { Component, computed, inject } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
+import { MatMenuModule } from "@angular/material/menu";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { RouterLink, RouterLinkActive } from "@angular/router";
 import { Session } from "../session";
 import { Icon } from "./icon";
 
-/** The signed-in person, the main action, and (development only) sign-out. */
+/** The signed-in person, the Publish menu, and (development only) sign-out. */
 @Component({
   selector: "app-account",
-  imports: [RouterLink, MatButtonModule, Icon],
+  imports: [RouterLink, MatButtonModule, MatMenuModule, Icon],
   template: `
     @if (session.me(); as me) {
       <a mat-icon-button routerLink="/notifications" class="bell" [attr.aria-label]="bellLabel()">
@@ -18,7 +19,12 @@ import { Icon } from "./icon";
           <span class="dot" aria-hidden="true">{{ me.unreadNotifications > 99 ? "99+" : me.unreadNotifications }}</span>
         }
       </a>
-      <a mat-flat-button routerLink="/publish"><app-icon name="add" />Share a skill</a>
+      <button mat-flat-button type="button" [matMenuTriggerFor]="publish"><app-icon name="add" />Publish</button>
+      <mat-menu #publish="matMenu" xPosition="before">
+        <a mat-menu-item routerLink="/publish"><app-icon name="description" />Skill</a>
+        <a mat-menu-item routerLink="/publish/mcp"><app-icon name="code" />MCP Server</a>
+        <a mat-menu-item routerLink="/bundles/new"><app-icon name="layers" />Bundle</a>
+      </mat-menu>
       <span class="who" [title]="me.account">{{ me.displayName }}</span>
       @if (session.devSignedIn()) {
         <button mat-button type="button" (click)="signOut()">Sign out</button>
@@ -79,15 +85,17 @@ export class Account {
         <span class="name">Agent Plugins</span>
       </a>
       <nav aria-label="Main">
-        <a routerLink="/browse" routerLinkActive="active" ariaCurrentWhenActive="page">Browse</a>
-        @if (session.me(); as me) {
-          <a routerLink="/mine" routerLinkActive="active" ariaCurrentWhenActive="page">
-            My skills
-            @if (me.reportsWaiting > 0) {
-              <span class="count">{{ me.reportsWaiting }}<span class="visually-hidden"> reports waiting for you</span></span>
+        <a routerLink="/skills" routerLinkActive="active" ariaCurrentWhenActive="page">Skills</a>
+        <a routerLink="/mcp" routerLinkActive="active" ariaCurrentWhenActive="page">MCP Servers</a>
+        <a routerLink="/bundles" routerLinkActive="active" ariaCurrentWhenActive="page">Bundles</a>
+        @if (session.me()) {
+          <a routerLink="/teams" routerLinkActive="active" ariaCurrentWhenActive="page">Teams</a>
+          <a routerLink="/library" routerLinkActive="active" ariaCurrentWhenActive="page">
+            My Library
+            @if (waiting() > 0) {
+              <span class="count">{{ waiting() }}<span class="visually-hidden"> feedback and reports waiting for you</span></span>
             }
           </a>
-          <a routerLink="/teams" routerLinkActive="active" ariaCurrentWhenActive="page">Teams</a>
         }
         @if (session.isAdmin()) {
           <a routerLink="/admin" routerLinkActive="active" ariaCurrentWhenActive="page">
@@ -97,7 +105,6 @@ export class Account {
             }
           </a>
         }
-        <a routerLink="/help" routerLinkActive="active" ariaCurrentWhenActive="page">Help</a>
       </nav>
       <span class="spacer"></span>
       <app-account />
@@ -110,4 +117,10 @@ export class Account {
 })
 export class TopBar {
   protected readonly session = inject(Session);
+
+  /** Open reports and feedback on what the caller publishes. */
+  protected readonly waiting = computed(() => {
+    const me = this.session.me();
+    return me === null ? 0 : me.reportsWaiting + (me.feedbackWaiting ?? 0);
+  });
 }

@@ -1,5 +1,5 @@
 <div class="page stack">
-  <a class="back" routerLink="/browse"><app-icon name="arrowBack" />All skills</a>
+  <a class="back" [routerLink]="backLink()"><app-icon name="arrowBack" />{{ backLabel() }}</a>
 
   @if (detail.hasValue()) {
     @let item = detail.value();
@@ -57,7 +57,7 @@
     <div class="card">
       <h1>{{ problem.status === 404 ? "Not found" : "Couldn't load this skill" }}</h1>
       <p class="muted">{{ problem.status === 404 ? "This skill doesn't exist, was removed, or isn't shared with you." : problem.message }}</p>
-      <a mat-stroked-button routerLink="/browse">Browse skills</a>
+      <a mat-stroked-button routerLink="/skills">Browse skills</a>
     </div>
   } @else {
     <mat-progress-bar mode="indeterminate" aria-label="Loading" />

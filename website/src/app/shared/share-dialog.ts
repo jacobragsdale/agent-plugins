@@ -268,7 +268,7 @@ export function spaceWords(me: Me | null, ns: string, fallback: string): Pick<Sh
   }
 
   if (ns === me?.namespace) {
-    return { spaceName: "your space", owners: "you" };
+    return { spaceName: "your personal namespace", owners: "you" };
   }
 
   return ns === "official" ? { spaceName: "Official", owners: "official publishers" } : { spaceName: fallback, owners: `the owners of ${fallback}` };

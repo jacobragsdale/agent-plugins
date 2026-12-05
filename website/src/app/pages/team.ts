@@ -99,8 +99,8 @@ export class TeamMembers {
             <h1>{{ current.displayName }}</h1>
             <p class="meta">{{ current.namespace }} · {{ current.visibility === "private" ? "Private" : "Everyone can see its skills" }} · {{ roles[current.role] }}</p>
           </div>
-          <a mat-button routerLink="/browse" [queryParams]="{ space: current.namespace }">See its skills</a>
-          <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Share a skill here</a>
+          <a mat-button routerLink="/skills" [queryParams]="{ team: current.namespace }">See its skills</a>
+          <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Publish a skill here</a>
         </div>
 
         <app-team-members [team]="current" [busy]="busy()" [you]="you()" (add)="add($event)" (setOwner)="setOwner($event, !$event.owner)" (remove)="remove($event)" (leave)="leave(current)" />

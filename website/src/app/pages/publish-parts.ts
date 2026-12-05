@@ -268,7 +268,7 @@ export class SkillEditor {
 const audiences: readonly { readonly value: Visibility; readonly label: string }[] = [
   { value: "private", label: "Only me, and people I share it with" },
   { value: "public", label: "Everyone" },
-  { value: "inherit", label: "Same as the space" }
+  { value: "inherit", label: "Same as the team" }
 ];
 
 /** Where a new package goes and who can install it. */
@@ -283,8 +283,8 @@ const audiences: readonly { readonly value: Visibility; readonly label: string }
       }
     </mat-radio-group>
     <p class="muted">
-      <span [hidden]="!hasTeam()">A team space is shared: everyone on the team can publish new versions.</span>
-      Need a shared space? <a routerLink="/teams">Create a team</a>.
+      <span [hidden]="!hasTeam()">A team namespace is shared: its owners and publishers can publish new versions.</span>
+      Publishing with colleagues? <a routerLink="/teams">Create a team</a>.
     </p>
     <h2 id="audience-heading">Who can install it</h2>
     <mat-radio-group class="choices" aria-labelledby="audience-heading" [value]="visibility()" (change)="visibility.set($event.value)">

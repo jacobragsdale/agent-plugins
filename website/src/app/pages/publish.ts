@@ -19,7 +19,7 @@ import { describeUpload, FileChanges, pickedArchive, Problem, PublishTarget, Ski
 type Mode = "new" | "upload";
 
 const headings: Readonly<Record<Mode, readonly [string, string]>> = {
-  new: ["Share a skill", "Write it here, or upload a skill folder or zip. You choose who can install it."],
+  new: ["Publish a skill", "Write it here, or upload a skill folder or zip. You choose who can install it. Publishing an MCP server? Use the MCP server form."],
   upload: ["New version", "The files you upload replace the current version when you publish."]
 };
 
@@ -92,7 +92,7 @@ export class PublishPage {
   protected readonly spaces = computed(() =>
     (this.mineValue()?.spaces ?? []).map((space) => ({
       namespace: space.namespace,
-      label: `${space.lane === "personal" ? "My space" : space.displayName} · ${space.visibility === "private" ? "private" : "everyone can see it"}`
+      label: `${space.lane === "personal" ? "Just me" : space.displayName} · ${space.visibility === "private" ? "private" : "everyone can see it"}`
     }))
   );
 
@@ -149,7 +149,7 @@ export class PublishPage {
   protected readonly taken = computed(() => this.mode() === "new" && this.mineValue()?.packages.some((item) => item.namespace === this.space() && item.packageId === this.packageId()) === true);
   protected readonly idProblem = computed(() => {
     if (this.taken()) {
-      return `${this.spaceLabel()} already has a package called “${this.packageId()}”. Pick another name, or publish a new version of that one from My skills.`;
+      return `${this.spaceLabel()} already has a package called “${this.packageId()}”. Pick another name, or publish a new version of that one from My Library.`;
     }
 
     // A bundle takes the same name in its space, and the server refuses the clash.
@@ -201,7 +201,7 @@ export class PublishPage {
   /** A failed publish, or the package a new version is for failing to load. */
   protected readonly shownProblem = computed(() => this.problem() ?? (this.existing.error() === undefined ? null : ApiError.from(this.existing.error())));
   protected readonly spaceLabel = computed(() => this.mineValue()?.spaces.find((space) => space.namespace === this.space())?.displayName ?? this.space());
-  protected readonly cancelLink = computed(() => (this.mode() === "new" ? ["/mine"] : ["/p", this.space(), this.packageId()]));
+  protected readonly cancelLink = computed(() => (this.mode() === "new" ? ["/library"] : ["/p", this.space(), this.packageId()]));
 
   protected readonly submitLabel = computed(() => {
     if (this.submitting()) {

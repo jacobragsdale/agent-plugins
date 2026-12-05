@@ -5,12 +5,15 @@ import type { SessionState } from "./session";
 import { Session } from "./session";
 
 describe("help routes", () => {
-  it("redirects only the bare /help", async () => {
+  it("redirects the bare /help and old addresses", async () => {
     TestBed.configureTestingModule({ providers: [provideRouter(routes)] });
     const router = TestBed.inject(Router);
     for (const [url, landed] of [
       ["/help", "/help/getting-started"],
-      ["/help/source-manifest", "/help/source-manifest"],
+      ["/help/source-manifest", "/help/manifest"],
+      ["/help/ci", "/help/ci"],
+      ["/browse?tag=sql", "/skills?tag=sql"],
+      ["/mine", "/library"],
       ["/help/source-repository", "/help/source-repository"],
       ["/", "/"],
       ["/help/publish", "/help/publish"]

@@ -2,8 +2,8 @@
   <nav class="topics" aria-label="Help topics">
     <a routerLink="/help/getting-started" routerLinkActive="active" ariaCurrentWhenActive="page">Getting started</a>
     <a routerLink="/help/publish" routerLinkActive="active" ariaCurrentWhenActive="page">Command line</a>
-    <a routerLink="/help/source-manifest" routerLinkActive="active" ariaCurrentWhenActive="page">Source manifest</a>
-    <a routerLink="/help/source-repository" routerLinkActive="active" ariaCurrentWhenActive="page">Source repository</a>
+    <a routerLink="/help/manifest" routerLinkActive="active" ariaCurrentWhenActive="page">Package manifest</a>
+    <a routerLink="/help/ci" routerLinkActive="active" ariaCurrentWhenActive="page">Publish from CI</a>
   </nav>
 
   <article class="spec">
@@ -12,21 +12,22 @@
         <header class="intro">
           <h1>Getting started</h1>
           <p class="spec-intro">
-            Agent Plugins adds skills and connectors to the AI apps on your PC: GitHub Copilot, Cursor, and Claude, and also OpenCode, pi, Codex, and Grok Build. You pick them here; the app puts them
-            in place and keeps them up to date.
+            Agent Plugins adds skills and MCP servers to the AI apps you use: Claude Desktop and Cowork, Cursor and Grok Build, and GitHub Copilot, and also Claude Code, OpenCode, pi, Codex, and
+            ChatGPT. You pick them here; the app puts them in place and keeps them up to date.
           </p>
         </header>
 
         <section aria-labelledby="words-heading">
-          <h2 id="words-heading">Two words</h2>
+          <h2 id="words-heading">Three words</h2>
           <p>
             A <strong>skill</strong> teaches an assistant one job, such as turning rough notes into a standup update. The assistant uses it on its own when your request matches, or only when you ask
             for it by name, depending on the skill.
           </p>
           <p>
-            A <strong>connector</strong> (an MCP server) lets the assistant use a tool: look something up, open a ticket, read a database. Some run a small program on your PC, others connect to an
-            online service. Before one is added, the app shows you what it runs or where it connects, and asks.
+            An <strong>MCP server</strong> lets the assistant use a tool: look something up, open a ticket, read a database. Most connect to a service the company runs; some run a small program on
+            your PC. Before one is added, the app shows you where it connects or what it runs, and asks.
           </p>
+          <p>A <strong>bundle</strong> is a starter kit: skills and MCP servers that install together. Your team may recommend one at the top of the home page.</p>
         </section>
 
         <section aria-labelledby="steps-heading">
@@ -42,30 +43,38 @@
             <li>
               <h3>Pick a skill</h3>
               <p>
-                <a routerLink="/browse">Browse skills</a>, open one, and check <strong>Works in</strong> for your apps. Then choose <strong>Install in Agent Plugins</strong>. Your browser asks
-                <em>Open Agent Plugins?</em>: tick <em>Always allow</em> and choose <strong>Open</strong>.
+                <a routerLink="/skills">Browse skills</a> or <a routerLink="/mcp">MCP servers</a>, open one, and check <strong>Works in</strong> for your apps. Then choose
+                <strong>Install in Agent Plugins</strong>. Your browser asks <em>Open Agent Plugins?</em>: tick <em>Always allow</em> and choose <strong>Open</strong>.
               </p>
             </li>
             <li>
               <h3>Say yes in the app</h3>
-              <p>The app lists what it adds and to which apps, and waits for you. A connector also shows what it runs; approve it only if you trust whoever published it.</p>
+              <p>
+                The app lists what it adds and to which apps, and waits for you. An MCP server also shows where it connects or what it runs; approve one that runs on your PC only if you trust whoever
+                published it.
+              </p>
             </li>
           </ol>
         </section>
 
         <section aria-labelledby="where-heading">
           <h2 id="where-heading">Where it shows up</h2>
-          <p>The assistant knows a skill by its space and name, like <code>jane-meeting-notes</code>. Start a new chat after installing; most apps read skills when a chat starts.</p>
+          <p>The assistant knows a skill by its namespace and name, like <code>jane-meeting-notes</code>. Start a new chat after installing; most apps read skills when a chat starts.</p>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>App</th>
                   <th>Skills</th>
-                  <th>Connectors</th>
+                  <th>MCP servers</th>
                 </tr>
               </thead>
               <tbody>
+                <tr>
+                  <td>Claude Desktop and Cowork</td>
+                  <td>Choose <strong>Export for Claude Cowork (.zip)</strong> on a skill or bundle, then add the zip under Customize &gt; Skills.</td>
+                  <td>Quit it from the tray and open it again, then look in the tools menu. Online MCP servers connect through Agent Plugins' bridge, which signs in for you.</td>
+                </tr>
                 <tr>
                   <td>GitHub Copilot</td>
                   <td>Ask in Copilot Chat's agent mode; it picks the skill when your request matches.</td>
@@ -82,19 +91,14 @@
                   <td>Type <code>/mcp</code> in a new session.</td>
                 </tr>
                 <tr>
-                  <td>Claude Desktop</td>
-                  <td>Not from here: Claude Desktop takes skills from your claude.ai account, under Customize &gt; Skills.</td>
-                  <td>Quit it from the tray and open it again, then look in the tools menu. It only runs connectors on your PC, not online ones.</td>
-                </tr>
-                <tr>
-                  <td>OpenCode, Codex, Grok Build</td>
+                  <td>Grok Build, OpenCode, Codex, ChatGPT</td>
                   <td>Start a new session and ask, or name the skill.</td>
                   <td>Start a new session.</td>
                 </tr>
                 <tr>
                   <td>pi</td>
                   <td>Type <code>/skill:</code> and the skill's name, or just ask.</td>
-                  <td>pi doesn't use connectors.</td>
+                  <td>pi doesn't use MCP servers.</td>
                 </tr>
               </tbody>
             </table>
@@ -108,8 +112,8 @@
             <li><strong>The browser never asked to open the app.</strong> You may have chosen "don't allow" before. Open the app yourself and search for the skill there.</li>
             <li><strong>The assistant doesn't use the skill.</strong> Start a new chat. If the skill only runs when you ask, name it in your request.</li>
             <li>
-              <strong>A connector installs but doesn't work.</strong> Some need a key or another program such as Node.js. The app tells you what's missing; if it doesn't, use
-              <strong>Tell the owners</strong> on the skill's page.
+              <strong>An MCP server installs but doesn't work.</strong> Some need a key or another program such as Node.js. The app tells you what's missing; if it doesn't, use
+              <strong>Send feedback</strong> on its page.
             </li>
             <li><strong>The app's status button is red.</strong> Select it: each problem says what to do.</li>
             <li><strong>The app asks to be updated.</strong> <a routerLink="/" fragment="download">Download the new version</a> and run it; your skills stay.</li>
@@ -117,25 +121,23 @@
           <p>Still stuck? Use <strong>Report a problem</strong> on the skill's page. Its owners and the marketplace admins see it.</p>
         </section>
       }
-      @case ("source-manifest") {
+      @case ("manifest") {
         <header class="intro">
-          <h1>Source manifest</h1>
+          <h1>Package manifest</h1>
           <p class="spec-intro">
-            The source manifest is a file named <code>agent-plugins.json</code> at the root of a source archive. Agent Plugins reads that file to learn the source identity and the packages it can
-            install. Publish the tree as a zip, tar, or tar.gz at a raw HTTPS URL. A <a routerLink="/help/source-repository">source repository</a> is a separate catalog that lists those archives.
+            A package manifest is a file named <code>agent-plugins.json</code> at the top of a package's folder. You only need one to combine skills and MCP servers in one package, or to set tags, a
+            deprecation, or exact IDs; a lone <code>SKILL.md</code> or <code>mcp.json</code> publishes without it. Publish the folder from this site, with <code>agent-plugins publish</code>, or from
+            CI.
           </p>
         </header>
 
         <section aria-labelledby="create-heading">
-          <h2 id="create-heading">Create a compatible source</h2>
+          <h2 id="create-heading">Write a package manifest</h2>
           <ol class="spec-steps">
             <li>
-              <h3>Make the source tree</h3>
-              <p>
-                Put <code>agent-plugins.json</code> at the top level. Host a zip, tar, or tar.gz of that tree at an <code>https://</code> artifact URL. Artifact URLs may include a query string and
-                must not include credentials.
-              </p>
-              <pre><code>example-source/
+              <h3>Lay out the folder</h3>
+              <p>Put <code>agent-plugins.json</code> at the top level, beside the folders it names.</p>
+              <pre><code>example/
 ├── agent-plugins.json
 ├── mcp/
 │   └── database.json
@@ -147,8 +149,8 @@
             <li>
               <h3>Write the manifest</h3>
               <p>
-                Set <code>version</code> to <code>2</code>. Give the source a stable id. Add one package for each installable unit. A package lists one or more <code>skill</code> or
-                <code>mcpServer</code> components.
+                Set <code>version</code> to <code>2</code>. Set <code>source.id</code> to your namespace; publishing replaces it anyway. Add one package for each installable unit. A package lists one
+                or more <code>skill</code> or <code>mcpServer</code> components.
               </p>
               <pre><code>&#123;
   "version": 2,
@@ -195,7 +197,7 @@
                     </tr>
                     <tr>
                       <td><code>packages[].id</code></td>
-                      <td>1–64 lowercase letters, digits, or single hyphens. Unique inside the source.</td>
+                      <td>1–64 lowercase letters, digits, or single hyphens. Unique inside the manifest.</td>
                     </tr>
                     <tr>
                       <td><code>packages[].components[].kind</code></td>
@@ -331,91 +333,42 @@ Follow the repository's review workflow.</code></pre>
   -s source-manifest.schema.json \
   -d agent-plugins.json</code></pre>
               <p>
-                Upload an archive of the tree with every referenced path. List that HTTPS URL in a
-                <a routerLink="/help/source-repository">source repository</a>. In Agent Plugins, add the listed source from Manage Sources. Adding a source validates the tree and makes packages
-                available; it does not install them.
+                Then publish the folder: upload it on <a routerLink="/publish">Publish a skill</a>, run <code>agent-plugins publish ./example</code>, or let a pipeline run
+                <code>agent-plugins publish-repo</code> (see <a routerLink="/help/ci">Publish from CI</a>). The marketplace checks it again, including for secrets, before anyone can install it.
               </p>
             </li>
           </ol>
         </section>
       }
-      @case ("source-repository") {
+      @case ("ci") {
         <header class="intro">
-          <h1>Source repository</h1>
+          <h1>Publish from CI</h1>
           <p class="spec-intro">
-            A source repository is a catalog that lists sources. It is not installable. Packages appear only after a listed
-            <a routerLink="/help/source-manifest">source</a> is added. Publish the document as raw JSON at an HTTPS URL. The conventional filename is <code>agent-plugins-repository.json</code>.
+            A team that keeps its skills and MCP servers in a Git repository lets its pipeline publish them. Pull requests run <code>agent-plugins validate --repo .</code>, which needs no credentials.
+            Merges to <code>main</code> run <code>agent-plugins publish-repo</code> with a team publish token. It works in Azure DevOps, Jenkins, GitHub Actions, GitLab CI, or anything else that runs
+            a Linux command.
           </p>
         </header>
 
-        <section aria-labelledby="create-heading">
-          <h2 id="create-heading">Create a compatible catalog</h2>
+        <section aria-label="Steps">
           <ol class="spec-steps">
             <li>
-              <h3>Write the catalog</h3>
-              <p>Set <code>version</code> to <code>1</code>. Give the catalog a stable id, then list each source by name, description, and HTTPS archive URL.</p>
-              <pre><code>&#123;
-  "version": 1,
-  "repository": &#123;
-    "id": "acme",
-    "name": "Acme sources",
-    "description": "Official portable sources."
-  &#125;,
-  "sources": [
-    &#123;
-      "name": "Review workflows",
-      "description": "Review skill and database MCP server.",
-      "url": "https://nexus.example.com/repository/raw/sources/review-latest.zip"
-    &#125;
-  ]
-&#125;</code></pre>
-
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Field</th>
-                      <th>Rule</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><code>version</code></td>
-                      <td>Required integer. Must be <code>1</code>.</td>
-                    </tr>
-                    <tr>
-                      <td><code>repository.id</code></td>
-                      <td>2–32 lowercase letters, digits, or single hyphens. Must begin with a letter.</td>
-                    </tr>
-                    <tr>
-                      <td><code>repository.name</code></td>
-                      <td>Required display name, 1–120 characters.</td>
-                    </tr>
-                    <tr>
-                      <td><code>repository.description</code></td>
-                      <td>Required description, 1–1,024 characters.</td>
-                    </tr>
-                    <tr>
-                      <td><code>sources[].url</code></td>
-                      <td>HTTPS archive URL. No credentials. Query strings are kept.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p>Unknown fields are rejected. Duplicate URLs after canonicalization are rejected. At most 200 listed sources. Nested catalogs are not accepted.</p>
-            </li>
-
-            <li>
-              <h3>Validate and publish</h3>
-              <p>Check the JSON before publishing it:</p>
-              <pre><code>jq empty agent-plugins-repository.json</code></pre>
-              <p>For structural validation, save the <a href="/schema/v1/source-repository.schema.json">catalog JSON Schema</a> beside the document and run:</p>
-              <pre><code>npx ajv-cli validate --spec=draft2020 --strict=false \
-  -s source-repository.schema.json \
-  -d agent-plugins-repository.json</code></pre>
+              <h3>Create a publish token</h3>
               <p>
-                Host the JSON at a stable HTTPS URL. In Agent Plugins, listed sources appear in Manage Sources by name and description. Select Add on a listed source. Adding a source does not install
-                its packages.
+                A team owner opens the team, then <strong>CI settings</strong>, and creates a publish token (it starts with <code>ap_pub_</code>). It is shown once: store it as a secret named
+                <code>AGENT_PLUGINS_TOKEN</code> in the pipeline. Revoke it there when it leaks or the repository retires.
+              </p>
+            </li>
+            <li>
+              <h3>Add the pipeline</h3>
+              <p>CI settings shows this file for each system, filled in with the team's namespace. The GitHub Actions one looks like this:</p>
+              <pre><code>{{ example }}</code></pre>
+            </li>
+            <li>
+              <h3>Edit in Git, not here</h3>
+              <p>
+                A package published from Git links to its folder in the repository, and the portal won't publish over it. People send feedback instead; publishers copy it into an issue as Markdown. If
+                the team retires the repository, an owner chooses <strong>Detach from Git</strong> on the package's page to edit it here again.
               </p>
             </li>
           </ol>
@@ -435,7 +388,7 @@ Follow the repository's review workflow.</code></pre>
             <li>
               <h3>Check who you publish as</h3>
               <pre><code>agent-plugins whoami</code></pre>
-              <p><code>publishes to</code> lists every space you may publish to: your own, the teams you are on, and <code>official</code> if you are an approved publisher.</p>
+              <p><code>publishes to</code> lists every namespace you may publish to: your own, the teams you publish for, and <code>official</code> if you are an approved publisher.</p>
             </li>
             <li>
               <h3>Publish</h3>
@@ -462,8 +415,8 @@ Follow the repository's review workflow.</code></pre>
                       <td><code>agent-plugins publish ./database.json --version 1.0.0</code></td>
                     </tr>
                     <tr>
-                      <td>A source tree with <code>agent-plugins.json</code></td>
-                      <td><code>agent-plugins publish ./source --version 1.0.0</code></td>
+                      <td>A folder with its own <code>agent-plugins.json</code></td>
+                      <td><code>agent-plugins publish ./warehouse --version 1.0.0</code></td>
                     </tr>
                   </tbody>
                 </table>
@@ -491,7 +444,7 @@ agent-plugins share jacob/review --public</code></pre>
               <p>
                 A skill follows its team unless you set it. Private means you (or your team) and the people, teams, and Windows groups you add. There are no share links: someone who opens a private
                 skill's page can ask its team for access. Use
-                <code>--inherit</code> to follow the space again.
+                <code>--inherit</code> to follow the team again.
               </p>
             </li>
             <li>

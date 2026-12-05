@@ -13,7 +13,7 @@ import { FileViewer } from "../shared/file-viewer";
 import { Icon } from "../shared/icon";
 import { prompt } from "../shared/dialogs";
 import { McpServerFacts } from "../shared/mcp-server-facts";
-import { describeKinds } from "../shared/package-card";
+import { describeKinds } from "../catalog";
 import { runTask } from "../shared/tasks";
 
 /** A package with an MCP server that everyone could see, waiting for an admin, with its files a click away. */
@@ -392,7 +392,7 @@ export class AuditLog {
   template: `
     <section class="stack">
       <h2>Blocked accounts</h2>
-      <p class="muted">A blocked account can't publish, share, send feedback, or create teams, and its space is hidden from everyone but admins.</p>
+      <p class="muted">A blocked account can't publish, share, send feedback, or create teams, and its personal namespace is hidden from everyone but admins.</p>
       <form class="row" (submit)="block($event)">
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
           <mat-label>Account</mat-label>

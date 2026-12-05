@@ -13,7 +13,7 @@ import { newestFirst } from "../format";
 import { Session } from "../session";
 import { prompt } from "../shared/dialogs";
 import { Icon } from "../shared/icon";
-import { describeKinds } from "../shared/package-card";
+import { describeKinds } from "../catalog";
 import { spaceWords } from "../shared/share-dialog";
 import { packageStatus } from "../shared/status";
 import { runTask } from "../shared/tasks";
@@ -54,6 +54,13 @@ export class PackagePage {
   protected readonly canReport = computed(() => this.session.me() !== null && !this.owner());
   // Reading value() from a resource that failed to load throws, so a missing package reads this.
   private readonly detailValue = computed(() => (this.detail.hasValue() ? this.detail.value() : undefined));
+  /** Back to the section it belongs to: MCP Servers for a server alone, Skills otherwise. */
+  private readonly serverOnly = computed(() => {
+    const detail = this.detailValue();
+    return detail !== undefined && detail.mcpServers.length > 0 && detail.versions.every((version) => !version.componentKinds.includes("skill"));
+  });
+  protected readonly backLink = computed(() => [this.serverOnly() ? "/mcp" : "/skills"]);
+  protected readonly backLabel = computed(() => (this.serverOnly() ? "All MCP servers" : "All skills"));
   protected readonly space = computed(() => spaceWords(this.session.me(), this.ns(), this.detailValue()?.publisher.displayName ?? this.ns()));
 
   /** A pack's skills, read from the live version's manifest, so each can be installed on its own. */

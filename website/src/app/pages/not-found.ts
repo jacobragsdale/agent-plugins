@@ -12,9 +12,9 @@ import { Session } from "../session";
         <h1>Page not found</h1>
         <p class="muted">The link may be old, or the page moved.</p>
         <div class="row">
-          <a mat-flat-button routerLink="/browse">Browse skills</a>
+          <a mat-flat-button routerLink="/skills">Browse skills</a>
           @if (session.me()) {
-            <a mat-button routerLink="/mine">My skills</a>
+            <a mat-button routerLink="/library">My Library</a>
           }
         </div>
       </div>

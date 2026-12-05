@@ -4,9 +4,11 @@ import { MatButtonModule } from "@angular/material/button";
 import { RouterLink } from "@angular/router";
 import { firstValueFrom } from "rxjs";
 import { z } from "zod";
-import type { IndexPackage } from "../api";
+import type { CatalogPackage } from "../api";
 import { Api } from "../api";
+import { inSection, recommended } from "../catalog";
 import { formatBytes } from "../format";
+import { StarterKit } from "../shared/bundle-card";
 import { Icon } from "../shared/icon";
 import { PackageCard } from "../shared/package-card";
 
@@ -111,7 +113,7 @@ export class DownloadCard {
   public readonly download = input.required<Download>();
 }
 
-/** A row of skill cards under a heading; nothing at all when there are none. */
+/** A row of package cards under a heading; nothing at all when there are none. */
 @Component({
   selector: "app-skill-shelf",
   imports: [RouterLink, MatButtonModule, PackageCard],
@@ -120,7 +122,7 @@ export class DownloadCard {
       <section class="stack" [attr.aria-label]="heading()">
         <div class="page-head">
           <h2>{{ heading() }}</h2>
-          <a mat-button routerLink="/browse" [hidden]="!all()">All skills</a>
+          <a mat-button [routerLink]="all()" [hidden]="all() === null">See all</a>
         </div>
         <div class="grid">
           @for (item of items(); track item.id) {
@@ -133,11 +135,12 @@ export class DownloadCard {
 })
 export class SkillShelf {
   public readonly heading = input.required<string>();
-  public readonly items = input.required<readonly IndexPackage[]>();
-  public readonly all = input(false);
+  public readonly items = input.required<readonly CatalogPackage[]>();
+  /** Where "See all" goes; null hides it. */
+  public readonly all = input<string | null>(null);
 }
 
-@Component({ selector: "app-home", imports: [RouterLink, MatButtonModule, DownloadCard, SkillShelf], templateUrl: "./home.html", styleUrl: "./home.scss" })
+@Component({ selector: "app-home", imports: [RouterLink, MatButtonModule, DownloadCard, SkillShelf, StarterKit], templateUrl: "./home.html", styleUrl: "./home.scss" })
 export class HomePage {
   private readonly http = inject(HttpClient);
   private readonly api = inject(Api);
@@ -145,27 +148,28 @@ export class HomePage {
 
   protected readonly release = resource({ loader: async () => downloadsSchema.parse(await firstValueFrom(this.http.get<unknown>("/downloads/manifest.json"))).release });
 
-  /** The index needs a signed-in caller; without one the page simply has no skills to show. */
-  private readonly index = resource({ loader: () => this.api.index() });
-  /** Skills someone shared with the caller by name, a team, or a link; newest first. */
+  /** The catalog needs a signed-in caller; without one the page simply has nothing to show. */
+  private readonly catalog = resource({ loader: () => this.api.catalog() });
+  private readonly live = computed(() => (this.catalog.hasValue() ? this.catalog.value().packages.filter((item) => item.deprecated === null || item.deprecated === undefined) : []));
+  /** The caller's teams' starter kits, then the onboarding bundle: "Recommended for your team — Install all". */
+  protected readonly kits = computed(() => (this.catalog.hasValue() ? recommended(this.catalog.value()) : []));
+  /** Packages someone shared with the caller by name, a team, or a group; newest first. */
   protected readonly shared = computed(() =>
-    this.index.hasValue()
-      ? this.index
-          .value()
-          .packages.filter((item) => item.sharedWithYou)
-          .toSorted((left, right) => Date.parse(right.publishedAt) - Date.parse(left.publishedAt))
-          .slice(0, 6)
-      : []
+    this.live()
+      .filter((item) => item.sharedWithYou)
+      .toSorted((left, right) => Date.parse(right.publishedAt) - Date.parse(left.publishedAt))
+      .slice(0, 6)
   );
 
-  protected readonly popular = computed(() =>
-    this.index.hasValue()
-      ? this.index
-          .value()
-          .packages.toSorted((left, right) => right.installedBase - left.installedBase)
-          .slice(0, 6)
-      : []
-  );
+  protected readonly skills = computed(() => this.popular("skill"));
+  protected readonly servers = computed(() => this.popular("mcp"));
+
+  private popular(section: "skill" | "mcp"): CatalogPackage[] {
+    return this.live()
+      .filter((item) => inSection(item, section))
+      .toSorted((left, right) => right.activeUsers - left.activeUsers)
+      .slice(0, 6);
+  }
 
   protected readonly downloads = computed<readonly Download[]>(() => {
     if (!this.release.hasValue()) {

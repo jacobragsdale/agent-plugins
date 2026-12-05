@@ -81,7 +81,7 @@ function laneLabel(space: Space): string {
         </li>
       }
       @if (group().rows.length + group().bundles.length === 0) {
-        <li class="muted">Nothing here yet. <a [routerLink]="['/publish']" [queryParams]="{ to: group().space.namespace }">Share a skill here</a>.</li>
+        <li class="muted">Nothing here yet. <a [routerLink]="['/publish']" [queryParams]="{ to: group().space.namespace }">Publish something here</a>.</li>
       }
     </ul>
   `,
@@ -198,24 +198,24 @@ export class MyReports {
 }
 
 @Component({
-  selector: "app-mine",
+  selector: "app-library",
   imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, SpaceSection, MyReports],
   template: `
     <div class="page stack">
       <div class="page-head">
-        <h1>My skills</h1>
+        <h1>My Library</h1>
         <a mat-button routerLink="/bundles/new"><app-icon name="layers" />New bundle</a>
       </div>
 
       @if (session.state().kind === "signed-out") {
         <div class="card">
-          <h2>Sign in to see your skills</h2>
+          <h2>Sign in to see your library</h2>
           <p class="muted">Open this page on your work PC; Windows signs you in automatically.</p>
         </div>
       } @else if (mine.error(); as error) {
         <p class="problem">{{ message(error) }}</p>
       } @else if (mine.isLoading()) {
-        <mat-progress-bar mode="indeterminate" aria-label="Loading your skills" />
+        <mat-progress-bar mode="indeterminate" aria-label="Loading your library" />
       } @else {
         @for (group of groups(); track group.space.namespace) {
           <app-space-section [group]="group" (share)="shareSpace($event)" (sharePackage)="sharePackage($event)" />
@@ -225,7 +225,7 @@ export class MyReports {
     </div>
   `
 })
-export class MinePage {
+export class LibraryPage {
   protected readonly session = inject(Session);
   private readonly api = inject(Api);
   private readonly dialog = inject(MatDialog);
@@ -277,7 +277,7 @@ export class MinePage {
   private async editSharing(space: Space): Promise<void> {
     const words = spaceWords(this.session.me(), space.namespace, space.displayName);
     if (await share(this.dialog, { namespace: space.namespace, label: `everything in ${words.spaceName}`, ...words })) {
-      this.snackBar.open("Saved. A skill's own setting still wins over its space's.", undefined, { duration: 5000 });
+      this.snackBar.open("Saved. A package's own setting still wins over its team's.", undefined, { duration: 5000 });
       this.mine.reload();
     }
   }

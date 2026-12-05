@@ -7,7 +7,9 @@ import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
 import type { PackageDetail, PackageStats, PackageVersion, Report, ReportKind } from "../api";
 import { Api, ApiError, archiveUrl, versionFiles } from "../api";
-import { formatAge, formatBytes, formatDate, worksIn } from "../format";
+import { isTransport } from "../catalog";
+import { formatAge, formatBytes, formatDate } from "../format";
+import { WorksInList } from "../shared/works-in";
 import { Session } from "../session";
 import { AccessBadge } from "../shared/access-badge";
 import { prompt } from "../shared/dialogs";
@@ -25,7 +27,7 @@ import { copyText, runTask } from "../shared/tasks";
   template: `
     <h1>{{ item().name }}</h1>
     <div class="meta">
-      <a class="publisher" [routerLink]="['/browse']" [queryParams]="{ space: item().namespace }" [title]="'More from ' + item().publisher.displayName">
+      <a class="publisher" [routerLink]="['/skills']" [queryParams]="{ team: item().namespace }" [title]="'More from ' + item().publisher.displayName">
         <app-lane-badge [lane]="item().lane" [publisher]="item().publisher.displayName" />
       </a>
       <app-access-badge [restricted]="item().effective === 'private'" [sharedWithYou]="item().sharedWithYou" [showPublic]="item().owned" />
@@ -33,7 +35,7 @@ import { copyText, runTask } from "../shared/tasks";
         <span class="badge">{{ kinds() }}</span>
       }
       @for (tag of item().tags; track tag) {
-        <a class="tag" [routerLink]="['/browse']" [queryParams]="{ tag }">{{ tag }}</a>
+        <a class="tag" [routerLink]="['/skills']" [queryParams]="{ tag }">{{ tag }}</a>
       }
     </div>
     <p class="lead">{{ item().description }}</p>
@@ -151,7 +153,7 @@ export class OwnerPanel {
     try {
       await this.api.deletePackage(this.ns(), this.pkg());
       this.snackBar.open(`${this.name()} is deleted.`, undefined, { duration: 5000 });
-      await this.router.navigate(["/mine"]);
+      await this.router.navigate(["/library"]);
     } catch (error) {
       this.snackBar.open(ApiError.from(error).message, "Dismiss");
     }
@@ -509,69 +511,6 @@ export class GetIt {
   public readonly hasServer = input.required<boolean>();
 }
 
-/** Which apps get the package, and what the others miss. */
-@Component({
-  selector: "app-works-in",
-  imports: [Icon],
-  template: `
-    <h2 id="works-heading">Works in</h2>
-    <ul aria-labelledby="works-heading">
-      @for (row of rows(); track row.app) {
-        <li [class.no]="row.works === 'no'">
-          <app-icon [name]="row.works === 'no' ? 'close' : 'check'" />
-          <span>
-            {{ row.app }}
-            @if (row.works === "some") {
-              <span class="muted">(partly)</span>
-            }
-            @if (row.note; as note) {
-              <span class="note">{{ note }}</span>
-            }
-          </span>
-        </li>
-      }
-    </ul>
-  `,
-  styles: `
-    h2 {
-      margin: 0 0 0.5rem;
-      font: var(--mat-sys-title-small);
-    }
-    ul {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 0.35rem;
-      font: var(--mat-sys-body-medium);
-    }
-    li {
-      display: flex;
-      gap: 0.4rem;
-      app-icon {
-        color: var(--success);
-      }
-      &.no {
-        color: var(--muted);
-        app-icon {
-          color: var(--muted);
-        }
-      }
-    }
-    .note {
-      display: block;
-      color: var(--muted);
-      font: var(--mat-sys-body-small);
-    }
-  `
-})
-export class WorksInList {
-  public readonly kinds = input.required<readonly string[]>();
-  public readonly transports = input.required<readonly string[]>();
-
-  protected readonly rows = computed(() => worksIn(this.kinds(), this.transports()));
-}
-
 /** Reports and feedback about a package, for its owners: read each, then mark it done with a note. */
 @Component({
   selector: "app-package-reports",
@@ -680,7 +619,12 @@ export class PackageSide {
   private readonly snackBar = inject(MatSnackBar);
 
   protected readonly hasServer = computed(() => this.version()?.componentKinds.includes("mcpServer") === true);
-  protected readonly transports = computed(() => this.item().mcpServers.map((server) => server.transport));
+  protected readonly transports = computed(() =>
+    this.item()
+      .mcpServers.map((server) => server.transport)
+      .filter(isTransport)
+  );
+  protected readonly hasSkills = computed(() => this.version()?.componentKinds.includes("skill") === true);
   protected readonly installCommand = computed(() => `agent-plugins install ${this.item().id}`);
   protected readonly live = computed(() => this.item().versions.find((version) => version.version === this.item().liveVersion) ?? null);
   protected readonly updated = computed(() => {

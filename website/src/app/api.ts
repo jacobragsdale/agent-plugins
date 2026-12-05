@@ -32,6 +32,10 @@ export type Health = z.infer<typeof healthSchema>;
 export const appSchema = z.object({ version: z.string(), os: z.string(), lastSeenAt: timestamp, installed: stringList }).readonly();
 export type AppInfo = z.infer<typeof appSchema>;
 
+/** A V2 team role: owners run the team, publishers publish and answer feedback, members install what it keeps private. */
+export const teamRoleV2Schema = z.enum(["owner", "publisher", "member"]);
+export type TeamRole = z.infer<typeof teamRoleV2Schema>;
+
 export const meSchema = z
   .strictObject({
     account: z.string(),
@@ -40,60 +44,129 @@ export const meSchema = z
     namespaces: stringList,
     admin: z.boolean(),
     groups: stringList,
-    teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), owner: z.boolean() }).readonly()).readonly(),
+    /** `role` is V2's; without it, `owner` tells an owner from a member. */
+    teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), owner: z.boolean(), role: teamRoleV2Schema.optional() }).readonly()).readonly(),
     reportsWaiting: z.number().int(),
+    /** Open feedback on packages the caller publishes. */
+    feedbackWaiting: z.number().int().optional(),
     unreadNotifications: z.number().int(),
     app: appSchema.nullable()
   })
   .readonly();
 export type Me = z.infer<typeof meSchema>;
 
-export const indexPackageSchema = z
-  .strictObject({
+export const transportSchema = z.enum(["stdio", "streamable-http", "sse"]);
+export type Transport = z.infer<typeof transportSchema>;
+export const mcpAuthSchema = z.enum(["none", "negotiate", "entra"]);
+export type McpAuth = z.infer<typeof mcpAuthSchema>;
+export const runtimeSchema = z.enum(["uv", "node", "docker"]);
+export type Runtime = z.infer<typeof runtimeSchema>;
+
+/** How risky an MCP server is, which the server works out: an allowlisted internal URL, any other URL, or a program on the PC. */
+export const trustTierSchema = z.enum(["internal-remote", "external-remote", "local"]);
+export type TrustTier = z.infer<typeof trustTierSchema>;
+
+/** An environment variable an MCP server reads, with what its publisher said about it. */
+export const mcpEnvSchema = z.object({ name: z.string(), required: z.boolean(), secret: z.boolean(), description: z.string().nullish(), helpUrl: z.string().nullish() }).readonly();
+export type McpEnv = z.infer<typeof mcpEnvSchema>;
+
+/** What one MCP server runs or connects to, read from its mcp.json when it was published. */
+export const mcpFactsSchema = z
+  .object({
+    name: z.string(),
+    transport: transportSchema,
+    url: z.string().nullish(),
+    command: z.string().nullish(),
+    args: stringList,
+    auth: mcpAuthSchema.nullish(),
+    runtime: runtimeSchema.nullish(),
+    headerNames: stringList,
+    env: z.array(mcpEnvSchema).readonly()
+  })
+  .readonly();
+export type McpFacts = z.infer<typeof mcpFactsSchema>;
+
+export const packageKindSchema = z.enum(["skill", "mcp", "mixed"]);
+export type PackageKind = z.infer<typeof packageKindSchema>;
+
+/** Where a Git-managed package comes from; the portal links to the folder and doesn't edit it. */
+export const provenanceSchema = z
+  .object({ sourceRepoUrl: z.string(), sourceBranch: z.string().nullish(), sourcePath: z.string().nullish(), sourceCommit: z.string().nullish(), managedByGit: z.boolean() })
+  .readonly();
+export type Provenance = z.infer<typeof provenanceSchema>;
+
+export const deprecationSchema = z.object({ replacedBy: z.string().nullish(), message: z.string().nullish() }).readonly();
+export type Deprecation = z.infer<typeof deprecationSchema>;
+
+export const componentSchema = z.object({ kind: z.enum(["skill", "mcp"]), name: z.string(), description: z.string().nullish(), transport: transportSchema.nullish() }).readonly();
+export type PackageComponent = z.infer<typeof componentSchema>;
+
+/** One package in `GET /api/v2/catalog`: a Skill, an MCP Server, or both, at its live approved version. */
+export const catalogPackageSchema = z
+  .object({
     id: z.string(),
     namespace: z.string(),
     packageId: z.string(),
+    kind: packageKindSchema,
     name: z.string(),
     description: z.string(),
     version: z.string(),
-    publisher: publisherSchema,
-    lane: laneSchema,
+    archiveDigest: z.string(),
+    archiveUrl: z.string(),
     tags: stringList,
-    componentKinds: stringList,
-    publishedAt: timestamp,
-    createdAt: timestamp,
-    changelog: z.string().nullable(),
-    /** Null unless the live version has an MCP server; then whether an admin checked it for everyone. */
-    mcpApproved: z.boolean().nullable(),
-    /** `stdio`, `streamable-http`, `sse`; empty when there is no MCP server or it isn't known. */
-    mcpTransports: stringList,
+    publisher: publisherSchema,
+    /** The team that owns the namespace; null for official and personal namespaces. */
+    teamName: z.string().nullish(),
+    components: z.array(componentSchema).readonly(),
+    mcpServers: z.array(mcpFactsSchema).readonly(),
+    trustTier: trustTierSchema.nullish(),
+    provenance: provenanceSchema.nullish(),
+    deprecated: deprecationSchema.nullish(),
     installs: z.number().int(),
-    installedBase: z.number().int(),
+    activeUsers: z.number().int(),
+    publishedAt: timestamp,
     restricted: z.boolean(),
     sharedWithYou: z.boolean()
   })
   .readonly();
-export type IndexPackage = z.infer<typeof indexPackageSchema>;
+export type CatalogPackage = z.infer<typeof catalogPackageSchema>;
 
-export const indexBundleSchema = z
-  .strictObject({
+export const compositionSchema = z.object({ skills: z.number().int(), mcpServers: z.number().int() }).readonly();
+export type Composition = z.infer<typeof compositionSchema>;
+
+export const catalogBundleSchema = z
+  .object({
     id: z.string(),
     namespace: z.string(),
     bundleId: z.string(),
     name: z.string(),
     description: z.string(),
-    publisher: publisherSchema,
-    lane: laneSchema,
     members: stringList,
-    updatedAt: timestamp,
+    composition: compositionSchema,
+    teamName: z.string().nullish(),
     restricted: z.boolean(),
-    sharedWithYou: z.boolean()
+    sharedWithYou: z.boolean(),
+    updatedAt: timestamp
   })
   .readonly();
-export type IndexBundle = z.infer<typeof indexBundleSchema>;
+export type CatalogBundle = z.infer<typeof catalogBundleSchema>;
 
-export const indexSchema = z.object({ generatedAt: timestamp, packages: z.array(indexPackageSchema).readonly(), bundles: z.array(indexBundleSchema).readonly(), revoked: stringList }).readonly();
-export type Index = z.infer<typeof indexSchema>;
+export const starterKitSchema = z.object({ namespace: z.string(), teamName: z.string(), bundle: z.string() }).readonly();
+export type StarterKit = z.infer<typeof starterKitSchema>;
+
+export const catalogSchema = z
+  .object({
+    generatedAt: timestamp,
+    packages: z.array(catalogPackageSchema).readonly(),
+    bundles: z.array(catalogBundleSchema).readonly(),
+    /** Bundles pinned by the caller's teams, recommended at the top for members. */
+    starterKits: z.array(starterKitSchema).readonly(),
+    /** The `official` bundle offered to people who are just starting. */
+    onboardingBundle: z.string().nullish(),
+    revoked: stringList
+  })
+  .readonly();
+export type Catalog = z.infer<typeof catalogSchema>;
 
 export const versionSchema = z
   .strictObject({
@@ -385,6 +458,14 @@ function filePath(path: string): string {
   return path.split("/").map(segment).join("/");
 }
 
+/** The V2 API; the V1 routes the portal still uses (health, me, publish uploads, sharing, teams) stay under `/api`. */
+const v2 = "/api/v2";
+
+/** A Claude Cowork plugin zip (`.claude-plugin/plugin.json`, `skills/`, `.mcp.json`) of a package or a bundle. */
+export function coworkExportUrl(kind: "package" | "bundle", ns: string, id: string): string {
+  return `${v2}/${kind === "package" ? "packages" : "bundles"}/${segment(ns)}/${segment(id)}/export/cowork`;
+}
+
 export function packageUrl(ns: string, packageId: string): string {
   return `/api/packages/${segment(ns)}/${segment(packageId)}`;
 }
@@ -463,7 +544,7 @@ function target(ns: string, id?: string): string {
 @Injectable({ providedIn: "root" })
 export class Api {
   private readonly http = inject(HttpClient);
-  private indexCache: Promise<Index> | null = null;
+  private catalogCache: Promise<Catalog> | null = null;
 
   public health(): Promise<Health> {
     return this.get("/api/health", healthSchema);
@@ -473,17 +554,17 @@ export class Api {
     return this.get("/api/me", meSchema);
   }
 
-  /** One copy per page load, shared by every page; a change made from this portal drops it. */
-  public index(): Promise<Index> {
-    this.indexCache ??= this.get("/api/index", indexSchema).catch((error: unknown) => {
-      this.indexCache = null;
+  /** Every Skill, MCP Server, and Bundle the caller can see; one copy per page load, dropped by a change made here. */
+  public catalog(): Promise<Catalog> {
+    this.catalogCache ??= this.get(`${v2}/catalog`, catalogSchema).catch((error: unknown) => {
+      this.catalogCache = null;
       throw error;
     });
-    return this.indexCache;
+    return this.catalogCache;
   }
 
-  public forgetIndex(): void {
-    this.indexCache = null;
+  public forgetCatalog(): void {
+    this.catalogCache = null;
   }
 
   public package(ns: string, packageId: string): Promise<PackageDetail> {
@@ -519,13 +600,13 @@ export class Api {
 
   public async setShare(ns: string, id: string | undefined, update: ShareUpdate): Promise<Share> {
     const saved = await this.send(() => firstValueFrom(this.http.put<unknown>(`/api/access/${target(ns, id)}`, update)), shareSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return saved;
   }
 
   public async publish(ns: string, packageId: string, form: PublishForm): Promise<Published> {
     const published = await this.send(() => firstValueFrom(this.http.post<unknown>(`${packageUrl(ns, packageId)}/versions`, publishBody(form))), publishedSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return published;
   }
 
@@ -541,7 +622,7 @@ export class Api {
     await this.request(async () => {
       await firstValueFrom(this.http.delete(packageUrl(ns, packageId)));
     });
-    this.forgetIndex();
+    this.forgetCatalog();
   }
 
   public withdraw(ns: string, packageId: string, version: string): Promise<void> {
@@ -609,20 +690,20 @@ export class Api {
 
   public async createTeam(namespace: string, displayName: string, visibility: "public" | "private"): Promise<Team> {
     const result = await this.send(() => firstValueFrom(this.http.post<unknown>("/api/teams", { namespace, displayName, visibility })), teamSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return result;
   }
 
   public async renameTeam(ns: string, displayName: string): Promise<Team> {
     const result = await this.send(() => firstValueFrom(this.http.put<unknown>(this.teamUrl(ns), { displayName })), teamSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return result;
   }
 
   /** Adds a member, or changes whether they are an owner. */
   public async setMember(ns: string, account: string, owner: boolean): Promise<Team> {
     const result = await this.send(() => firstValueFrom(this.http.post<unknown>(`${this.teamUrl(ns)}/members`, { account, owner })), teamSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return result;
   }
 
@@ -630,7 +711,7 @@ export class Api {
   public removeMember(ns: string, account: string): Promise<void> {
     return this.request(async () => {
       await firstValueFrom(this.http.delete(`${this.teamUrl(ns)}/members`, { params: { account } }));
-      this.forgetIndex();
+      this.forgetCatalog();
     });
   }
 
@@ -648,7 +729,7 @@ export class Api {
 
   public async saveBundle(ns: string, bundleId: string, bundle: { readonly name: string; readonly description: string; readonly members: readonly string[] }): Promise<Bundle> {
     const saved = await this.send(() => firstValueFrom(this.http.put<unknown>(this.bundleUrl(ns, bundleId), bundle)), bundleSchema);
-    this.forgetIndex();
+    this.forgetCatalog();
     return saved;
   }
 
@@ -664,7 +745,7 @@ export class Api {
   public review(ns: string, packageId: string, decision: "approve" | "decline", note: string, version: string): Promise<void> {
     return this.request(async () => {
       await firstValueFrom(this.http.post(`/api/admin/reviews/${segment(ns)}/${segment(packageId)}`, { decision, note, version }));
-      this.forgetIndex();
+      this.forgetCatalog();
     });
   }
 
@@ -703,7 +784,7 @@ export class Api {
   public transferSpace(ns: string, account: string): Promise<void> {
     return this.request(async () => {
       await firstValueFrom(this.http.put(`/api/admin/namespaces/${segment(ns)}/owner`, { account }));
-      this.forgetIndex();
+      this.forgetCatalog();
     });
   }
 
@@ -728,10 +809,10 @@ export class Api {
     return schema.parse(payload);
   }
 
-  /** A change that can alter what the index lists. */
+  /** A change that can alter what the catalog lists. */
   private async change(call: () => Observable<unknown>): Promise<void> {
     await this.request(() => firstValueFrom(call()));
-    this.forgetIndex();
+    this.forgetCatalog();
   }
 
   private async request<T>(call: () => Promise<T>): Promise<T> {
