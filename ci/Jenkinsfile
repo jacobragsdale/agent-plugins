@@ -1,0 +1,35 @@
+// Agent Plugins for a skills repository on Jenkins. Set NAMESPACE, and store
+// a scoped team publish token (created by a team Owner on the team's CI
+// settings page) as the secret-text credential `agent-plugins-token`.
+// Pull requests (change requests) validate with no credentials.
+pipeline {
+  agent any
+  environment {
+    NAMESPACE = 'my-team'
+    AGENT_PLUGINS_MARKETPLACE_URL = 'https://marketplace.contoso.internal'
+  }
+  stages {
+    stage('Install the agent-plugins CLI') {
+      steps {
+        sh '''
+          curl -fsSL -o "$WORKSPACE_TMP/agent-plugins" "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          chmod +x "$WORKSPACE_TMP/agent-plugins"
+        '''
+      }
+    }
+    stage('Validate') {
+      when { changeRequest() }
+      steps {
+        sh '"$WORKSPACE_TMP/agent-plugins" validate --repo .'
+      }
+    }
+    stage('Publish') {
+      when { branch 'main' }
+      steps {
+        withCredentials([string(credentialsId: 'agent-plugins-token', variable: 'AGENT_PLUGINS_TOKEN')]) {
+          sh '"$WORKSPACE_TMP/agent-plugins" publish-repo . --namespace "$NAMESPACE"'
+        }
+      }
+    }
+  }
+}

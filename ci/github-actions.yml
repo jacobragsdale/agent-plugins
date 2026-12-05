@@ -1,0 +1,45 @@
+# Agent Plugins for a skills repository on GitHub Actions. Copy this file to
+# .github/workflows/agent-plugins.yml and set NAMESPACE.
+#
+# Pull requests validate with no credentials at all. Merges to main publish
+# with either a scoped team publish token (secret AGENT_PLUGINS_TOKEN, created
+# by a team Owner on the team's CI settings page) or, with no secret, GitHub's
+# OIDC token for a repository bound to the team as a machine publisher.
+name: Agent Plugins
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  NAMESPACE: my-team
+  AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
+
+jobs:
+  skills:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the agent-plugins CLI
+        run: |
+          curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          chmod +x /usr/local/bin/agent-plugins
+      - name: Validate
+        if: github.event_name == 'pull_request'
+        run: agent-plugins validate --repo . >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        if: github.event_name == 'push'
+        env:
+          AGENT_PLUGINS_TOKEN: ${{ secrets.AGENT_PLUGINS_TOKEN }}
+        run: |
+          if [ -z "$AGENT_PLUGINS_TOKEN" ]; then
+            AGENT_PLUGINS_TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AGENT_PLUGINS_MARKETPLACE_URL" | jq -r .value)
+            echo "::add-mask::$AGENT_PLUGINS_TOKEN"
+            export AGENT_PLUGINS_TOKEN
+          fi
+          agent-plugins publish-repo . --namespace "$NAMESPACE" >> "$GITHUB_STEP_SUMMARY"

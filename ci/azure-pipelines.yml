@@ -1,0 +1,35 @@
+# Agent Plugins for a skills repository on Azure DevOps. Add this file to the
+# repository and create a pipeline from it; set NAMESPACE below.
+#
+# Pull request builds validate with no credentials. Builds of main publish
+# with a scoped team publish token stored as the secret pipeline variable
+# AGENT_PLUGINS_TOKEN (created by a team Owner on the team's CI settings page).
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: ["*"]
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  NAMESPACE: my-team
+  AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
+
+steps:
+  - checkout: self
+  - script: |
+      curl -fsSL -o "$(Agent.TempDirectory)/agent-plugins" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/linux-x64/agent-plugins"
+      chmod +x "$(Agent.TempDirectory)/agent-plugins"
+      echo "##vso[task.prependpath]$(Agent.TempDirectory)"
+    displayName: Install the agent-plugins CLI
+  - script: agent-plugins validate --repo .
+    displayName: Validate
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+  - script: agent-plugins publish-repo . --namespace "$(NAMESPACE)"
+    displayName: Publish
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    env:
+      AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)

@@ -1,0 +1,29 @@
+# Agent Plugins for a skills repository on GitLab CI. Include or copy this
+# into .gitlab-ci.yml and set NAMESPACE. Store a scoped team publish token
+# (created by a team Owner on the team's CI settings page) as the masked,
+# protected CI/CD variable AGENT_PLUGINS_TOKEN. Merge requests validate with
+# no credentials.
+variables:
+  NAMESPACE: my-team
+  AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
+
+.agent-plugins:
+  image: debian:bookworm-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+    - curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+    - chmod +x /usr/local/bin/agent-plugins
+
+agent-plugins:validate:
+  extends: .agent-plugins
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - agent-plugins validate --repo .
+
+agent-plugins:publish:
+  extends: .agent-plugins
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  script:
+    - agent-plugins publish-repo . --namespace "$NAMESPACE"
