@@ -3,15 +3,23 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Marketplace.Api.Access;
 using Marketplace.Api.Auth;
+using Marketplace.Api.Configuration;
 using Marketplace.Api.Data;
 using Marketplace.Api.Events;
 using Marketplace.Api.Notifications;
 using Marketplace.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Marketplace.Api.Packages;
 
-/// <summary><see cref="Visibility"/>, when given, becomes the package's own rule in the same transaction.</summary>
+/// <summary>Where a version came from when CI published it from a Git repository.</summary>
+public sealed record Provenance(string? SourceRepoUrl, string? SourceBranch, string? SourcePath, string? SourceCommit);
+
+/// <summary>
+/// <see cref="Visibility"/>, when given, becomes the package's own rule in the same transaction. <see cref="Provenance"/>
+/// is set only by <c>publish-repo</c>, which makes the package Git-managed.
+/// </summary>
 public sealed record PublishRequest(
     string Namespace,
     string PackageId,
@@ -19,7 +27,8 @@ public sealed record PublishRequest(
     string[] Tags,
     string? Changelog,
     ReadOnlyMemory<byte> Archive,
-    Visibility? Visibility = null);
+    Visibility? Visibility = null,
+    Provenance? Provenance = null);
 
 /// <summary>
 /// A browser upload: files with their relative paths, or a zip. Anything without a manifest is
@@ -34,8 +43,9 @@ public sealed record UploadRequest(
     string? Description);
 
 /// <summary>
-/// <see cref="WaitingForPublicReview"/>: everyone but the namespace's owners sees it once an admin approves its MCP server.
-/// <see cref="Warnings"/> are sentences the publisher should read, such as who stops seeing the package meanwhile.
+/// <see cref="Approval"/> is <c>not-required</c>, <c>pending</c>, <c>approved</c>, or <c>rejected</c>.
+/// <see cref="WaitingForPublicReview"/>: audiences that need review keep the version before this one until an admin
+/// approves its MCP servers. <see cref="Warnings"/> are sentences the publisher should read.
 /// </summary>
 public sealed record PublishedVersion(
     string Id,
@@ -48,6 +58,8 @@ public sealed record PublishedVersion(
     DateTime PublishedAt,
     string[] ComponentKinds,
     string[] Tags,
+    string Approval,
+    string? TrustTier,
     bool WaitingForPublicReview,
     string[] Warnings);
 
@@ -58,26 +70,32 @@ public sealed record CommitResult(PublishedVersion Version, bool Created);
 public sealed record DryRunFile(string Path, string Status);
 
 /// <summary>Everything a publish would do, checked and not stored.</summary>
-public sealed record DryRunView(string Version, string[] ComponentKinds, long SizeBytes, string[] Warnings, DryRunFile[] Files);
+public sealed record DryRunView(string Version, string[] ComponentKinds, long SizeBytes, string[] Tags, string Approval, string? TrustTier, string[] Warnings, DryRunFile[] Files);
 
-/// <summary>A package whose MCP server waits for an admin before the public, or a broad share list, sees it.</summary>
+/// <summary>A version whose MCP servers wait for an admin before audiences that need review get it.</summary>
 public sealed record PublicReview(
     string Id,
     string Namespace,
     string PackageId,
     string Name,
     string Version,
+    string? LiveVersion,
     string PublishedBy,
     DateTime PublishedAt,
     string? Changelog,
     string[] ComponentKinds,
-    McpServerSummary[] McpServers,
+    McpServerFacts[] McpServers,
+    string? TrustTier,
     string Audience,
     int InstalledBase);
 
+/// <summary>A source archive the validator accepted for one package, with what it said about it.</summary>
+public sealed record CheckedArchive(InspectedPackage Package, JsonObject Manifest);
+
 /// <summary>
-/// Publishing, withdrawing, and revoking. Every publish goes live at once; the one gate left is an admin
-/// letting the public see a package's MCP server, which is visibility, not a version state (ADR 0007).
+/// Publishing, withdrawing, revoking, deprecating, and MCP review. Every publish is live at once for the package's
+/// team and narrow audiences; audiences that need review get a version once its MCP servers need no review or an
+/// admin approved them, and keep the version before it until then.
 /// </summary>
 public sealed partial class PublishService(
     MarketplaceDbContext db,
@@ -86,6 +104,7 @@ public sealed partial class PublishService(
     AccessService access,
     EventsService events,
     NotificationService notifications,
+    IOptions<McpOptions> mcp,
     TimeProvider timeProvider,
     ILogger<PublishService> logger)
 {
@@ -94,19 +113,22 @@ public sealed partial class PublishService(
     public const int MaxUploadFiles = ArchiveInspector.MaxFiles;
     public const int MaxChangelog = 4096;
     public const int MaxTagLength = 32;
+    public const int MaxReadme = 64 * 1024;
     public const string McpServerKind = "mcpServer";
+    public const string AutoApprover = "auto: internal remote";
 
-    public async Task<CommitResult> PublishAsync(MarketplaceIdentity identity, PublishRequest request, CancellationToken cancellationToken)
+    /// <summary>Publishes a version. <paramref name="preChecked"/> is the archive's inspection when the caller already ran it.</summary>
+    public async Task<CommitResult> PublishAsync(MarketplaceIdentity identity, PublishRequest request, CancellationToken cancellationToken, CheckedArchive? preChecked = null)
     {
-        var (semver, tags, inspected) = await CheckRequestAsync(identity, request, cancellationToken);
-        return (await CommitCoreAsync(identity, identity.Account, request.Namespace, request.PackageId, semver, tags, request.Changelog, request.Archive, inspected, request.Visibility, dryRun: false, cancellationToken)).Result;
+        var (semver, tags, checkedArchive) = await CheckRequestAsync(identity, request, preChecked, cancellationToken);
+        return (await CommitCoreAsync(identity, request, semver, tags, checkedArchive, dryRun: false, cancellationToken)).Result;
     }
 
-    /// <summary>Runs every check a publish would, including the namespace size limits, and stores nothing.</summary>
-    public async Task<DryRunView> DryRunAsync(MarketplaceIdentity identity, PublishRequest request, CancellationToken cancellationToken)
+    /// <summary>Runs every check a publish would and stores nothing.</summary>
+    public async Task<DryRunView> DryRunAsync(MarketplaceIdentity identity, PublishRequest request, CancellationToken cancellationToken, CheckedArchive? preChecked = null)
     {
-        var (semver, tags, inspected) = await CheckRequestAsync(identity, request, cancellationToken);
-        var (result, previous) = await CommitCoreAsync(identity, identity.Account, request.Namespace, request.PackageId, semver, tags, request.Changelog, request.Archive, inspected, request.Visibility, dryRun: true, cancellationToken);
+        var (semver, tags, checkedArchive) = await CheckRequestAsync(identity, request, preChecked, cancellationToken);
+        var (result, previous) = await CommitCoreAsync(identity, request, semver, tags, checkedArchive, dryRun: true, cancellationToken);
         var proposed = ArchiveInspector.ReadFiles(request.Archive.ToArray());
         var live = previous is null ? [] : ArchiveInspector.ReadFiles(await store.GetAsync(previous.StoragePath, cancellationToken));
         var files = proposed
@@ -114,44 +136,69 @@ public sealed partial class PublishService(
             .Concat(live.Keys.Where(path => !proposed.ContainsKey(path)).Select(path => new DryRunFile(path, "removed")))
             .OrderBy(file => file.Path, StringComparer.Ordinal)
             .ToArray();
-        return new DryRunView(result.Version.Version, result.Version.ComponentKinds, request.Archive.Length, result.Version.Warnings, files);
+        var version = result.Version;
+        return new DryRunView(version.Version, version.ComponentKinds, request.Archive.Length, version.Tags, version.Approval, version.TrustTier, version.Warnings, files);
     }
 
-    private async Task<(SemVer Semver, string[] Tags, InspectedArchive Inspected)> CheckRequestAsync(MarketplaceIdentity identity, PublishRequest request, CancellationToken cancellationToken)
+    private async Task<(SemVer Semver, string[] Tags, CheckedArchive Checked)> CheckRequestAsync(MarketplaceIdentity identity, PublishRequest request, CheckedArchive? preChecked, CancellationToken cancellationToken)
     {
         CheckTarget(identity, request.Namespace, request.PackageId);
         var semver = ParseVersion(request.Version);
-        var tags = NormalizeTags(request.Tags);
+        var given = NormalizeTags(request.Tags);
         if (request.Changelog is { Length: > MaxChangelog } changelog)
         {
             throw new ProblemException(422, $"The changelog is at most {MaxChangelog:N0} characters; this one has {changelog.Length:N0}.");
         }
 
-        return (semver, tags, await CheckArchiveAsync(request.Namespace, request.PackageId, request.Archive, cancellationToken));
+        var checkedArchive = preChecked ?? await CheckArchiveAsync(request.Namespace, request.PackageId, request.Archive, cancellationToken);
+        return (semver, MergeTags(given, checkedArchive.Package.Tags), checkedArchive);
     }
 
-    /// <summary>Inspects and validates a source zip for <c>ns/packageId</c>: its manifest must name them, and the Rust validator must pass it.</summary>
-    public async Task<InspectedArchive> CheckArchiveAsync(string ns, string packageId, ReadOnlyMemory<byte> archive, CancellationToken cancellationToken)
+    /// <summary>
+    /// Checks a source zip for <c>ns/packageId</c> with one <c>validate-source inspect</c> call: it must pass, have no
+    /// credentials in it, and name the namespace and package.
+    /// </summary>
+    public async Task<CheckedArchive> CheckArchiveAsync(string ns, string packageId, ReadOnlyMemory<byte> archive, CancellationToken cancellationToken)
     {
-        var inspected = ArchiveInspector.Inspect(archive);
-        if (inspected.SourceId != ns)
+        var (prefix, hasManifest) = ArchiveInspector.Survey(archive);
+        if (!hasManifest)
         {
-            throw new ProblemException(422, $"agent-plugins.json declares source.id {inspected.SourceId}; the namespace is {ns}.");
+            throw new ProblemException(422, $"The archive has no {ArchiveInspector.ManifestFile} at its root.");
         }
 
-        if (inspected.PackageId != packageId)
+        var directory = Path.Combine(Path.GetTempPath(), "marketplace-inspect-" + Guid.NewGuid().ToString("N"));
+        InspectReport report;
+        try
         {
-            throw new ProblemException(422, $"agent-plugins.json declares package {inspected.PackageId}; the request names {packageId}.");
+            ArchiveInspector.ExtractTo(archive, prefix, directory);
+            report = await validator.InspectAsync(directory, cancellationToken);
+        }
+        finally
+        {
+            DeleteDirectory(directory);
         }
 
-        var outcome = await ValidateAsync(archive, inspected.RootPrefix, cancellationToken);
-        if (!outcome.Accepted)
+        if (!report.Accepted)
         {
-            var errors = outcome.Errors.Count > 0 ? outcome.Errors : [new ValidationError("", "The package failed validation.")];
-            throw new ProblemException(422, "The package failed validation.", errors);
+            throw new ProblemException(422, "The package failed validation.", report.Problems);
         }
 
-        return inspected;
+        if (report.SourceId != ns)
+        {
+            throw new ProblemException(422, $"agent-plugins.json declares source.id {report.SourceId}; the namespace is {ns}.");
+        }
+
+        if (report.Packages is not [var package])
+        {
+            throw new ProblemException(422, "A marketplace upload must contain exactly one package.");
+        }
+
+        if (package.PackageId != packageId)
+        {
+            throw new ProblemException(422, $"agent-plugins.json declares package {package.PackageId}; the request names {packageId}.");
+        }
+
+        return new CheckedArchive(package, ArchiveInspector.PackageManifest(archive));
     }
 
     /// <summary>The live version of <c>ns/packageId</c> when <paramref name="archive"/> holds exactly its files, else null.</summary>
@@ -179,43 +226,23 @@ public sealed partial class PublishService(
             .SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken)).ToString();
 
     /// <summary>
-    /// Stores a checked archive as a new version and makes it live. <paramref name="identity"/> is who acts
-    /// (the owner, or an owner accepting a suggestion); <paramref name="publishedBy"/> is who it is credited to.
-    /// </summary>
-    public async Task<CommitResult> CommitAsync(
-        MarketplaceIdentity identity,
-        string publishedBy,
-        string ns,
-        string packageId,
-        SemVer semver,
-        string[] tags,
-        string? changelog,
-        ReadOnlyMemory<byte> archive,
-        InspectedArchive inspected,
-        CancellationToken cancellationToken) =>
-        (await CommitCoreAsync(identity, publishedBy, ns, packageId, semver, tags, changelog, archive, inspected, null, dryRun: false, cancellationToken)).Result;
-
-    /// <summary>
-    /// The publish itself. A dry run does every step, the namespace rebuild included, then rolls the transaction
-    /// back without storing the archive. Also returns the version that was live before, for a dry run's comparison.
+    /// The publish itself. A dry run does every step, then rolls the transaction back without storing the archive.
+    /// Also returns the version that was newest before, for a dry run's comparison.
     /// </summary>
     private async Task<(CommitResult Result, PackageVersion? Previous)> CommitCoreAsync(
         MarketplaceIdentity identity,
-        string publishedBy,
-        string ns,
-        string packageId,
+        PublishRequest request,
         SemVer semver,
         string[] tags,
-        string? changelog,
-        ReadOnlyMemory<byte> archive,
-        InspectedArchive inspected,
-        Visibility? visibility,
+        CheckedArchive checkedArchive,
         bool dryRun,
         CancellationToken cancellationToken)
     {
+        var (ns, packageId, archive) = (request.Namespace, request.PackageId, request.Archive);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var storagePath = $"{ns}/{packageId}/{semver}.zip";
         var digest = Convert.ToHexStringLower(SHA256.HashData(archive.Span));
+        var fromGit = request.Provenance is not null;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockNamespaceAsync(ns, cancellationToken);
 
@@ -240,6 +267,11 @@ public sealed partial class PublishService(
                 : "This package was removed from every PC. Restore it before publishing a new version.");
         }
 
+        if (package is { ManagedByGit: true } && !fromGit)
+        {
+            throw new ProblemException(409, $"{package.Name} is published from Git, so it changes there. Edit the repository, or have an owner detach it from Git first.");
+        }
+
         var previous = package is null ? null : LatestVersion(package);
         if (previous is not null && semver.CompareTo(SemVer.Parse(previous.Version)) < 0)
         {
@@ -250,10 +282,6 @@ public sealed partial class PublishService(
         {
             throw new ProblemException(409, $"{ns} already has a bundle called {packageId}. Pick another name.");
         }
-
-        // Who could see it before, for the warning when this publish hides it behind the MCP gate.
-        var rules = await access.RulesAsync(cancellationToken);
-        var waitingBefore = package is not null && Gated(package) && AccessService.NeedsReview(rules, ns, packageId);
 
         var publisher = await ClaimPublisherAsync(identity, ns, now, cancellationToken);
         var (storedPath, stored) = dryRun ? (storagePath, new StoredArtifact(storagePath, digest, archive.Length)) : await StoreAsync(storagePath, archive, $"{ns}/{packageId} {semver}", cancellationToken);
@@ -274,6 +302,7 @@ public sealed partial class PublishService(
             CreatedAt = now,
         }).Entity;
 
+        var facts = checkedArchive.Package;
         var version = new PackageVersion
         {
             Package = package,
@@ -281,49 +310,51 @@ public sealed partial class PublishService(
             StoragePath = storedPath,
             ArchiveDigest = stored.Sha256,
             SizeBytes = stored.SizeBytes,
-            ManifestJson = inspected.PackageManifest.ToJsonString(),
-            ComponentKinds = inspected.ComponentKinds.ToArray(),
+            ManifestJson = checkedArchive.Manifest.ToJsonString(),
+            ComponentKinds = ComponentKinds(facts),
             Tags = tags,
-            PublishedBy = publishedBy,
+            PublishedBy = identity.Account,
             PublishedAt = now,
-            Changelog = changelog is { Length: > 0 } text ? text : null,
-            McpServersJson = McpServerSummary.ToJson(inspected.McpServers),
+            Changelog = request.Changelog is { Length: > 0 } text ? text : null,
+            McpServersJson = McpServerFacts.ToJson(facts.McpServers),
+            SkillsJson = SkillFacts.ToJson(facts.Skills),
+            Readme = facts.Skills.FirstOrDefault()?.Path is { } skillPath ? Clip(ArchiveInspector.ReadEntry(archive.ToArray(), skillPath.TrimEnd('/') + "/SKILL.md"), MaxReadme) : null,
+            SourceRepoUrl = Clip(request.Provenance?.SourceRepoUrl, 512),
+            SourceBranch = Clip(request.Provenance?.SourceBranch, 256),
+            SourcePath = Clip(request.Provenance?.SourcePath, 512),
+            SourceCommit = Clip(request.Provenance?.SourceCommit, 64),
+            ManagedByGit = fromGit,
         };
+        Approve(identity, package, version, facts.McpServers, now);
         package.Versions.Add(version);
-
-        // A new version is a new request to the public: a decline does not carry over. An approval covers what the
-        // servers launch; a version that launches something else waits again. An admin's own MCP server needs nobody.
-        package.McpDeclineNote = null;
-        var spec = McpServerSummary.LaunchSpec(version.McpServersJson);
-        var requeued = false;
-        if (version.ComponentKinds.Contains(McpServerKind) && package.McpApprovedSpec != spec)
-        {
-            requeued = package.McpApprovedBy is not null && !identity.IsAdmin;
-            package.McpApprovedBy = identity.IsAdmin ? identity.Account : null;
-            package.McpApprovedAt = identity.IsAdmin ? now : null;
-            package.McpApprovedSpec = identity.IsAdmin ? spec : null;
-        }
+        package.ManagedByGit = fromGit;
 
         if (isNew || LatestVersion(package) == version)
         {
             ApplyListing(package, version, now);
+            if (facts.Deprecated is { } deprecated)
+            {
+                package.DeprecatedAt ??= now;
+                package.DeprecatedReplacedBy = Clip(deprecated.ReplacedBy, 81);
+                package.DeprecationMessage = Clip(deprecated.Message, 1024);
+            }
         }
 
-        if (visibility is { } chosen)
+        if (request.Visibility is { } chosen)
         {
             await access.ApplyVisibilityAsync(package.CanonicalId, chosen, identity.Account, now, cancellationToken);
         }
 
         publisher.LastPublishedAt = now;
-        db.Audit(identity.Account, "publish", package.CanonicalId, publishedBy == identity.Account ? version.Version : $"{version.Version}, credited to {publishedBy}", now);
+        db.Audit(identity.Account, "publish", package.CanonicalId, fromGit ? $"{version.Version} from {version.SourceRepoUrl} {version.SourceCommit}" : version.Version, now);
         await db.SaveChangesAsync(cancellationToken);
-        await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>> { [storagePath] = archive }, cancellationToken);
 
-        var waiting = Gated(package) && AccessService.NeedsReview(await access.RulesAsync(cancellationToken), ns, packageId);
+        var rules = await access.RulesAsync(cancellationToken);
+        var waiting = version.McpApproval == McpApproval.Pending && AccessService.NeedsReview(rules, ns, packageId);
+        var reviewed = ReviewedVersion(package);
         string[] warnings = !waiting ? []
-            : requeued ? [$"Its MCP server now runs something different, so an admin has to approve it again. Until then only its owners see {package.Name}; PCs that have it keep the version they have."]
-            : previous is not null && !waitingBefore ? [$"Only its owners see {package.Name} until an admin approves its MCP server; PCs that have it keep the version they have."]
-            : [$"Only its owners see {package.Name} until an admin approves its MCP server."];
+            : reviewed is not null && reviewed != version ? [$"Everyone outside the team keeps getting {package.Name} {reviewed.Version} until an admin approves the MCP servers in {version.Version}."]
+            : [$"Only the team sees {package.Name} until an admin approves its MCP servers."];
         if (dryRun)
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -333,17 +364,52 @@ public sealed partial class PublishService(
         }
 
         await transaction.CommitAsync(cancellationToken);
-        if (waiting && !waitingBefore)
+        if (waiting)
         {
-            notifications.Webhook($"{package.Name} ({package.CanonicalId}) has an MCP server waiting for an admin before the public sees it.", "/admin");
+            notifications.Webhook($"{package.Name} {version.Version} ({package.CanonicalId}) has MCP servers waiting for an admin.", "/admin");
         }
 
-        logger.LogInformation("{Account} published {Namespace}/{Package} {Version} for {PublishedBy}.", identity.Account, ns, packageId, semver, publishedBy);
+        logger.LogInformation("{Account} published {Namespace}/{Package} {Version}.", identity.Account, ns, packageId, semver);
         return (new CommitResult(View(package, version, waiting, warnings), Created: true), previous);
     }
 
-    private static PublishedVersion View(Package package, PackageVersion version, bool waiting, string[] warnings) =>
-        new(package.CanonicalId, package.Namespace, package.PackageId, version.Version, version.ArchiveDigest, version.SizeBytes, version.PublishedBy, version.PublishedAt, version.ComponentKinds, package.Tags, waiting, warnings);
+    /// <summary>
+    /// Decides a new version's MCP review: nothing to review without servers; approved when an admin publishes it, when
+    /// every server is an allowlisted internal remote one (<c>Mcp:AutoApproveInternalRemote</c>), or when an earlier
+    /// approved version launches exactly the same; otherwise pending.
+    /// </summary>
+    private void Approve(MarketplaceIdentity identity, Package package, PackageVersion version, McpServerFacts[] servers, DateTime now)
+    {
+        if (servers.Length == 0)
+        {
+            version.McpApproval = McpApproval.NotRequired;
+            return;
+        }
+
+        var spec = McpServerFacts.LaunchSpec(servers);
+        var carried = package.Versions
+            .Where(earlier => earlier.McpApproval == McpApproval.Approved && McpServerFacts.LaunchSpec(McpServerFacts.FromJson(earlier.McpServersJson)) == spec)
+            .MaxBy(earlier => SemVer.Parse(earlier.Version));
+        var (approval, by) = identity.IsAdmin ? (McpApproval.Approved, identity.Account)
+            : mcp.Value.AutoApproveInternalRemote && TrustTiers.Of(servers, mcp.Value) == TrustTiers.InternalRemote ? (McpApproval.Approved, AutoApprover)
+            : carried is not null ? (McpApproval.Approved, carried.McpReviewedBy)
+            : (McpApproval.Pending, null);
+        version.McpApproval = approval;
+        version.McpReviewedBy = by;
+        version.McpReviewedAt = approval == McpApproval.Approved ? now : null;
+    }
+
+    private PublishedVersion View(Package package, PackageVersion version, bool waiting, string[] warnings) =>
+        new(package.CanonicalId, package.Namespace, package.PackageId, version.Version, version.ArchiveDigest, version.SizeBytes, version.PublishedBy, version.PublishedAt, version.ComponentKinds, version.Tags,
+            ApprovalText(version.McpApproval), TrustTiers.Of(McpServerFacts.FromJson(version.McpServersJson), mcp.Value), waiting, warnings);
+
+    public static string ApprovalText(McpApproval approval) => approval switch
+    {
+        McpApproval.NotRequired => "not-required",
+        McpApproval.Pending => "pending",
+        McpApproval.Approved => "approved",
+        _ => "rejected",
+    };
 
     private static ProblemException VersionConflict(string message, Package package)
     {
@@ -411,45 +477,47 @@ public sealed partial class PublishService(
         }
     }
 
-    /// <summary>Packages whose MCP server waits for an admin before the public or a broad share list sees it, oldest first.</summary>
+    /// <summary>Versions whose MCP servers wait for an admin before audiences that need review get them, oldest first.</summary>
     public async Task<List<PublicReview>> PublicReviewsAsync(CancellationToken cancellationToken)
     {
         var packages = await db.Packages.AsNoTracking()
             .Include(package => package.Versions.Where(version => !version.Yanked))
-            .Where(package => package.RevokedAt == null && package.McpApprovedBy == null && package.McpDeclineNote == null)
+            .Where(package => package.RevokedAt == null && package.Versions.Any(version => !version.Yanked && version.McpApproval == McpApproval.Pending))
             .ToListAsync(cancellationToken);
         var rules = await access.RulesAsync(cancellationToken);
         var counts = await events.CountsAsync(cancellationToken);
         return packages
-            .Where(package => Gated(package) && AccessService.NeedsReview(rules, package.Namespace, package.PackageId))
-            .Select(package => (package, live: LatestVersion(package)!))
+            .Where(package => AccessService.NeedsReview(rules, package.Namespace, package.PackageId))
+            .SelectMany(package => package.Versions.Where(version => version.McpApproval == McpApproval.Pending).Select(version => (package, version)))
             .Select(pair => new PublicReview(
                 pair.package.CanonicalId,
                 pair.package.Namespace,
                 pair.package.PackageId,
                 pair.package.Name,
-                pair.live.Version,
-                pair.live.PublishedBy,
-                pair.live.PublishedAt,
-                pair.live.Changelog,
-                pair.live.ComponentKinds,
-                McpServerSummary.FromJson(pair.live.McpServersJson),
+                pair.version.Version,
+                ReviewedVersion(pair.package)?.Version,
+                pair.version.PublishedBy,
+                pair.version.PublishedAt,
+                pair.version.Changelog,
+                pair.version.ComponentKinds,
+                McpServerFacts.FromJson(pair.version.McpServersJson),
+                TrustTiers.Of(McpServerFacts.FromJson(pair.version.McpServersJson), mcp.Value),
                 AccessService.Audience(rules, pair.package.Namespace, pair.package.PackageId),
-                counts.GetValueOrDefault(pair.package.CanonicalId).InstalledBase))
+                counts.GetValueOrDefault(pair.package.CanonicalId).ActiveUsers))
             .OrderBy(review => review.PublishedAt)
             .ToList();
     }
 
     /// <summary>
-    /// Lets the public see a package's MCP server, or keeps it from them with a note the owners see. An approval
-    /// names the <paramref name="version"/> the admin reviewed, so it never covers one published after they looked.
+    /// An admin approves one version's MCP servers, or rejects them with a note the publishers see. The approval
+    /// covers that version only (and later ones that launch exactly the same).
     /// </summary>
-    public async Task DecidePublicAsync(MarketplaceIdentity identity, string ns, string packageId, bool approve, string? note, string? version, CancellationToken cancellationToken)
+    public async Task DecideAsync(MarketplaceIdentity identity, string ns, string packageId, string versionText, bool approve, string? note, CancellationToken cancellationToken)
     {
         note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
         if (!approve && note is null)
         {
-            throw new ProblemException(422, "Say why everyone may not see it yet; its owners see the note.");
+            throw new ProblemException(422, "Say why the MCP servers may not reach everyone yet; the publishers see the note.");
         }
 
         if (note is { Length: > MaxReviewNote })
@@ -457,55 +525,38 @@ public sealed partial class PublishService(
             throw new ProblemException(422, $"A review note is at most {MaxReviewNote:N0} characters; this one has {note.Length:N0}.");
         }
 
-        if (approve && string.IsNullOrWhiteSpace(version))
-        {
-            throw new ProblemException(422, "Say which version you reviewed, so the approval covers only what you saw.");
-        }
-
-        // A publish takes the same lock, so the version checked here is the one approved.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockNamespaceAsync(ns, cancellationToken);
-        var package = await db.Packages.Include(candidate => candidate.Versions)
-            .SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken);
-        var live = package is null ? null : LatestVersion(package);
-        if (package is null || live?.ComponentKinds.Contains(McpServerKind) != true)
+        var (package, version) = await FindVersionAsync(ns, packageId, versionText, cancellationToken);
+        if (version.McpApproval == McpApproval.NotRequired)
         {
-            throw ProblemException.NotFound($"An MCP server in {ns}/{packageId}");
-        }
-
-        if (approve && live.Version != version)
-        {
-            throw new ProblemException(409, $"{package.Name} {live.Version} is live now, not the {version} you reviewed. Look at {live.Version} before approving it.");
+            throw ProblemException.NotFound($"An MCP server in {ns}/{packageId} {versionText}");
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        package.McpApprovedBy = approve ? identity.Account : null;
-        package.McpApprovedAt = approve ? now : null;
-        package.McpApprovedSpec = approve ? McpServerSummary.LaunchSpec(live.McpServersJson) : null;
-        package.McpDeclineNote = approve ? null : note;
-        db.Audit(identity.Account, approve ? "review.approve" : "review.decline", package.CanonicalId, note, now);
+        version.McpApproval = approve ? McpApproval.Approved : McpApproval.Rejected;
+        version.McpReviewedBy = identity.Account;
+        version.McpReviewedAt = now;
+        version.McpReviewNote = note;
+        db.Audit(identity.Account, approve ? "review.approve" : "review.reject", package.CanonicalId, note is null ? version.Version : $"{version.Version}: {note}", now);
         notifications.Notify(
             await notifications.OwnersAsync(ns, cancellationToken),
-            identity.Account,
+            identity.UserId,
             "review.decided",
-            approve ? $"An admin approved the MCP server in {package.Name}. Everyone who can see the package can install it now." : $"An admin kept {package.Name} from the public: {note}",
+            approve ? $"An admin approved the MCP servers in {package.Name} {version.Version}. Everyone who can see the package gets it now." : $"An admin kept {package.Name} {version.Version} from the public: {note}",
             $"/p/{ns}/{packageId}");
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        logger.LogInformation("{Account} {Decision} the MCP server in {Package} for everyone.", identity.Account, approve ? "approved" : "declined", package.CanonicalId);
+        logger.LogInformation("{Account} {Decision} the MCP servers in {Package} {Version}.", identity.Account, approve ? "approved" : "rejected", package.CanonicalId, version.Version);
     }
 
     /// <summary>
-    /// Pulls a package from every PC, or puts it back. A revoked package leaves the catalog, index, and
-    /// archive, and clients uninstall it; restoring does not reinstall it anywhere.
+    /// Pulls a package from every PC, or puts it back. A revoked package leaves the catalog, and clients uninstall it;
+    /// restoring does not reinstall it anywhere. Team owners (or the namespace's owner) and admins only.
     /// </summary>
     public async Task SetRevokedAsync(MarketplaceIdentity identity, string ns, string packageId, bool revoked, CancellationToken cancellationToken)
     {
-        if (!identity.Owns(ns))
-        {
-            throw ProblemException.NotOwner(identity.Account, ns);
-        }
-
+        await CheckManagerAsync(identity, ns, cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockNamespaceAsync(ns, cancellationToken);
         var package = await db.Packages.SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken)
@@ -523,50 +574,27 @@ public sealed partial class PublishService(
             package.RevokedAt = revoked ? now : null;
             package.RevokedBy = revoked ? identity.Account : null;
             package.RevokedByAdmin = revoked && identity.IsAdmin;
+            package.UpdatedAt = now;
             db.Audit(identity.Account, revoked ? "revoke" : "restore", package.CanonicalId, null, now);
             if (revoked && identity.IsAdmin)
             {
-                notifications.Notify(await notifications.OwnersAsync(ns, cancellationToken), identity.Account, "package.revoked", $"An admin removed {package.Name} from every PC.", $"/p/{ns}/{packageId}");
+                notifications.Notify(await notifications.OwnersAsync(ns, cancellationToken), identity.UserId, "package.revoked", $"An admin removed {package.Name} from every PC.", $"/p/{ns}/{packageId}");
             }
 
             await db.SaveChangesAsync(cancellationToken);
-            await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>>(), cancellationToken);
             logger.LogInformation("{Account} {Action} {Package}.", identity.Account, revoked ? "revoked" : "restored", package.CanonicalId);
         }
 
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>Rebuilds every namespace archive, after a migration changed which versions are live.</summary>
-    public async Task RegenerateAllAsync(CancellationToken cancellationToken)
-    {
-        var namespaces = await db.Packages.Select(package => package.Namespace)
-            .Union(db.NamespaceArchives.Select(archive => archive.Namespace))
-            .ToListAsync(cancellationToken);
-        foreach (var ns in namespaces)
-        {
-            try
-            {
-                await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>>(), cancellationToken);
-            }
-            catch (ProblemException problem)
-            {
-                logger.LogWarning("Kept the stored archive of {Namespace}: {Problem}", ns, problem.Title);
-            }
-        }
-    }
-
     /// <summary>
-    /// Yanks or restores a version. A yanked version leaves the namespace archive and index; existing
-    /// installations keep it. The listing follows whichever version is live afterwards.
+    /// Withdraws or restores a version. A withdrawn version leaves the catalog; existing installations keep it. The
+    /// listing follows whichever version is newest afterwards.
     /// </summary>
     public async Task SetYankedAsync(MarketplaceIdentity identity, string ns, string packageId, string versionText, bool yanked, CancellationToken cancellationToken)
     {
-        if (!identity.Owns(ns))
-        {
-            throw ProblemException.NotOwner(identity.Account, ns);
-        }
-
+        CheckOwner(identity, ns);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockNamespaceAsync(ns, cancellationToken);
         var (package, version) = await FindVersionAsync(ns, packageId, versionText, cancellationToken);
@@ -584,103 +612,82 @@ public sealed partial class PublishService(
                 ApplyListing(package, live, now);
             }
 
-            ReviewAgainIfLiveChanged(package);
-
+            package.UpdatedAt = now;
             db.Audit(identity.Account, yanked ? "yank" : "unyank", package.CanonicalId, version.Version, now);
             await db.SaveChangesAsync(cancellationToken);
-            await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>>(), cancellationToken);
             logger.LogInformation("{Account} {Action} {Package} {Version}.", identity.Account, yanked ? "withdrew" : "restored", package.CanonicalId, version.Version);
         }
 
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>Rebuilds the namespace archive from the live version of each package.</summary>
-    public async Task RegenerateNamespaceAsync(string ns, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> knownArchives, CancellationToken cancellationToken)
+    /// <summary>Withdraws every version of a package a repository no longer holds (<c>publish-repo --prune</c>); installs stay.</summary>
+    public async Task ArchiveAsync(MarketplaceIdentity identity, string ns, string packageId, CancellationToken cancellationToken)
     {
-        var packages = await db.Packages
-            .Include(package => package.Versions)
-            .Where(package => package.Namespace == ns)
-            .ToListAsync(cancellationToken);
-        var publisher = await db.Publishers.FindAsync([ns], cancellationToken);
-        var latest = packages
-            .Select(package => (package, version: LatestVersion(package)))
-            .Where(pair => pair.version is not null)
-            .ToArray();
-        var existing = await db.NamespaceArchives.FindAsync([ns], cancellationToken);
-        if (latest.Length == 0)
-        {
-            if (existing is not null)
-            {
-                db.NamespaceArchives.Remove(existing);
-                await db.SaveChangesAsync(cancellationToken);
-            }
-
-            return;
-        }
-
-        var sources = new List<NamespacePackage>(latest.Length);
-        foreach (var (package, version) in latest)
-        {
-            var bytes = knownArchives.TryGetValue(version!.StoragePath, out var known)
-                ? known
-                : await store.GetAsync(version.StoragePath, cancellationToken);
-            var manifest = JsonNode.Parse(version.ManifestJson) as JsonObject
-                ?? throw new InvalidOperationException($"Stored manifest for {package.CanonicalId} {version.Version} is not an object.");
-            var prefix = ArchiveInspector.Inspect(bytes).RootPrefix;
-            sources.Add(new NamespacePackage(package.PackageId, manifest, bytes, prefix));
-        }
-
-        var displayName = publisher?.DisplayName ?? ns;
-        var built = NamespaceArchiveBuilder.Build(
-            new NamespaceSource(ns, displayName, $"Packages published by {displayName}."),
-            sources);
-        var tooBig = built.Bytes.Length > ArchiveInspector.MaxArchiveBytes || built.Files > ArchiveInspector.MaxFiles || built.UncompressedBytes > ArchiveInspector.MaxUncompressedBytes;
-        // Only a change that makes the namespace bigger is refused: a namespace built under older, larger
-        // limits must still let people withdraw, revoke, delete, and purge what is in it.
-        if (tooBig && (existing is null || built.Bytes.Length > existing.Bytes.Length))
-        {
-            throw new ProblemException(422, $"Everything in {displayName} together would be too big for the desktop app to download: {built.Files:N0} files, {Megabytes(built.UncompressedBytes)} unzipped, {Megabytes(built.Bytes.Length)} zipped. "
-                + $"The limits are {ArchiveInspector.MaxFiles:N0} files and {Megabytes(ArchiveInspector.MaxUncompressedBytes)} unzipped or zipped. Remove files, or publish this package in another space.");
-        }
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.LockNamespaceAsync(ns, cancellationToken);
+        var package = await db.Packages.Include(candidate => candidate.Versions)
+            .SingleAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        if (existing is null)
+        foreach (var version in package.Versions)
         {
-            db.NamespaceArchives.Add(new NamespaceArchive
-            {
-                Namespace = ns,
-                Bytes = built.Bytes,
-                Digest = built.Digest,
-                PackageCount = built.PackageCount,
-                GeneratedAt = now,
-            });
-        }
-        else if (existing.Digest != built.Digest)
-        {
-            existing.Bytes = built.Bytes;
-            existing.Digest = built.Digest;
-            existing.PackageCount = built.PackageCount;
-            existing.GeneratedAt = now;
-        }
-        else
-        {
-            existing.PackageCount = built.PackageCount;
+            version.Yanked = true;
         }
 
+        package.UpdatedAt = now;
+        db.Audit(identity.Account, "archive", package.CanonicalId, "removed from its repository", now);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>Marks a package deprecated, with an optional replacement, or (with null) undoes it. Publishers only.</summary>
+    public async Task SetDeprecationAsync(MarketplaceIdentity identity, string ns, string packageId, Deprecation? deprecation, CancellationToken cancellationToken)
+    {
+        CheckOwner(identity, ns);
+        if (deprecation?.ReplacedBy is { } replacement && !Regex.IsMatch(replacement, "^[a-z][a-z0-9-]{1,15}/[a-z0-9][a-z0-9-]{0,63}$"))
+        {
+            throw new ProblemException(422, $"The replacement is a package id like data-team/warehouse, not {replacement}.");
+        }
+
+        if (deprecation?.Message is { Length: > 1024 })
+        {
+            throw new ProblemException(422, "A deprecation message is at most 1,024 characters.");
+        }
+
+        var package = await db.Packages.SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken)
+            ?? throw ProblemException.NotFound($"The package {ns}/{packageId}");
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        package.DeprecatedAt = deprecation is null ? null : package.DeprecatedAt ?? now;
+        package.DeprecatedReplacedBy = deprecation?.ReplacedBy;
+        package.DeprecationMessage = deprecation?.Message is { Length: > 0 } message ? message.Trim() : null;
+        package.UpdatedAt = now;
+        db.Audit(identity.Account, deprecation is null ? "undeprecate" : "deprecate", package.CanonicalId, deprecation?.ReplacedBy, now);
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>A team owner takes a package off Git: the portal may edit it again, and <c>publish-repo</c> stops pruning it.</summary>
+    public async Task DetachGitAsync(MarketplaceIdentity identity, string ns, string packageId, CancellationToken cancellationToken)
+    {
+        await CheckManagerAsync(identity, ns, cancellationToken);
+        var package = await db.Packages.SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.PackageId == packageId, cancellationToken)
+            ?? throw ProblemException.NotFound($"The package {ns}/{packageId}");
+        if (package.ManagedByGit)
+        {
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+            package.ManagedByGit = false;
+            package.UpdatedAt = now;
+            db.Audit(identity.Account, "git.detach", package.CanonicalId, null, now);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+    }
+
     /// <summary>
-    /// Deletes a package and frees its id. Its owners may while nobody ever installed it; admins always.
+    /// Deletes a package and frees its id. Its managers may while nobody ever installed it; admins always.
     /// Stored archives go last and best effort: a leftover is harmless, and a retry with the same bytes adopts it.
     /// </summary>
     public async Task DeleteAsync(MarketplaceIdentity identity, string ns, string packageId, CancellationToken cancellationToken)
     {
-        if (!identity.Owns(ns))
-        {
-            throw ProblemException.NotOwner(identity.Account, ns);
-        }
-
+        await CheckManagerAsync(identity, ns, cancellationToken);
         var target = $"{ns}/{packageId}";
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockNamespaceAsync(ns, cancellationToken);
@@ -699,19 +706,16 @@ public sealed partial class PublishService(
         }
 
         // Deleting takes its reports along, and a problem report is the admins' to close.
-        if (!identity.IsAdmin && await db.Reports.AnyAsync(report => report.PackageId == target && report.Kind == PackageReport.Problem && report.ResolvedAt == null, cancellationToken))
+        if (!identity.IsAdmin && await db.Reports.AnyAsync(report => report.PackageId == package.Id && report.ResolvedAt == null, cancellationToken))
         {
             throw new ProblemException(409, $"Someone reported a problem with {package.Name} that the marketplace admins haven't closed yet, so it can't be deleted. Ask the admins to look at the report.");
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        var paths = package.Versions.Select(version => version.StoragePath)
-            .Concat(await db.Suggestions.Where(suggestion => suggestion.PackageId == package.Id && suggestion.StoragePath != "").Select(suggestion => suggestion.StoragePath).ToListAsync(cancellationToken))
-            .ToArray();
+        var paths = package.Versions.Where(version => version.PurgedAt is null).Select(version => version.StoragePath).ToArray();
+        // Versions, reports, and feedback go with the row; the share rule and bundle entries name it by id.
         db.Packages.Remove(package);
         await db.AccessRules.Where(rule => rule.Target == target).ExecuteDeleteAsync(cancellationToken);
-        await db.Links.Where(link => link.Target == target).ExecuteDeleteAsync(cancellationToken);
-        await db.Reports.Where(report => report.PackageId == target).ExecuteDeleteAsync(cancellationToken);
         foreach (var bundle in await db.Bundles.Where(bundle => bundle.Members.Contains(target)).ToListAsync(cancellationToken))
         {
             bundle.Members = bundle.Members.Where(member => member != target).ToArray();
@@ -721,14 +725,12 @@ public sealed partial class PublishService(
                 var bundleId = bundle.CanonicalId;
                 db.Bundles.Remove(bundle);
                 await db.AccessRules.Where(rule => rule.Target == bundleId).ExecuteDeleteAsync(cancellationToken);
-                await db.Links.Where(link => link.Target == bundleId).ExecuteDeleteAsync(cancellationToken);
                 db.Audit(identity.Account, "bundle.delete", bundleId, $"its last package, {target}, was deleted", now);
             }
         }
 
         db.Audit(identity.Account, "delete", target, $"{package.Versions.Count} versions", now);
         await db.SaveChangesAsync(cancellationToken);
-        await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>>(), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         // Committed: a client that hangs up now must not leave the archives behind.
         foreach (var path in paths)
@@ -764,53 +766,27 @@ public sealed partial class PublishService(
                 ApplyListing(package, live, now);
             }
 
-            ReviewAgainIfLiveChanged(package);
-
             db.Audit(identity.Account, "purge", package.CanonicalId, version.Version, now);
             await db.SaveChangesAsync(cancellationToken);
-            await RegenerateNamespaceAsync(ns, new Dictionary<string, ReadOnlyMemory<byte>>(), cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
-        // Committed: a client that hangs up now must not leave the archives behind.
-        var suggestions = await db.Suggestions.AsNoTracking()
-            .Where(suggestion => suggestion.PackageId == package.Id && suggestion.AcceptedVersion == version.Version && suggestion.StoragePath != "")
-            .Select(suggestion => suggestion.StoragePath)
-            .ToListAsync(CancellationToken.None);
-        foreach (var path in suggestions.Prepend(version.StoragePath))
-        {
-            await store.DeleteAsync(path, CancellationToken.None);
-        }
-
+        // Committed: a client that hangs up now must not leave the archive behind.
+        await store.DeleteAsync(version.StoragePath, CancellationToken.None);
         logger.LogWarning("{Account} purged {Package} {Version}.", identity.Account, package.CanonicalId, version.Version);
     }
 
-    /// <summary>The live version: the highest one not yanked, unless the package was revoked.</summary>
+    /// <summary>The newest version: the highest one not withdrawn, unless the package was revoked.</summary>
     public static PackageVersion? LatestVersion(Package package) =>
         package.RevokedAt is not null
             ? null
             : package.Versions.Where(version => !version.Yanked).MaxBy(version => SemVer.Parse(version.Version));
 
-    /// <summary>
-    /// A withdraw, restore, or purge can make another version live. An approval covers what its servers launch,
-    /// as on publish, so a live version that launches something else (one declined, or never reviewed) waits again.
-    /// </summary>
-    private static void ReviewAgainIfLiveChanged(Package package)
-    {
-        if (package.McpApprovedBy is not null
-            && LatestVersion(package) is { } live
-            && live.ComponentKinds.Contains(McpServerKind)
-            && package.McpApprovedSpec != McpServerSummary.LaunchSpec(live.McpServersJson))
-        {
-            package.McpApprovedBy = null;
-            package.McpApprovedAt = null;
-            package.McpApprovedSpec = null;
-        }
-    }
-
-    /// <summary>The live version has an MCP server no admin has let the public see.</summary>
-    public static bool Gated(Package package) =>
-        package.McpApprovedBy is null && LatestVersion(package)?.ComponentKinds.Contains(McpServerKind) == true;
+    /// <summary>The newest version an audience that needs review may get: no MCP servers, or approved ones.</summary>
+    public static PackageVersion? ReviewedVersion(Package package) =>
+        package.RevokedAt is not null
+            ? null
+            : package.Versions.Where(version => !version.Yanked && version.McpApproval is McpApproval.NotRequired or McpApproval.Approved).MaxBy(version => SemVer.Parse(version.Version));
 
     /// <summary>The patch after the highest version ever used, the suggested next version.</summary>
     public static SemVer NextPatch(Package? package) =>
@@ -825,11 +801,11 @@ public sealed partial class PublishService(
                 ? $"{text} is a pre-release. The marketplace takes release versions only (major.minor.patch, for example 1.2.0)."
                 : $"{text} is not a version number. Use major.minor.patch, for example 1.2.0.");
 
-    /// <summary>Lowercases and deduplicates tags; an invalid tag or too many is a 422, never silently dropped.</summary>
+    /// <summary>Lowercases and deduplicates tags someone typed; an invalid tag or too many is a 422, never silently dropped.</summary>
     public static string[] NormalizeTags(IEnumerable<string> tags)
     {
         var normalized = tags.Select(tag => tag.Trim().ToLowerInvariant()).Where(tag => tag.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
-        if (normalized.FirstOrDefault(tag => tag.Length > MaxTagLength || !TagPattern().IsMatch(tag)) is { } invalid)
+        if (normalized.FirstOrDefault(tag => !ValidTag(tag)) is { } invalid)
         {
             throw new ProblemException(422, $"The tag \"{invalid}\" is not valid. A tag is up to {MaxTagLength} lowercase letters, digits, and single hyphens.");
         }
@@ -842,19 +818,17 @@ public sealed partial class PublishService(
         return normalized;
     }
 
-    private async Task<ValidationOutcome> ValidateAsync(ReadOnlyMemory<byte> archive, string rootPrefix, CancellationToken cancellationToken)
-    {
-        var directory = Path.Combine(Path.GetTempPath(), "marketplace-validate-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            ArchiveInspector.ExtractTo(archive, rootPrefix, directory);
-            return await validator.ValidateAsync(directory, cancellationToken);
-        }
-        finally
-        {
-            DeleteDirectory(directory);
-        }
-    }
+    /// <summary>Typed tags first, then those found in the manifest and SKILL.md headers that are valid, up to the limit.</summary>
+    public static string[] MergeTags(string[] given, IEnumerable<string> found) =>
+        given.Concat(found.Select(tag => tag.Trim().ToLowerInvariant().Replace(' ', '-')).Where(ValidTag))
+            .Distinct(StringComparer.Ordinal)
+            .Take(MaxTags)
+            .ToArray();
+
+    private static bool ValidTag(string tag) => tag.Length <= MaxTagLength && TagPattern().IsMatch(tag);
+
+    private static string[] ComponentKinds(InspectedPackage package) =>
+        [.. package.Skills.Length > 0 ? ["skill"] : Array.Empty<string>(), .. package.McpServers.Length > 0 ? [McpServerKind] : Array.Empty<string>()];
 
     private static void DeleteDirectory(string directory)
     {
@@ -879,13 +853,27 @@ public sealed partial class PublishService(
         CheckIds(ns, packageId);
     }
 
+    /// <summary>Publishing and content changes: the namespace's owner, a team publisher or owner, a token or pipeline of the team, or an admin.</summary>
     public static void CheckOwner(MarketplaceIdentity identity, string ns)
     {
         if (!identity.Owns(ns))
         {
             throw identity.IsMachine
-                ? new ProblemException(403, $"{identity.Account} is not a member of {ns}. An owner of {ns} adds {identity.Account} under Members on the team's page in the marketplace, then this pipeline can publish there.")
-                : ProblemException.NotOwner(identity.Account, ns);
+                ? new ProblemException(403, $"{identity.Account} may not publish to {ns}. A team owner creates a publish token for {ns}, or registers this pipeline under the team's CI settings.")
+                : identity.InTeam(ns)
+                    ? new ProblemException(403, $"{identity.Account} is a member of {ns}, not a publisher. Ask a team owner to make you a publisher.")
+                    : ProblemException.NotOwner(identity.Account, ns);
+        }
+    }
+
+    /// <summary>Destructive changes (revoke, delete, detach): a team's owners, a personal namespace's owner, or an admin.</summary>
+    public async Task CheckManagerAsync(MarketplaceIdentity identity, string ns, CancellationToken cancellationToken)
+    {
+        CheckOwner(identity, ns);
+        var kind = await db.Publishers.Where(publisher => publisher.Namespace == ns).Select(publisher => (PublisherKind?)publisher.Kind).SingleOrDefaultAsync(cancellationToken);
+        if (kind == PublisherKind.Team && !identity.IsTeamOwner(ns))
+        {
+            throw new ProblemException(403, $"Only the owners of {ns} can do that.");
         }
     }
 
@@ -912,45 +900,20 @@ public sealed partial class PublishService(
     }
 
     /// <summary>
-    /// The namespace's publisher row, created on its first publish (a team's exists from its creation).
-    /// <c>official</c> is credited to the namespace itself. A personal namespace is claimed by the account
-    /// that first publishes to it, so only its owner may create it, not an admin publishing on their behalf.
-    /// Call it inside a transaction holding the namespace lock.
+    /// The namespace's publisher row. A person's and a team's exist from sign-in and creation; <c>official</c> is created
+    /// on its first publish. Call it inside a transaction holding the namespace lock.
     /// </summary>
     public async Task<Publisher> ClaimPublisherAsync(MarketplaceIdentity identity, string ns, DateTime now, CancellationToken cancellationToken)
     {
         var publisher = await db.Publishers.FindAsync([ns], cancellationToken);
-        var personal = publisher?.Kind == PublisherKind.Personal || (publisher is null && ns != MarketplaceIdentity.OfficialNamespace);
         if (publisher is null)
         {
-            if (personal && ns != identity.Namespace)
+            if (ns != MarketplaceIdentity.OfficialNamespace)
             {
-                throw new ProblemException(403, $"{ns} is a personal namespace its owner has not published to yet; only they can create it.");
+                throw ProblemException.NotFound($"The namespace {ns}");
             }
 
-            publisher = db.Publishers.Add(new Publisher
-            {
-                Namespace = ns,
-                Account = personal ? identity.Account : ns,
-                DisplayName = string.Empty,
-                Kind = personal ? PublisherKind.Personal : PublisherKind.Official,
-                FirstSeenAt = now,
-            }).Entity;
-        }
-        else if (personal && !identity.IsAdmin && !IdentityResolver.IsClaimant(publisher.Account, identity.Account))
-        {
-            // Two accounts that derive one name can both see it free before either publishes; the lock settles who got it.
-            throw new ProblemException(409, $"{ns} was just claimed by another account. Reload to get your own namespace, then publish there.");
-        }
-
-        // Keep a person's display name current, but an admin publishing into someone's namespace is not its owner. A team keeps its own name.
-        if (publisher.Kind == PublisherKind.Official)
-        {
-            publisher.DisplayName = "Official";
-        }
-        else if (personal && ns == identity.Namespace)
-        {
-            publisher.DisplayName = identity.DisplayName.Length <= 120 ? identity.DisplayName : identity.DisplayName[..120];
+            publisher = db.Publishers.Add(new Publisher { Namespace = ns, DisplayName = "Official", Kind = PublisherKind.Official, FirstSeenAt = now }).Entity;
         }
 
         return publisher;
@@ -963,6 +926,7 @@ public sealed partial class PublishService(
     /// <returns>The path the archive is stored at, relative like <paramref name="storagePath"/>.</returns>
     private async Task<(string Path, StoredArtifact Stored)> StoreAsync(string storagePath, ReadOnlyMemory<byte> archive, string label, CancellationToken cancellationToken)
     {
+        var digest = Convert.ToHexStringLower(SHA256.HashData(archive.Span));
         try
         {
             return (storagePath, await store.PutAsync(storagePath, archive, cancellationToken));
@@ -978,7 +942,6 @@ public sealed partial class PublishService(
             {
                 // Artifact Keeper keeps a deleted artifact's path reserved: the version of a package deleted
                 // under this id. Store this one next to it, named by its content so a retry finds it again.
-                var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(archive.Span));
                 return await StoreAsync($"{storagePath[..^".zip".Length]}.{digest[..12]}.alt.zip", archive, label, cancellationToken);
             }
 
@@ -988,11 +951,9 @@ public sealed partial class PublishService(
             }
 
             logger.LogWarning("Adopted the stored archive at {Path} left by an unfinished publish.", storagePath);
-            return (storagePath, new StoredArtifact(storagePath, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(archive.Span)), archive.Length));
+            return (storagePath, new StoredArtifact(storagePath, digest, archive.Length));
         }
     }
-
-    private static string Megabytes(long bytes) => $"{bytes / 1024.0 / 1024.0:0.#} MB";
 
     /// <summary>Copies a version's name, description, and tags onto the package listing.</summary>
     private static void ApplyListing(Package package, PackageVersion version, DateTime now)
@@ -1005,6 +966,8 @@ public sealed partial class PublishService(
         package.Tags = version.Tags.Length > 0 ? version.Tags : package.Tags;
         package.UpdatedAt = now;
     }
+
+    private static string? Clip(string? text, int max) => text is null ? null : text.Length <= max ? text : text[..max];
 
     [GeneratedRegex("^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$")]
     public static partial Regex PackageIdPattern();

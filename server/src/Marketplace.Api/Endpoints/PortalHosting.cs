@@ -58,8 +58,9 @@ public static class PortalHosting
 
     public static WebApplication MapPortalFallback(this WebApplication app)
     {
-        // An unknown API route is a 404, not the portal's index page.
-        app.MapFallback("/api/{**rest}", () => Results.NotFound());
+        // An unknown API route is a 404, not the portal's index page. A V1 app asking for /api/catalog learns to update.
+        app.MapFallback("/api/{**rest}", (HttpContext context) =>
+            MarketplaceEndpoints.TooOld(context.Request, context.RequestServices) is { } tooOld ? throw tooOld : Results.NotFound());
         app.MapFallbackToFile("index.html", new StaticFileOptions
         {
             // Bundles are content-hashed; the page that names them must always be revalidated.

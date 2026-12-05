@@ -31,6 +31,9 @@ builder.Services.Configure<ClientOptions>(builder.Configuration.GetSection(Clien
 builder.Services.Configure<ValidatorOptions>(builder.Configuration.GetSection(ValidatorOptions.Section));
 builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection(DatabaseOptions.Section));
 builder.Services.Configure<NotificationOptions>(builder.Configuration.GetSection(NotificationOptions.Section));
+builder.Services.Configure<McpOptions>(builder.Configuration.GetSection(McpOptions.Section));
+builder.Services.Configure<CatalogOptions>(builder.Configuration.GetSection(CatalogOptions.Section));
+builder.Services.Configure<MetricsOptions>(builder.Configuration.GetSection(MetricsOptions.Section));
 builder.Services.Configure<FormOptions>(options =>
 {
     // At least the publish endpoint's request limit, so an oversized upload gets its 413 rather than a form-reading 400.
@@ -80,6 +83,9 @@ if (schemes.Count == 0)
     throw new InvalidOperationException("No authentication scheme is enabled: set Auth:EnableNegotiate or run in Development.");
 }
 
+// Team owners' scoped tokens work beside whichever sign-in the deployment uses.
+schemes.Add(ApiTokenAuthentication.SchemeName);
+
 const string forwardingScheme = "Marketplace";
 var authentication = builder.Services.AddAuthentication(options =>
 {
@@ -89,12 +95,14 @@ var authentication = builder.Services.AddAuthentication(options =>
 authentication.AddPolicyScheme(forwardingScheme, forwardingScheme, options =>
 {
     options.ForwardDefaultSelector = context =>
-        MachineAuthentication.SelectScheme(context, authOptions.Machines)
+        (ApiTokenAuthentication.Carries(context) ? ApiTokenAuthentication.SchemeName : null)
+        ?? MachineAuthentication.SelectScheme(context, authOptions.Machines)
         ?? (devHeader && (!authOptions.EnableNegotiate || context.Request.Headers.ContainsKey(DevHeaderAuthenticationHandler.UserHeader))
             ? DevHeaderAuthenticationHandler.SchemeName
             : NegotiateDefaults.AuthenticationScheme);
 });
 authentication.AddMachines(authOptions.Machines);
+authentication.AddScheme<AuthenticationSchemeOptions, ApiTokenAuthentication>(ApiTokenAuthentication.SchemeName, null);
 if (authOptions.EnableNegotiate)
 {
     authentication.AddNegotiate(options =>
@@ -121,12 +129,13 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(MarketplaceEndpoints.AdminPolicy, policy => policy
         .RequireAuthenticatedUser()
         // Every requirement runs even when the caller is anonymous, and an anonymous principal has no name to resolve.
-        .RequireAssertion(context => context.User.Identity?.IsAuthenticated == true && IdentityResolver.Resolve(context.User, authOptions).IsAdmin));
+        .RequireAssertion(context => context.User.Identity?.IsAuthenticated == true && IdentityResolver.IsAdmin(context.User, authOptions)));
 });
 
 builder.Services.AddDbContext<MarketplaceDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Marketplace")));
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient<ArtifactKeeperStore>((services, client) =>
 {
     var options = builder.Configuration.GetSection(ArtifactKeeperOptions.Section).Get<ArtifactKeeperOptions>() ?? new ArtifactKeeperOptions();
@@ -140,13 +149,16 @@ builder.Services.AddHttpClient<ArtifactKeeperStore>((services, client) =>
 builder.Services.AddSingleton<IArtifactStore>(services => services.GetRequiredService<ArtifactKeeperStore>());
 builder.Services.AddSingleton<IPackageValidator, ProcessPackageValidator>();
 builder.Services.AddHttpClient(NotificationService.WebhookClient, client => client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddScoped<UserDirectory>();
+builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<FeedbackService>();
+builder.Services.AddScoped<CoworkExporter>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<PublishService>();
 builder.Services.AddScoped<CatalogService>();
 builder.Services.AddScoped<AccessService>();
 builder.Services.AddScoped<EventsService>();
 builder.Services.AddScoped<TeamService>();
-builder.Services.AddScoped<SuggestionService>();
 builder.Services.AddScoped<BundleService>();
 builder.Services.AddScoped<RepositoryPublishService>();
 builder.Services.AddProblemDetails();
@@ -175,7 +187,7 @@ builder.Services.AddRateLimiter(options =>
         }
 
         var path = request.Path.Value ?? string.Empty;
-        var upload = HttpMethods.IsPost(request.Method) && (path.EndsWith("/versions", StringComparison.Ordinal) || path.EndsWith("/suggestions", StringComparison.Ordinal) || path.EndsWith("/publish", StringComparison.Ordinal));
+        var upload = HttpMethods.IsPost(request.Method) && (path.EndsWith("/versions", StringComparison.Ordinal) || path.EndsWith("/publish-repo", StringComparison.Ordinal));
         return upload
             ? RateLimitPartition.GetFixedWindowLimiter("upload:" + account.ToLowerInvariant(), _ => new FixedWindowRateLimiterOptions { PermitLimit = limits.UploadsPerHour, Window = TimeSpan.FromHours(1) })
             : RateLimitPartition.GetFixedWindowLimiter("write:" + account.ToLowerInvariant(), _ => new FixedWindowRateLimiterOptions { PermitLimit = limits.WritesPerMinute, Window = TimeSpan.FromMinutes(1) });
@@ -213,7 +225,7 @@ app.UseAuthentication();
 app.UseRateLimiter();
 
 // Only the two large, secret-free documents every client fetches are compressed (no BREACH exposure elsewhere).
-app.UseWhen(context => context.Request.Path.StartsWithSegments("/api/index") || context.Request.Path.StartsWithSegments("/api/catalog"), branch => branch.UseResponseCompression());
+app.UseWhen(context => context.Request.Path.StartsWithSegments("/api/v2/catalog") || context.Request.Path.StartsWithSegments("/metrics"), branch => branch.UseResponseCompression());
 app.UseAuthorization();
 app.MapOpenApi().AllowAnonymous();
 app.MapMarketplace(schemes);
@@ -223,15 +235,7 @@ var databaseOptions = app.Configuration.GetSection(DatabaseOptions.Section).Get<
 if (databaseOptions.MigrateOnStartup)
 {
     using var scope = app.Services.CreateScope();
-    var db = scope.ServiceProvider.GetRequiredService<MarketplaceDbContext>();
-    var pending = await db.Database.GetPendingMigrationsAsync();
-    await db.Database.MigrateAsync();
-
-    // SelfService made pending versions live and rejected ones withdrawn, so the stored archives are stale.
-    if (pending.Any(migration => migration.EndsWith("_SelfService", StringComparison.Ordinal)))
-    {
-        await scope.ServiceProvider.GetRequiredService<PublishService>().RegenerateAllAsync(CancellationToken.None);
-    }
+    await scope.ServiceProvider.GetRequiredService<MarketplaceDbContext>().Database.MigrateAsync();
 }
 
 app.Run();

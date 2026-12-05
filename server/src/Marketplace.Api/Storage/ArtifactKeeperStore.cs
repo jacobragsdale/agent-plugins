@@ -3,7 +3,6 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Marketplace.Api.Configuration;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
 namespace Marketplace.Api.Storage;
@@ -11,7 +10,8 @@ namespace Marketplace.Api.Storage;
 /// <summary>
 /// Artifact Keeper's generic repository. Uploads are <c>PUT /api/v1/repositories/{repo}/artifacts/{path}</c>
 /// and are immutable (a repeat returns 409); downloads are <c>GET …/download/{path}</c>. The store logs in
-/// with the service credential and refreshes the bearer token before it expires. A network error or a
+/// with the service credential and refreshes the bearer token before it expires. Nothing is cached in the
+/// process, so any number of API replicas can serve downloads. A network error or a
 /// 502/503/504 is retried once; after that the caller gets a 503 saying the store is unavailable.
 /// </summary>
 public sealed class ArtifactKeeperStore(
@@ -25,11 +25,6 @@ public sealed class ArtifactKeeperStore(
 
     private readonly SemaphoreSlim _loginLock = new(1, 1);
 
-    // Stored archives never change, and every write in a namespace rebuilds it from each live one: keep recent
-    // downloads so rebuilds and file views don't spend Artifact Keeper's rate limit (it answered 429 within a
-    // dozen writes to a seven-package namespace). ponytail: per instance, capped at 256 MB; share it if several
-    // API instances run.
-    private readonly MemoryCache _downloads = new(new MemoryCacheOptions { SizeLimit = 256L * 1024 * 1024 });
     private string? _token;
     private DateTimeOffset _tokenExpiresAt = DateTimeOffset.MinValue;
 
@@ -69,34 +64,36 @@ public sealed class ArtifactKeeperStore(
 
     public async Task<byte[]> GetAsync(string path, CancellationToken cancellationToken)
     {
-        var full = FullPath(path);
-        if (_downloads.TryGetValue(full, out byte[]? cached) && cached is not null)
-        {
-            return cached;
-        }
+        await using var stream = await OpenReadAsync(path, cancellationToken);
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken);
+        return buffer.ToArray();
+    }
 
-        using var response = await SendAsync(
+    public async Task<Stream> OpenReadAsync(string path, CancellationToken cancellationToken)
+    {
+        var full = FullPath(path);
+        var response = await SendAsync(
             () => new HttpRequestMessage(HttpMethod.Get, $"api/v1/repositories/{options.Value.Repository}/download/{full}"),
             cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
+            response.Dispose();
             throw new InvalidOperationException($"Artifact Keeper has no {full}, though the database lists it.");
         }
 
         if (!response.IsSuccessStatusCode)
         {
+            response.Dispose();
             throw Unavailable($"Artifact Keeper download of {full} failed with HTTP {(int)response.StatusCode}.");
         }
 
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        _downloads.Set(full, bytes, new MemoryCacheEntryOptions { Size = bytes.Length });
-        return bytes;
+        return new ResponseStream(response, await response.Content.ReadAsStreamAsync(cancellationToken));
     }
 
     public async Task DeleteAsync(string path, CancellationToken cancellationToken)
     {
         var full = FullPath(path);
-        _downloads.Remove(full);
         using var response = await SendAsync(
             () => new HttpRequestMessage(HttpMethod.Delete, $"api/v1/repositories/{options.Value.Repository}/artifacts/{full}"),
             cancellationToken);
@@ -269,6 +266,47 @@ public sealed class ArtifactKeeperStore(
         catch (JsonException)
         {
             return now.AddMinutes(20);
+        }
+    }
+
+    /// <summary>The download body, which owns its response so the connection returns to the pool when it is read.</summary>
+    private sealed class ResponseStream(HttpResponseMessage response, Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => response.Content.Headers.ContentLength ?? throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 }

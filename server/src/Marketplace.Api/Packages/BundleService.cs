@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Marketplace.Api.Packages;
 
-public sealed record BundleRequest(string? Name, string? Description, string[]? Members);
+/// <summary><see cref="GrantTeamItems"/>: whoever may see the bundle may also install its members from the bundle's own namespace.</summary>
+public sealed record BundleRequest(string? Name, string? Description, string[]? Members, bool? GrantTeamItems = null);
 
 /// <summary><see cref="Members"/> are the ones the caller can see; <see cref="HiddenMembers"/> counts the rest.</summary>
 public sealed record BundleView(
@@ -17,21 +18,30 @@ public sealed record BundleView(
     string Description,
     string[] Members,
     int HiddenMembers,
-    IndexPublisher Publisher,
+    CatalogPublisher Publisher,
     string Lane,
     DateTime UpdatedAt,
     string UpdatedBy,
     bool Owned,
     Visibility Visibility,
-    Visibility Effective);
+    Visibility Effective,
+    bool GrantTeamItems);
+
+/// <summary>A member someone the bundle reaches may not be able to install.</summary>
+public sealed record AccessWarning(string Member, string Reason);
+
+public sealed record AccessCheckView(AccessWarning[] Warnings);
 
 /// <summary>
 /// Named lists of live packages, from any namespace, that install together. A bundle has no archive and
-/// no versions; its id shares its namespace's package id space, and its members follow their own access.
+/// no versions; its id shares its namespace's package id space, and its members follow their own access unless
+/// the bundle grants its own namespace's items to its audience.
 /// </summary>
 public sealed class BundleService(MarketplaceDbContext db, AccessService access, PublishService publish, TimeProvider timeProvider)
 {
     public const int MaxMembers = 50;
+    public const string PrivateToAnotherTeam = "private to another team";
+    public const string PrivateToThisTeam = "private to this team; turn on grantTeamItems to share it through the bundle";
 
     public async Task<BundleView> SaveAsync(MarketplaceIdentity identity, string ns, string bundleId, BundleRequest request, CancellationToken cancellationToken)
     {
@@ -54,7 +64,7 @@ public sealed class BundleService(MarketplaceDbContext db, AccessService access,
             throw new ProblemException(422, $"A bundle has 1 to {MaxMembers} packages.");
         }
 
-        var visible = (await access.VisiblePackagesAsync(identity, null, cancellationToken)).Select(package => $"{package.Namespace}/{package.PackageId}").ToHashSet(StringComparer.Ordinal);
+        var visible = await access.VisibleIdsAsync(identity, cancellationToken);
         if (members.Where(member => !visible.Contains(member)).ToArray() is { Length: > 0 } unknown)
         {
             throw new ProblemException(422, unknown.Length == 1
@@ -80,24 +90,71 @@ public sealed class BundleService(MarketplaceDbContext db, AccessService access,
         bundle.Name = name;
         bundle.Description = description;
         bundle.Members = members;
+        bundle.GrantTeamItems = request.GrantTeamItems ?? bundle.GrantTeamItems;
         bundle.UpdatedBy = identity.Account;
         bundle.UpdatedAt = now;
-        db.Audit(identity.Account, "bundle.save", bundle.CanonicalId, $"{members.Length} packages", now);
+        db.Audit(identity.Account, "bundle.save", bundle.CanonicalId, $"{members.Length} packages{(bundle.GrantTeamItems ? ", grants team items" : string.Empty)}", now);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await GetAsync(identity, ns, bundleId, cancellationToken);
     }
 
-    public async Task<BundleView> GetAsync(MarketplaceIdentity identity, string ns, string bundleId, CancellationToken cancellationToken)
+    public async Task<BundleView> GetAsync(MarketplaceIdentity identity, string ns, string bundleId, CancellationToken cancellationToken) =>
+        (await ViewsAsync(identity, [await VisibleBundleAsync(identity, ns, bundleId, cancellationToken)], cancellationToken))[0];
+
+    /// <summary>The bundle, when the caller may see it; 404 otherwise.</summary>
+    public async Task<Bundle> VisibleBundleAsync(MarketplaceIdentity identity, string ns, string bundleId, CancellationToken cancellationToken)
     {
         var bundle = await db.Bundles.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Namespace == ns && candidate.BundleId == bundleId, cancellationToken);
-        var rules = await access.RulesAsync(cancellationToken);
-        if (bundle is null || !AccessService.IsVisible(rules, identity, ns, bundleId))
+        var viewer = await access.ViewerAsync(identity, cancellationToken);
+        return bundle is not null && viewer.CanSeeBundle(bundle) ? bundle : throw ProblemException.NotFound($"The bundle {ns}/{bundleId}");
+    }
+
+    /// <summary>
+    /// Which members the people a share list names could not install: those private to another team, and the bundle's
+    /// own private items while it does not grant them. <paramref name="with"/> is the proposed list, comma-separated;
+    /// without it, the bundle's current audience.
+    /// </summary>
+    public async Task<AccessCheckView> AccessCheckAsync(MarketplaceIdentity identity, string ns, string bundleId, string? with, CancellationToken cancellationToken)
+    {
+        var bundle = await VisibleBundleAsync(identity, ns, bundleId, cancellationToken);
+        if (!identity.Owns(ns))
         {
-            throw ProblemException.NotFound($"The bundle {ns}/{bundleId}");
+            throw ProblemException.NotOwner(identity.Account, ns);
         }
 
-        return (await ViewsAsync(identity, [bundle], cancellationToken))[0];
+        var rules = await access.RulesAsync(cancellationToken);
+        var entries = (with ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var broad = entries.Length == 0 && !AccessService.Effective(rules, ns, bundleId).Private;
+        var warnings = new List<AccessWarning>();
+        foreach (var member in bundle.Members)
+        {
+            var (memberNs, memberId) = AccessService.Split(member);
+            var (isPrivate, lists) = AccessService.Effective(rules, memberNs, memberId);
+            if (!isPrivate)
+            {
+                continue;
+            }
+
+            if (memberNs == ns)
+            {
+                if (!bundle.GrantTeamItems)
+                {
+                    warnings.Add(new AccessWarning(member, PrivateToThisTeam));
+                }
+
+                continue;
+            }
+
+            // Another team's private item reaches only the people on its own share list.
+            var covered = !broad && entries.Length > 0 && entries.All(entry => lists.OfType<Rule>().Any(rule => rule.Teams.Contains(entry) || rule.Groups.Contains(entry, StringComparer.OrdinalIgnoreCase)));
+            if (!covered)
+            {
+                warnings.Add(new AccessWarning(member, PrivateToAnotherTeam));
+            }
+        }
+
+        return new AccessCheckView(warnings.ToArray());
     }
 
     public async Task DeleteAsync(MarketplaceIdentity identity, string ns, string bundleId, CancellationToken cancellationToken)
@@ -111,7 +168,6 @@ public sealed class BundleService(MarketplaceDbContext db, AccessService access,
         var target = bundle.CanonicalId;
         db.Bundles.Remove(bundle);
         await db.AccessRules.Where(rule => rule.Target == target).ExecuteDeleteAsync(cancellationToken);
-        await db.Links.Where(link => link.Target == target).ExecuteDeleteAsync(cancellationToken);
         db.Audit(identity.Account, "bundle.delete", target, null, timeProvider.GetUtcNow().UtcDateTime);
         await db.SaveChangesAsync(cancellationToken);
     }
@@ -127,9 +183,9 @@ public sealed class BundleService(MarketplaceDbContext db, AccessService access,
     private async Task<BundleView[]> ViewsAsync(MarketplaceIdentity identity, IReadOnlyList<Bundle> bundles, CancellationToken cancellationToken)
     {
         var rules = await access.RulesAsync(cancellationToken);
-        var visible = (await access.VisiblePackagesAsync(identity, null, cancellationToken)).Select(package => $"{package.Namespace}/{package.PackageId}").ToHashSet(StringComparer.Ordinal);
+        var visible = await access.VisibleIdsAsync(identity, cancellationToken);
         var namespaces = bundles.Select(bundle => bundle.Namespace).Distinct().ToArray();
-        var publishers = await db.Publishers.AsNoTracking().Where(publisher => namespaces.Contains(publisher.Namespace)).ToDictionaryAsync(publisher => publisher.Namespace, cancellationToken);
+        var publishers = await CatalogService.PublishersAsync(db, namespaces, cancellationToken);
         return bundles.Select(bundle =>
         {
             var publisher = publishers.GetValueOrDefault(bundle.Namespace);
@@ -142,13 +198,14 @@ public sealed class BundleService(MarketplaceDbContext db, AccessService access,
                 bundle.Description,
                 shown,
                 bundle.Members.Length - shown.Length,
-                new IndexPublisher(publisher?.Account ?? bundle.Namespace, publisher?.DisplayName ?? bundle.Namespace),
-                IdentityResolver.Lane(bundle.Namespace, publisher),
+                CatalogService.PublisherOf(bundle.Namespace, publisher),
+                IdentityResolver.Lane(bundle.Namespace, publisher?.Publisher),
                 bundle.UpdatedAt,
                 bundle.UpdatedBy,
                 identity.Owns(bundle.Namespace),
                 rules.GetValueOrDefault(bundle.CanonicalId)?.Visibility ?? Visibility.Inherit,
-                AccessService.Effective(rules, bundle.Namespace, bundle.BundleId).Private ? Visibility.Private : Visibility.Public);
+                AccessService.Effective(rules, bundle.Namespace, bundle.BundleId).Private ? Visibility.Private : Visibility.Public,
+                bundle.GrantTeamItems);
         }).ToArray();
     }
 }

@@ -17,7 +17,7 @@ namespace Marketplace.Api.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.11")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -44,10 +44,6 @@ namespace Marketplace.Api.Data.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
-                    b.PrimitiveCollection<string[]>("Users")
-                        .IsRequired()
-                        .HasColumnType("text[]");
-
                     b.Property<string>("Visibility")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -56,6 +52,92 @@ namespace Marketplace.Api.Data.Migrations
                     b.HasKey("Target");
 
                     b.ToTable("AccessRules");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.AccessRuleUser", b =>
+                {
+                    b.Property<string>("Target")
+                        .HasMaxLength(81)
+                        .HasColumnType("character varying(81)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Target", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("AccessRuleUsers");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.ApiToken", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BundleId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("BundleNamespace")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Namespace")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Prefix")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("Hash")
+                        .IsUnique();
+
+                    b.HasIndex("Namespace");
+
+                    b.HasIndex("BundleNamespace", "BundleId");
+
+                    b.ToTable("ApiTokens");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.AuditEvent", b =>
@@ -95,9 +177,8 @@ namespace Marketplace.Api.Data.Migrations
 
             modelBuilder.Entity("Marketplace.Api.Data.Block", b =>
                 {
-                    b.Property<string>("Account")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("BlockedAt")
                         .HasColumnType("timestamp with time zone");
@@ -111,7 +192,7 @@ namespace Marketplace.Api.Data.Migrations
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
 
-                    b.HasKey("Account");
+                    b.HasKey("UserId");
 
                     b.ToTable("Blocks");
                 });
@@ -133,6 +214,9 @@ namespace Marketplace.Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
+
+                    b.Property<bool>("GrantTeamItems")
+                        .HasColumnType("boolean");
 
                     b.PrimitiveCollection<string[]>("Members")
                         .IsRequired()
@@ -164,11 +248,6 @@ namespace Marketplace.Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("Account")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
                     b.PrimitiveCollection<string[]>("Agents")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -197,6 +276,9 @@ namespace Marketplace.Api.Data.Migrations
                     b.Property<DateTime>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Version")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -205,17 +287,68 @@ namespace Marketplace.Api.Data.Migrations
 
                     b.HasIndex("Kind", "PackageId", "OccurredAt");
 
-                    b.HasIndex("Account", "Kind", "OccurredAt", "PackageId")
+                    b.HasIndex("UserId", "Kind", "OccurredAt", "PackageId")
                         .IsUnique();
 
                     b.ToTable("Events");
                 });
 
-            modelBuilder.Entity("Marketplace.Api.Data.Heartbeat", b =>
+            modelBuilder.Entity("Marketplace.Api.Data.Feedback", b =>
                 {
-                    b.Property<string>("Account")
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ContextJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("PackageId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResolvedBy")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("SubmittedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubmittedByUserId");
+
+                    b.HasIndex("PackageId", "Status");
+
+                    b.ToTable("Feedback");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Heartbeat", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Device")
                         .HasMaxLength(120)
@@ -233,6 +366,10 @@ namespace Marketplace.Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Environment")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.PrimitiveCollection<string[]>("Installed")
                         .IsRequired()
@@ -253,67 +390,82 @@ namespace Marketplace.Api.Data.Migrations
                     b.Property<DateTime>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("Account", "Device");
+                    b.HasKey("UserId", "Device");
 
                     b.ToTable("Heartbeats");
                 });
 
-            modelBuilder.Entity("Marketplace.Api.Data.Link", b =>
+            modelBuilder.Entity("Marketplace.Api.Data.McpUsage", b =>
                 {
-                    b.Property<string>("Code")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
 
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("CreatedBy")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("Kind")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
-
-                    b.Property<string>("Target")
-                        .IsRequired()
+                    b.Property<string>("Server")
                         .HasMaxLength(81)
                         .HasColumnType("character varying(81)");
 
-                    b.HasKey("Code");
+                    b.Property<string>("Tool")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
-                    b.HasIndex("Kind", "Target")
-                        .IsUnique();
+                    b.Property<string>("App")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
-                    b.ToTable("Links");
+                    b.Property<string>("Environment")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Subject")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("Calls")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ErrorsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int?>("P50Ms")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("P95Ms")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Day", "Server", "Tool", "App", "Environment", "Subject");
+
+                    b.HasIndex("Server", "Day");
+
+                    b.ToTable("McpUsage");
                 });
 
-            modelBuilder.Entity("Marketplace.Api.Data.NamespaceArchive", b =>
+            modelBuilder.Entity("Marketplace.Api.Data.NamespacePublisher", b =>
                 {
                     b.Property<string>("Namespace")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
-                    b.Property<byte[]>("Bytes")
-                        .IsRequired()
-                        .HasColumnType("bytea");
+                    b.Property<string>("Subject")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
-                    b.Property<string>("Digest")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<DateTime>("GeneratedAt")
+                    b.Property<DateTime>("AddedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("PackageCount")
-                        .HasColumnType("integer");
+                    b.Property<string>("AddedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
-                    b.HasKey("Namespace");
+                    b.HasKey("Namespace", "Subject");
 
-                    b.ToTable("NamespaceArchives");
+                    b.HasIndex("Subject");
+
+                    b.ToTable("NamespacePublishers");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.Notification", b =>
@@ -323,11 +475,6 @@ namespace Marketplace.Api.Data.Migrations
                         .HasColumnType("bigint");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<string>("Account")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -349,9 +496,12 @@ namespace Marketplace.Api.Data.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("Account", "Id");
+                    b.HasIndex("UserId", "Id");
 
                     b.ToTable("Notifications");
                 });
@@ -367,25 +517,24 @@ namespace Marketplace.Api.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("DeprecatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeprecatedReplacedBy")
+                        .HasMaxLength(81)
+                        .HasColumnType("character varying(81)");
+
+                    b.Property<string>("DeprecationMessage")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
                     b.Property<string>("Description")
                         .IsRequired()
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
 
-                    b.Property<DateTime?>("McpApprovedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("McpApprovedBy")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("McpApprovedSpec")
-                        .HasMaxLength(8192)
-                        .HasColumnType("character varying(8192)");
-
-                    b.Property<string>("McpDeclineNote")
-                        .HasMaxLength(2048)
-                        .HasColumnType("character varying(2048)");
+                    b.Property<bool>("ManagedByGit")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -435,32 +584,23 @@ namespace Marketplace.Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("Account")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Kind")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
 
                     b.Property<string>("Note")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
-                    b.Property<string>("PackageId")
-                        .IsRequired()
-                        .HasMaxLength(81)
-                        .HasColumnType("character varying(81)");
+                    b.Property<int>("PackageId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Reason")
                         .IsRequired()
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
+
+                    b.Property<int>("ReporterUserId")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("ResolvedAt")
                         .HasColumnType("timestamp with time zone");
@@ -472,6 +612,8 @@ namespace Marketplace.Api.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("PackageId");
+
+                    b.HasIndex("ReporterUserId");
 
                     b.ToTable("Reports");
                 });
@@ -497,9 +639,28 @@ namespace Marketplace.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text[]");
 
+                    b.Property<bool>("ManagedByGit")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("ManifestJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
+
+                    b.Property<string>("McpApproval")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("McpReviewNote")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTime?>("McpReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("McpReviewedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
                     b.Property<string>("McpServersJson")
                         .HasColumnType("jsonb");
@@ -522,8 +683,30 @@ namespace Marketplace.Api.Data.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<string>("Readme")
+                        .HasColumnType("text");
+
                     b.Property<long>("SizeBytes")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("SkillsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("SourceBranch")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("SourceCommit")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SourcePath")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("SourceRepoUrl")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
 
                     b.Property<string>("StoragePath")
                         .IsRequired()
@@ -544,29 +727,12 @@ namespace Marketplace.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("McpApproval");
+
                     b.HasIndex("PackageId", "Version")
                         .IsUnique();
 
                     b.ToTable("PackageVersions");
-                });
-
-            modelBuilder.Entity("Marketplace.Api.Data.Person", b =>
-                {
-                    b.Property<string>("Account")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("DisplayName")
-                        .IsRequired()
-                        .HasMaxLength(120)
-                        .HasColumnType("character varying(120)");
-
-                    b.Property<DateTime>("LastSeenAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("Account");
-
-                    b.ToTable("People");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.Publisher", b =>
@@ -574,11 +740,6 @@ namespace Marketplace.Api.Data.Migrations
                     b.Property<string>("Namespace")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
-
-                    b.Property<string>("Account")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
 
                     b.Property<string>("DisplayName")
                         .IsRequired()
@@ -596,89 +757,52 @@ namespace Marketplace.Api.Data.Migrations
                     b.Property<DateTime>("LastPublishedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("OwnerUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("StarterKitBundleId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("StarterKitNamespace")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.HasKey("Namespace");
 
-                    b.HasIndex("Account");
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("StarterKitNamespace", "StarterKitBundleId");
 
                     b.ToTable("Publishers");
                 });
 
-            modelBuilder.Entity("Marketplace.Api.Data.Suggestion", b =>
+            modelBuilder.Entity("Marketplace.Api.Data.TeamGroupBinding", b =>
                 {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
+                    b.Property<string>("Namespace")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<string>("AcceptedVersion")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("ArchiveDigest")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("BaseVersion")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.PrimitiveCollection<string[]>("ComponentKinds")
-                        .IsRequired()
-                        .HasColumnType("text[]");
-
-                    b.Property<DateTime?>("DecidedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("DecidedBy")
+                    b.Property<string>("Group")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
-                    b.Property<string>("DecisionNote")
-                        .HasMaxLength(2048)
-                        .HasColumnType("character varying(2048)");
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("ManifestJson")
+                    b.Property<string>("AddedBy")
                         .IsRequired()
-                        .HasColumnType("jsonb");
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
-                    b.Property<string>("Message")
-                        .IsRequired()
-                        .HasMaxLength(4096)
-                        .HasColumnType("character varying(4096)");
-
-                    b.Property<int>("PackageId")
-                        .HasColumnType("integer");
-
-                    b.Property<long>("SizeBytes")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("State")
+                    b.Property<string>("Role")
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
-                    b.Property<string>("StoragePath")
-                        .IsRequired()
-                        .HasMaxLength(512)
-                        .HasColumnType("character varying(512)");
+                    b.HasKey("Namespace", "Group");
 
-                    b.Property<DateTime>("SuggestedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("SuggestedBy")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("PackageId");
-
-                    b.HasIndex("State");
-
-                    b.ToTable("Suggestions");
+                    b.ToTable("TeamGroupBindings");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.TeamMember", b =>
@@ -687,21 +811,208 @@ namespace Marketplace.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
-                    b.Property<string>("Account")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<bool>("IsOwner")
-                        .HasColumnType("boolean");
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("JoinedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("Namespace", "Account");
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
-                    b.HasIndex("Account");
+                    b.HasKey("Namespace", "UserId");
+
+                    b.HasIndex("UserId");
 
                     b.ToTable("TeamMembers");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.User", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Account")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime?>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Namespace")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Key")
+                        .IsUnique();
+
+                    b.HasIndex("Namespace")
+                        .IsUnique();
+
+                    b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.AccessRuleUser", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.AccessRule", null)
+                        .WithMany("Users")
+                        .HasForeignKey("Target")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Marketplace.Api.Data.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.ApiToken", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.User", "CreatedBy")
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Marketplace.Api.Data.Bundle", null)
+                        .WithMany()
+                        .HasForeignKey("BundleNamespace", "BundleId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("CreatedBy");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Block", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Bundle", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.ClientEvent", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Feedback", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Package", "Package")
+                        .WithMany()
+                        .HasForeignKey("PackageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Marketplace.Api.Data.User", "SubmittedBy")
+                        .WithMany()
+                        .HasForeignKey("SubmittedByUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Package");
+
+                    b.Navigation("SubmittedBy");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Heartbeat", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.NamespacePublisher", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Notification", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.Package", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.PackageReport", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Package", "Package")
+                        .WithMany()
+                        .HasForeignKey("PackageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Marketplace.Api.Data.User", "Reporter")
+                        .WithMany()
+                        .HasForeignKey("ReporterUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Package");
+
+                    b.Navigation("Reporter");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.PackageVersion", b =>
@@ -715,15 +1026,50 @@ namespace Marketplace.Api.Data.Migrations
                     b.Navigation("Package");
                 });
 
-            modelBuilder.Entity("Marketplace.Api.Data.Suggestion", b =>
+            modelBuilder.Entity("Marketplace.Api.Data.Publisher", b =>
                 {
-                    b.HasOne("Marketplace.Api.Data.Package", "Package")
+                    b.HasOne("Marketplace.Api.Data.User", "Owner")
                         .WithMany()
-                        .HasForeignKey("PackageId")
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Marketplace.Api.Data.Bundle", null)
+                        .WithMany()
+                        .HasForeignKey("StarterKitNamespace", "StarterKitBundleId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.TeamGroupBinding", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.TeamMember", b =>
+                {
+                    b.HasOne("Marketplace.Api.Data.Publisher", null)
+                        .WithMany()
+                        .HasForeignKey("Namespace")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("Package");
+                    b.HasOne("Marketplace.Api.Data.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Marketplace.Api.Data.AccessRule", b =>
+                {
+                    b.Navigation("Users");
                 });
 
             modelBuilder.Entity("Marketplace.Api.Data.Package", b =>

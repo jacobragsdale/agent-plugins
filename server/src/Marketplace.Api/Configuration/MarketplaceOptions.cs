@@ -102,10 +102,43 @@ public sealed class ClientOptions
 {
     public const string Section = "Client";
 
-    /// <summary>Older desktop apps and CLIs get 426 from everything but <c>/api/me</c> and <c>/api/events</c>.</summary>
-    public string MinimumVersion { get; set; } = "0.2.0";
+    /// <summary>Older desktop apps and CLIs get 426 from everything but <c>/api/v2/me</c> and <c>/api/v2/events</c>.</summary>
+    public string MinimumVersion { get; set; } = "2.0.0";
 
-    public string LatestVersion { get; set; } = "0.2.2";
+    public string LatestVersion { get; set; } = "2.0.0";
+}
+
+/// <summary>How MCP servers are tiered and approved (<c>Mcp</c> section).</summary>
+public sealed class McpOptions
+{
+    public const string Section = "Mcp";
+
+    /// <summary>
+    /// Host suffix patterns of internal remote MCP servers, such as <c>*.contoso.internal</c> (any subdomain) or
+    /// <c>mcp.contoso.internal</c> (that host). A remote server elsewhere is external.
+    /// </summary>
+    public string[] AllowedRemoteDomains { get; set; } = [];
+
+    /// <summary>A version whose servers are all internal remote ones needs no admin review.</summary>
+    public bool AutoApproveInternalRemote { get; set; } = true;
+}
+
+/// <summary>What the V2 catalog adds beyond packages and bundles (<c>Catalog</c> section).</summary>
+public sealed class CatalogOptions
+{
+    public const string Section = "Catalog";
+
+    /// <summary>The bundle clients offer on first launch, when it exists and the caller may see it.</summary>
+    public string OnboardingBundle { get; set; } = "official/onboarding";
+}
+
+/// <summary>The Prometheus endpoint at <c>/metrics</c> (<c>Metrics</c> section).</summary>
+public sealed class MetricsOptions
+{
+    public const string Section = "Metrics";
+
+    /// <summary>When set, a scrape must send <c>Authorization: Bearer</c> with it; unset leaves <c>/metrics</c> open.</summary>
+    public string? BearerToken { get; set; }
 }
 
 /// <summary>Where new MCP reviews and problem reports are announced besides the admin portal.</summary>
@@ -124,7 +157,7 @@ public sealed class RateLimitOptions
 
     public int WritesPerMinute { get; set; } = 120;
 
-    /// <summary>Publishes and suggestions, which store an archive each.</summary>
+    /// <summary>Publishes, which store an archive each.</summary>
     public int UploadsPerHour { get; set; } = 60;
 }
 

@@ -1,10 +1,7 @@
-using System.Collections.Concurrent;
 using System.DirectoryServices.Protocols;
 using System.Net;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Marketplace.Api.Access;
 using Marketplace.Api.Auth;
 using Marketplace.Api.Catalog;
@@ -24,24 +21,30 @@ using Microsoft.Net.Http.Headers;
 namespace Marketplace.Api.Endpoints;
 
 /// <summary>
-/// The HTTP surface. Handlers return only their success result; every failure is a thrown
+/// The HTTP surface, under <c>/api/v2</c>. Handlers return only their success result; every failure is a thrown
 /// <see cref="ProblemException"/> that <see cref="ProblemExceptionHandler"/> writes as a problem document.
 /// </summary>
 public static class MarketplaceEndpoints
 {
     public const string AdminPolicy = "Admin";
+    public const string Prefix = "/api/v2";
     public const int MaxFileView = 1024 * 1024;
     public const int MaxReportReason = 2048;
     public const long MaxUploadRequestBytes = ArchiveInspector.MaxArchiveBytes + 1024 * 1024;
 
+    /// <summary>Stored archives never change, so a client or proxy may keep one for a year.</summary>
+    public const string ImmutableCache = "private, max-age=31536000, immutable";
+
+    /// <summary>The only writes a pipeline or a scoped token may make.</summary>
+    private static readonly HashSet<string> MachineWrites = ["Publish", "PublishRepository", "Events"];
+
     public static IEndpointRouteBuilder MapMarketplace(this IEndpointRouteBuilder app, IReadOnlyList<string> authSchemes)
     {
-        var api = app.MapGroup("/api");
         var serverVersion = typeof(MarketplaceEndpoints).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
             ?? typeof(MarketplaceEndpoints).Assembly.GetName().Version?.ToString(3)
             ?? "0.0.0";
 
-        api.MapGet("/health", async Task<Ok<HealthView>> (IOptions<ClientOptions> client, IOptions<AuthOptions> auth, IHostEnvironment environment, MarketplaceDbContext db, IArtifactStore store, ILoggerFactory loggers, TimeProvider time, CancellationToken cancellationToken) =>
+        app.MapGet("/api/health", async Task<Ok<HealthView>> (IOptions<ClientOptions> client, IOptions<AuthOptions> auth, IHostEnvironment environment, MarketplaceDbContext db, IArtifactStore store, ILoggerFactory loggers, TimeProvider time, CancellationToken cancellationToken) =>
         {
             if (!await db.Database.CanConnectAsync(cancellationToken))
             {
@@ -58,46 +61,60 @@ public static class MarketplaceEndpoints
             return TypedResults.Ok(new HealthView(serverVersion, client.Value.MinimumVersion, client.Value.LatestVersion, environment.EnvironmentName, authSchemes, auth.Value.LdapDomain is { Length: > 0 }, probe.ArtifactStore, probe.Ldap));
         }).AllowAnonymous().WithName("Health").ProducesProblem(503);
 
-        // Every authenticated route settles the caller's identity, personal namespace and teams included, before it runs.
-        // Credentials are ambient (Negotiate), so a browser's cross-site write is refused; the CLI and desktop send no Sec-Fetch-Site.
-        var authenticated = api.MapGroup("").RequireAuthorization().AddEndpointFilter(async (invocation, next) =>
+        // Prometheus scrapes without Kerberos; Metrics:BearerToken, when set, keeps the counts private.
+        app.MapGet("/metrics", async (HttpContext context, EventsService events, IOptions<MetricsOptions> metrics, CancellationToken cancellationToken) =>
         {
-            var request = invocation.HttpContext.Request;
-            if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
-                && request.Headers.TryGetValue("Sec-Fetch-Site", out var site) && site.ToString() is not ("same-origin" or "none"))
+            if (metrics.Value.BearerToken is { Length: > 0 } expected)
+            {
+                var given = context.Request.Headers.Authorization.ToString();
+                if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes("Bearer " + expected)))
+                {
+                    return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                }
+            }
+
+            return Results.Text(await events.MetricsAsync(cancellationToken), "text/plain; version=0.0.4; charset=utf-8");
+        }).AllowAnonymous().WithName("Metrics").Produces(200, contentType: "text/plain");
+
+        // Every authenticated route settles the caller (a person, a pipeline, or a token) before it runs.
+        // Credentials are ambient (Negotiate), so a browser's cross-site write is refused; the CLI and desktop send no Sec-Fetch-Site.
+        var authenticated = app.MapGroup(Prefix).RequireAuthorization().AddEndpointFilter(async (invocation, next) =>
+        {
+            var context = invocation.HttpContext;
+            var request = context.Request;
+            var reading = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method);
+            if (!reading && request.Headers.TryGetValue("Sec-Fetch-Site", out var site) && site.ToString() is not ("same-origin" or "none"))
             {
                 throw new ProblemException(403, "The marketplace refuses changes sent from another website. Use the marketplace portal, the desktop app, or the CLI.");
             }
 
-            var path = request.Path.Value ?? string.Empty;
-            var reporting = (HttpMethods.IsGet(request.Method) && path == "/api/me") || (HttpMethods.IsPost(request.Method) && path == "/api/events");
-            if (!reporting && TooOld(request, invocation.HttpContext.RequestServices) is { } tooOld)
+            var name = context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName;
+            var reporting = name is "Me" or "Events";
+            if (!reporting && TooOld(request, context.RequestServices) is { } tooOld)
             {
                 throw tooOld;
             }
 
-            await invocation.HttpContext.ResolveMarketplaceIdentityAsync();
-            if (invocation.HttpContext.MarketplaceIdentity().IsBlocked && !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
-                && !reporting && path != "/api/notifications/read")
+            await context.ResolveMarketplaceIdentityAsync();
+            var identity = context.MarketplaceIdentity();
+            if (identity.IsBlocked && !reading && !reporting && name != "ReadNotifications")
             {
                 throw new ProblemException(403, "Your account is blocked from changing anything in the marketplace. Contact the marketplace admins.");
             }
 
-            if (invocation.HttpContext.MarketplaceIdentity().IsMachine && !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
-                && invocation.HttpContext.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName is not ("Publish" or "PublishRepository"))
+            if (identity.IsMachine && !reading && (name is null || !MachineWrites.Contains(name)))
             {
-                throw new ProblemException(403, "A CI pipeline can only publish. Anything else takes a person signed in.");
+                throw new ProblemException(403, "A pipeline or token can only publish and report usage. Anything else takes a person signed in.");
             }
 
             return await next(invocation);
         });
 
-        authenticated.MapGet("/me", async (HttpContext context, MarketplaceDbContext db, SuggestionService suggestions, EventsService events, NotificationService notifications, CancellationToken cancellationToken) =>
+        authenticated.MapGet("/me", async (HttpContext context, MarketplaceDbContext db, EventsService events, NotificationService notifications, CancellationToken cancellationToken) =>
         {
             var identity = context.MarketplaceIdentity();
-
-            // ponytail: open reports are few, so they are filtered here; index Reports by namespace if that stops being true.
-            var open = await db.Reports.AsNoTracking().Where(report => report.ResolvedAt == null).Select(report => report.PackageId).ToListAsync(cancellationToken);
+            var namespaces = identity.Namespaces.ToArray();
+            var open = await db.Reports.AsNoTracking().CountAsync(report => report.ResolvedAt == null && namespaces.Contains(report.Package.Namespace), cancellationToken);
             return TypedResults.Ok(new MeView(
                 identity.Account,
                 identity.Namespace,
@@ -106,92 +123,55 @@ public static class MarketplaceEndpoints
                 identity.IsAdmin,
                 identity.Groups,
                 identity.Teams,
-                await suggestions.WaitingCountAsync(identity, cancellationToken),
-                await events.AppAsync(identity.Account, cancellationToken),
-                open.Count(id => identity.Namespaces.Contains(AccessService.Split(id).Namespace, StringComparer.Ordinal)),
-                await notifications.UnreadAsync(identity, cancellationToken)));
+                await events.AppAsync(identity, cancellationToken),
+                open,
+                await notifications.UnreadAsync(identity, cancellationToken),
+                identity.Token));
         }).WithName("Me");
 
-        // HEAD lets the desktop app compare validators before it downloads the catalog.
+        // HEAD lets clients compare validators before they download the catalog.
         authenticated.MapMethods("/catalog", ["GET", "HEAD"], async (HttpContext context, CatalogService catalog, CancellationToken cancellationToken) =>
         {
-            var document = await catalog.CatalogAsync(context.MarketplaceIdentity(), cancellationToken);
-            return Conditional(context, document.Bytes, document.Digest, "application/json");
-        }).WithName("Catalog").Produces(200, contentType: "application/json");
+            var document = await catalog.CatalogBytesAsync(context.MarketplaceIdentity(), cancellationToken);
+            return Unchanged(context, document.Digest, "application/json", document.Bytes.Length, "private, no-cache") ?? Results.Bytes(document.Bytes, "application/json");
+        }).WithName("Catalog").Produces<CatalogDocument>(200, "application/json");
 
-        authenticated.MapMethods("/sources/{ns}/archive", ["GET", "HEAD"], async (string ns, HttpContext context, MarketplaceDbContext db, AccessService access, CancellationToken cancellationToken) =>
-        {
-            // HEAD and a matching If-None-Match are answered from the stored digest; the bytes load only for a body.
-            var archive = await db.NamespaceArchives
-                .Where(candidate => candidate.Namespace == ns)
-                .Select(candidate => new { candidate.Digest, candidate.PackageCount, candidate.GeneratedAt, candidate.Bytes.Length })
-                .SingleOrDefaultAsync(cancellationToken);
-            if (archive is null || archive.PackageCount == 0)
-            {
-                throw ProblemException.NotFound($"The source {ns}");
-            }
+        authenticated.MapGet("/packages/{ns}/{packageId}", async (string ns, string packageId, HttpContext context, CatalogService catalog, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await catalog.DetailAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken)))
+            .WithName("Package").ProducesProblem(404);
 
-            // The stored archive holds exactly the live packages; a caller who may see them all gets it unchanged.
-            var identity = context.MarketplaceIdentity();
-            var rules = await access.RulesAsync(cancellationToken);
-            var live = await access.LivePackagesAsync(ns, cancellationToken);
-            var keep = live
-                .Where(package => AccessService.IsVisible(rules, identity, ns, package.PackageId, package.Gated))
-                .Select(package => package.PackageId)
-                .ToHashSet(StringComparer.Ordinal);
-            if (keep.Count == 0)
-            {
-                throw ProblemException.NotFound($"The source {ns}");
-            }
-
-            // A subset's ETag names the full archive and the kept ids, so it is known without building the subset.
-            var filtered = keep.Count != live.Count;
-            var digest = AccessService.ArchiveDigest(archive.Digest, keep, live.Count);
-            context.Response.Headers[HeaderNames.LastModified] = archive.GeneratedAt.ToString("R");
-            context.Response.Headers[HeaderNames.ContentDisposition] = $"attachment; filename=\"{ns}-latest.zip\"";
-            if (Unchanged(context, digest, "application/zip", filtered ? null : archive.Length) is { } answered)
-            {
-                return answered;
-            }
-
-            var bytes = await db.NamespaceArchives.Where(candidate => candidate.Namespace == ns).Select(candidate => candidate.Bytes).SingleOrDefaultAsync(cancellationToken)
-                ?? throw ProblemException.NotFound($"The source {ns}");
-            return Results.Bytes(filtered ? NamespaceArchiveBuilder.Filter(bytes, keep).Bytes : bytes, "application/zip");
-        }).WithName("SourceArchive").Produces(200, contentType: "application/zip").ProducesProblem(404);
-
-        authenticated.MapGet("/index", async (HttpContext context, CatalogService catalog, IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, CancellationToken cancellationToken) =>
-        {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(await catalog.IndexAsync(context.MarketplaceIdentity(), cancellationToken), json.Value.SerializerOptions);
-            return Conditional(context, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)), "application/json");
-        }).WithName("Index").Produces<IndexDocument>(200, "application/json");
-
-        authenticated.MapGet("/packages/{ns}/{packageId}", async (string ns, string packageId, HttpContext context, MarketplaceDbContext db, AccessService access, EventsService events, CancellationToken cancellationToken) =>
-        {
-            var identity = context.MarketplaceIdentity();
-            var package = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
-            var stats = await events.PackageStatsAsync(package.CanonicalId, cancellationToken);
-            var publisher = await db.Publishers.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Namespace == ns, cancellationToken);
-            return TypedResults.Ok(PackageView.From(package, identity, await access.RulesAsync(cancellationToken), publisher, (stats.Installs, stats.InstalledBase)));
-        }).WithName("Package").ProducesProblem(404);
-
+        // Streamed from the store at exactly the stored path, so a version kept under ….alt.zip downloads too.
         authenticated.MapMethods("/packages/{ns}/{packageId}/versions/{version}/archive", ["GET", "HEAD"], async (string ns, string packageId, string version, HttpContext context, AccessService access, IArtifactStore store, CancellationToken cancellationToken) =>
         {
-            var (stored, bytes) = await ReadableArchiveAsync(context, access, store, ns, packageId, version, cancellationToken);
+            var stored = await ReadableVersionAsync(context, access, ns, packageId, version, cancellationToken);
             context.Response.Headers[HeaderNames.ContentDisposition] = $"attachment; filename=\"{ns}-{packageId}-{stored.Version}.zip\"";
-            return Conditional(context, bytes, stored.ArchiveDigest, "application/zip");
-        }).WithName("VersionArchive").Produces(200, contentType: "application/zip").ProducesProblem(404);
+            return Unchanged(context, stored.ArchiveDigest, "application/zip", stored.SizeBytes, ImmutableCache)
+                ?? Results.Stream(await store.OpenReadAsync(stored.StoragePath, cancellationToken), "application/zip");
+        }).WithName("VersionArchive").Produces(200, contentType: "application/zip").ProducesProblem(403).ProducesProblem(404);
 
         authenticated.MapGet("/packages/{ns}/{packageId}/versions/{version}/files", async (string ns, string packageId, string version, HttpContext context, AccessService access, IArtifactStore store, CancellationToken cancellationToken) =>
         {
-            var (_, archive) = await ReadableArchiveAsync(context, access, store, ns, packageId, version, cancellationToken);
-            return TypedResults.Ok(ListFiles(archive));
-        }).WithName("PackageFiles").ProducesProblem(404);
+            var stored = await ReadableVersionAsync(context, access, ns, packageId, version, cancellationToken);
+            return TypedResults.Ok(ListFiles(await store.GetAsync(stored.StoragePath, cancellationToken)));
+        }).WithName("PackageFiles").ProducesProblem(403).ProducesProblem(404);
 
         authenticated.MapGet("/packages/{ns}/{packageId}/versions/{version}/files/{**path}", async (string ns, string packageId, string version, string path, HttpContext context, AccessService access, IArtifactStore store, CancellationToken cancellationToken) =>
         {
-            var (_, archive) = await ReadableArchiveAsync(context, access, store, ns, packageId, version, cancellationToken);
-            return await FileAsync(archive, path, $"{path} in {ns}/{packageId} {version}", cancellationToken);
-        }).WithName("PackageFile").Produces(200, contentType: "text/plain").Produces(200, contentType: "application/octet-stream").ProducesProblem(404);
+            var stored = await ReadableVersionAsync(context, access, ns, packageId, version, cancellationToken);
+            return await FileAsync(await store.GetAsync(stored.StoragePath, cancellationToken), path, $"{path} in {ns}/{packageId} {version}", cancellationToken);
+        }).WithName("PackageFile").Produces(200, contentType: "text/plain").Produces(200, contentType: "application/octet-stream").ProducesProblem(403).ProducesProblem(404);
+
+        authenticated.MapGet("/packages/{ns}/{packageId}/export/cowork", async (string ns, string packageId, HttpContext context, CoworkExporter cowork, CancellationToken cancellationToken) =>
+        {
+            var export = await cowork.PackageAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken);
+            return Results.File(export.Bytes, "application/zip", export.FileName);
+        }).WithName("ExportPackageCowork").Produces(200, contentType: "application/zip").ProducesProblem(404);
+
+        authenticated.MapGet("/bundles/{ns}/{id}/export/cowork", async (string ns, string id, HttpContext context, CoworkExporter cowork, CancellationToken cancellationToken) =>
+        {
+            var export = await cowork.BundleAsync(context.MarketplaceIdentity(), ns, id, cancellationToken);
+            return Results.File(export.Bytes, "application/zip", export.FileName);
+        }).WithName("ExportBundleCowork").Produces(200, contentType: "application/zip").ProducesProblem(404);
 
         authenticated.MapPost("/packages/{ns}/{packageId}/versions", async Task<Results<Created<PublishedVersion>, Ok<PublishedVersion>, Ok<DryRunView>>> (string ns, string packageId, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
         {
@@ -207,15 +187,16 @@ public static class MarketplaceEndpoints
                 var other => throw new ProblemException(422, $"Who can install it is inherit, public, or private, not {other}."),
             };
             var archive = await publish.PrepareUploadAsync(upload, cancellationToken);
-            var tags = form["tags"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var request = new PublishRequest(ns, packageId, form["version"].ToString(), tags, Optional(form["changelog"]), archive, visibility);
+            var tags = PublishService.NormalizeTags(form["tags"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            var version = Optional(form["version"]) ?? await publish.NextVersionAsync(ns, packageId, cancellationToken);
+            var request = new PublishRequest(ns, packageId, version, tags, Optional(form["changelog"]), archive, visibility);
             if (Optional(form["dryRun"]) is "true")
             {
                 return TypedResults.Ok(await publish.DryRunAsync(identity, request, cancellationToken));
             }
 
             var (published, created) = await publish.PublishAsync(identity, request, cancellationToken);
-            return created ? TypedResults.Created($"/api/packages/{ns}/{packageId}", published) : TypedResults.Ok(published);
+            return created ? TypedResults.Created($"{Prefix}/packages/{ns}/{packageId}", published) : TypedResults.Ok(published);
         })
             .WithName("Publish")
             .DisableAntiforgery()
@@ -223,23 +204,9 @@ public static class MarketplaceEndpoints
             .ProducesProblem(403).ProducesProblem(409).ProducesProblem(413).ProducesProblem(415).ProducesProblem(422).ProducesProblem(503);
 
         // CI publishes a whole repository at once: every package whose files changed goes out as its next patch.
-        authenticated.MapPost("/namespaces/{ns}/publish", async Task<Results<Ok<RepositoryPublish>, UnprocessableEntity<RepositoryPublish>, ContentHttpResult>> (string ns, HttpContext context, RepositoryPublishService repository, CancellationToken cancellationToken) =>
+        authenticated.MapPost("/namespaces/{ns}/publish-repo", async Task<Results<Ok<RepositoryPublish>, UnprocessableEntity<RepositoryPublish>, ContentHttpResult>> (string ns, HttpContext context, RepositoryPublishService repository, CancellationToken cancellationToken) =>
         {
-            if (!context.Request.HasFormContentType)
-            {
-                throw new ProblemException(415, "Upload with multipart/form-data: the repository as a zip in archive, plus optional dryRun and changelog.");
-            }
-
-            IFormCollection form;
-            try
-            {
-                form = await context.Request.ReadFormAsync(cancellationToken);
-            }
-            catch (InvalidDataException error)
-            {
-                throw new ProblemException(400, $"The upload form could not be read: {error.Message}");
-            }
-
+            var form = await ReadFormAsync(context, "Upload with multipart/form-data: the repository as a zip in archive, plus optional dryRun, prune, sourceRepoUrl, sourceBranch, sourceCommit, and changelog.", cancellationToken);
             if (form.Files.GetFile("archive") is not { Length: > 0 } file)
             {
                 throw new ProblemException(422, "The form has no archive. Send the repository as a zip, for example from git archive --format=zip HEAD.");
@@ -250,19 +217,22 @@ public static class MarketplaceEndpoints
                 throw new ProblemException(413, $"The repository is larger than the {ArchiveInspector.MaxArchiveBytes / 1024 / 1024} MB limit. Archive only the folder that holds the skills.");
             }
 
-            byte[] archive;
-            await using (var stream = file.OpenReadStream())
-            {
-                using var buffer = new MemoryStream((int)file.Length);
-                await stream.CopyToAsync(buffer, cancellationToken);
-                archive = buffer.ToArray();
-            }
-
-            var report = await repository.PublishAsync(context.MarketplaceIdentity(), ns, archive, Optional(form["changelog"]), Optional(form["dryRun"]) is "true", cancellationToken);
+            var report = await repository.PublishAsync(
+                context.MarketplaceIdentity(),
+                new RepositoryRequest(
+                    ns,
+                    await ReadAllAsync(file, cancellationToken),
+                    Optional(form["dryRun"]) is "true",
+                    Optional(form["prune"]) is "true",
+                    Optional(form["sourceRepoUrl"]),
+                    Optional(form["sourceBranch"]),
+                    Optional(form["sourceCommit"]),
+                    Optional(form["changelog"])),
+                cancellationToken);
             var status = report.Failed ? StatusCodes.Status422UnprocessableEntity : StatusCodes.Status200OK;
             if (context.Request.GetTypedHeaders().Accept.Any(accept => accept.MediaType.Equals("text/markdown", StringComparison.OrdinalIgnoreCase)))
             {
-                return TypedResults.Text(repository.Markdown(report), "text/markdown", System.Text.Encoding.UTF8, status);
+                return TypedResults.Text(repository.Markdown(report), "text/markdown", Encoding.UTF8, status);
             }
 
             return report.Failed ? TypedResults.UnprocessableEntity(report) : TypedResults.Ok(report);
@@ -296,12 +266,45 @@ public static class MarketplaceEndpoints
             return TypedResults.NoContent();
         }).WithName("Unrevoke").ProducesProblem(403).ProducesProblem(404);
 
+        authenticated.MapPut("/packages/{ns}/{packageId}/deprecation", async Task<NoContent> (string ns, string packageId, DeprecationRequest request, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
+        {
+            await publish.SetDeprecationAsync(context.MarketplaceIdentity(), ns, packageId, new Deprecation(Blank(request.ReplacedBy), Blank(request.Message)), cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("Deprecate").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        authenticated.MapDelete("/packages/{ns}/{packageId}/deprecation", async Task<NoContent> (string ns, string packageId, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
+        {
+            await publish.SetDeprecationAsync(context.MarketplaceIdentity(), ns, packageId, null, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("Undeprecate").ProducesProblem(403).ProducesProblem(404);
+
+        authenticated.MapPost("/packages/{ns}/{packageId}/detach-git", async Task<NoContent> (string ns, string packageId, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
+        {
+            await publish.DetachGitAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("DetachGit").ProducesProblem(403).ProducesProblem(404);
+
         authenticated.MapDelete("/packages/{ns}/{packageId}", async Task<NoContent> (string ns, string packageId, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
         {
             await publish.DeleteAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken);
             return TypedResults.NoContent();
         }).WithName("DeletePackage").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
+        authenticated.MapPost("/packages/{ns}/{packageId}/feedback", async Task<Created<FeedbackCreated>> (string ns, string packageId, FeedbackRequest request, HttpContext context, FeedbackService feedback, CancellationToken cancellationToken) =>
+        {
+            var created = await feedback.CreateAsync(context.MarketplaceIdentity(), ns, packageId, request, cancellationToken);
+            return TypedResults.Created($"{Prefix}/feedback/{created.Id}", created);
+        }).WithName("SendFeedback").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422).ProducesProblem(429);
+
+        authenticated.MapGet("/packages/{ns}/{packageId}/feedback", async (string ns, string packageId, HttpContext context, FeedbackService feedback, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await feedback.ListAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken)))
+            .WithName("Feedback").ProducesProblem(404);
+
+        authenticated.MapPatch("/feedback/{id:long}", async (long id, FeedbackStatusRequest request, HttpContext context, FeedbackService feedback, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await feedback.SetStatusAsync(context.MarketplaceIdentity(), id, request, cancellationToken)))
+            .WithName("SetFeedbackStatus").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        // A problem with a package (malware, a leaked secret, abuse) goes to the marketplace admins.
         authenticated.MapPost("/packages/{ns}/{packageId}/reports", async Task<Accepted> (string ns, string packageId, ReportRequest report, HttpContext context, MarketplaceDbContext db, AccessService access, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken) =>
         {
             var reason = report.Reason?.Trim() ?? string.Empty;
@@ -310,111 +313,33 @@ public static class MarketplaceEndpoints
                 throw new ProblemException(422, $"A report needs a reason of up to {MaxReportReason:N0} characters.");
             }
 
-            var kind = report.Kind ?? PackageReport.Problem;
-            if (kind is not (PackageReport.Problem or PackageReport.Feedback))
-            {
-                throw new ProblemException(422, "A report is a problem or feedback.");
-            }
-
             var identity = context.MarketplaceIdentity();
-            var package = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
+            var (package, _) = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
+            var userId = identity.UserId!.Value;
             var now = time.GetUtcNow().UtcDateTime;
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             await db.LockNamespaceAsync(ns, cancellationToken);
             // A double click, or a retry of a report that went through, files it once.
-            var account = identity.Account.ToLower();
-            if (await db.Reports.AnyAsync(report => report.Account.ToLower() == account && report.PackageId == package.CanonicalId && report.Kind == kind && report.Reason == reason && report.ResolvedAt == null && report.CreatedAt >= now.AddMinutes(-1), cancellationToken))
+            if (await db.Reports.AnyAsync(candidate => candidate.ReporterUserId == userId && candidate.PackageId == package.Id && candidate.Reason == reason && candidate.ResolvedAt == null && candidate.CreatedAt >= now.AddMinutes(-1), cancellationToken))
             {
                 return TypedResults.Accepted((string?)null);
             }
 
-            db.Reports.Add(new PackageReport
-            {
-                Account = identity.Account,
-                PackageId = package.CanonicalId,
-                Kind = kind,
-                Reason = reason,
-                CreatedAt = now,
-            });
-            var what = kind == PackageReport.Problem ? "reported a problem with" : "left feedback on";
-            notifications.Notify(await notifications.OwnersAsync(ns, cancellationToken), identity.Account, "report.created", $"{identity.DisplayName} {what} {package.Name}: {reason}", $"/p/{ns}/{packageId}");
+            db.Reports.Add(new PackageReport { ReporterUserId = userId, PackageId = package.Id, Reason = reason, CreatedAt = now });
+            notifications.Notify(await notifications.OwnersAsync(ns, cancellationToken), userId, "report.created", $"{identity.DisplayName} reported a problem with {package.Name}: {reason}", $"/p/{ns}/{packageId}");
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            if (kind == PackageReport.Problem)
-            {
-                notifications.Webhook($"{identity.DisplayName} reported a problem with {package.Name} ({package.CanonicalId}): {reason}", "/admin");
-            }
-
+            notifications.Webhook($"{identity.DisplayName} reported a problem with {package.Name} ({package.CanonicalId}): {reason}", "/admin");
             return TypedResults.Accepted((string?)null);
         }).WithName("Report").ProducesProblem(404).ProducesProblem(422);
 
-        authenticated.MapGet("/packages/{ns}/{packageId}/reports", async (string ns, string packageId, HttpContext context, MarketplaceDbContext db, AccessService access, CancellationToken cancellationToken) =>
-        {
-            var identity = context.MarketplaceIdentity();
-            var package = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
-            if (!identity.Owns(ns))
-            {
-                throw new ProblemException(403, "Only the package's owners see its reports.");
-            }
-
-            return TypedResults.Ok(await Reports(db.Reports.Where(report => report.PackageId == package.CanonicalId)).ToListAsync(cancellationToken));
-        }).WithName("PackageReports").ProducesProblem(403).ProducesProblem(404);
-
         authenticated.MapGet("/reports/mine", async (HttpContext context, MarketplaceDbContext db, CancellationToken cancellationToken) =>
         {
-            var account = context.MarketplaceIdentity().Account.ToLower();
-            return TypedResults.Ok(await db.Reports.AsNoTracking()
-                .Where(report => report.Account.ToLower() == account)
-                .OrderByDescending(report => report.CreatedAt)
-                .Take(200)
-                .Select(report => new ReportView(report.Id, report.Account, report.PackageId, report.Kind, report.Reason, report.CreatedAt, report.ResolvedAt, report.ResolvedBy, report.Note))
-                .ToListAsync(cancellationToken));
+            var userId = context.MarketplaceIdentity().UserId ?? -1;
+            return TypedResults.Ok(await Reports(db.Reports.Where(report => report.ReporterUserId == userId)).ToListAsync(cancellationToken));
         }).WithName("MyReports");
 
-        authenticated.MapPost("/reports/{id:long}/resolve", async Task<NoContent> (long id, HttpContext context, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken) =>
-        {
-            await ResolveReportAsync(context.MarketplaceIdentity(), id, await NoteAsync(context.Request, cancellationToken), db, notifications, time, cancellationToken);
-            return TypedResults.NoContent();
-        }).WithName("ResolvePackageReport").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
-
-        authenticated.MapPost("/packages/{ns}/{packageId}/suggestions", async Task<Created<SuggestionView>> (string ns, string packageId, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-        {
-            var (form, upload) = await ReadUploadAsync(context, ns, packageId, cancellationToken);
-            var suggestion = await suggestions.CreateAsync(context.MarketplaceIdentity(), upload, Optional(form["message"]), cancellationToken);
-            return TypedResults.Created($"/api/suggestions/{suggestion.Id}", suggestion);
-        })
-            .WithName("Suggest")
-            .DisableAntiforgery()
-            .WithMetadata(new RequestSizeLimitAttribute(MaxUploadRequestBytes))
-            .ProducesProblem(404).ProducesProblem(409).ProducesProblem(413).ProducesProblem(415).ProducesProblem(422).ProducesProblem(503);
-
-        authenticated.MapGet("/packages/{ns}/{packageId}/suggestions", async (string ns, string packageId, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await suggestions.ForPackageAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken)))
-            .WithName("PackageSuggestions").ProducesProblem(404);
-
-        authenticated.MapGet("/suggestions/{id:long}", async (long id, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await suggestions.GetAsync(context.MarketplaceIdentity(), id, cancellationToken)))
-            .WithName("Suggestion").ProducesProblem(404);
-
-        authenticated.MapGet("/suggestions/{id:long}/files", async (long id, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await suggestions.FilesAsync(context.MarketplaceIdentity(), id, cancellationToken)))
-            .WithName("SuggestionFiles").ProducesProblem(404);
-
-        authenticated.MapGet("/suggestions/{id:long}/files/{**path}", async (long id, string path, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-            await FileAsync(await suggestions.ArchiveAsync(context.MarketplaceIdentity(), id, cancellationToken), path, $"{path} in suggestion {id}", cancellationToken))
-            .WithName("SuggestionFile").Produces(200, contentType: "text/plain").Produces(200, contentType: "application/octet-stream").ProducesProblem(404);
-
-        authenticated.MapPost("/suggestions/{id:long}", async (long id, DecisionRequest decision, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await suggestions.DecideAsync(context.MarketplaceIdentity(), id, decision, cancellationToken)))
-            .WithName("DecideSuggestion").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409).ProducesProblem(422);
-
-        authenticated.MapDelete("/suggestions/{id:long}", async Task<NoContent> (long id, HttpContext context, SuggestionService suggestions, CancellationToken cancellationToken) =>
-        {
-            await suggestions.WithdrawAsync(context.MarketplaceIdentity(), id, cancellationToken);
-            return TypedResults.NoContent();
-        }).WithName("WithdrawSuggestion").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
-
-        authenticated.MapGet("/mine", async (HttpContext context, MarketplaceDbContext db, AccessService access, BundleService bundles, SuggestionService suggestions, EventsService events, CancellationToken cancellationToken) =>
+        authenticated.MapGet("/mine", async (HttpContext context, MarketplaceDbContext db, AccessService access, BundleService bundles, EventsService events, CancellationToken cancellationToken) =>
         {
             var identity = context.MarketplaceIdentity();
             var namespaces = identity.Namespaces.ToArray();
@@ -422,14 +347,13 @@ public static class MarketplaceEndpoints
                 .Where(package => namespaces.Contains(package.Namespace))
                 .OrderBy(package => package.Namespace).ThenBy(package => package.PackageId)
                 .ToListAsync(cancellationToken);
-            var publishers = await db.Publishers.AsNoTracking().Where(publisher => namespaces.Contains(publisher.Namespace)).ToDictionaryAsync(publisher => publisher.Namespace, cancellationToken);
+            var publishers = await CatalogService.PublishersAsync(db, namespaces, cancellationToken);
             var rules = await access.RulesAsync(cancellationToken);
             var counts = await events.CountsAsync(cancellationToken);
             return TypedResults.Ok(new MineView(
-                namespaces.Select(ns => SpaceView.From(identity, ns, publishers.GetValueOrDefault(ns), rules)).ToArray(),
-                packages.Select(package => PackageView.From(package, identity, rules, publishers.GetValueOrDefault(package.Namespace), counts.GetValueOrDefault(package.CanonicalId))).ToArray(),
-                await bundles.MineAsync(identity, cancellationToken),
-                await suggestions.MineAsync(identity, cancellationToken)));
+                namespaces.Select(ns => SpaceView.From(identity, ns, publishers.GetValueOrDefault(ns)?.Publisher, rules)).ToArray(),
+                packages.Select(package => MyPackageView.From(package, rules, counts.GetValueOrDefault(package.CanonicalId))).ToArray(),
+                await bundles.MineAsync(identity, cancellationToken)));
         }).WithName("Mine");
 
         authenticated.MapPost("/events", async Task<Accepted<EventsAccepted>> (EventsBatch batch, HttpContext context, EventsService events, CancellationToken cancellationToken) =>
@@ -454,7 +378,7 @@ public static class MarketplaceEndpoints
 
         authenticated.MapGet("/stats/packages/{ns}/{packageId}", async (string ns, string packageId, HttpContext context, AccessService access, EventsService events, CancellationToken cancellationToken) =>
         {
-            var package = await access.VisiblePackageAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken);
+            var (package, _) = await access.VisiblePackageAsync(context.MarketplaceIdentity(), ns, packageId, cancellationToken);
             return TypedResults.Ok(await events.PackageStatsAsync(package.CanonicalId, cancellationToken));
         }).WithName("PackageStats").ProducesProblem(404);
 
@@ -475,18 +399,18 @@ public static class MarketplaceEndpoints
             TypedResults.Ok(await access.SetAsync(context.MarketplaceIdentity(), ns, id, request, cancellationToken)))
             .WithName("SetAccess").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409).ProducesProblem(422);
 
-        authenticated.MapPost("/access/{ns}/link", async (string ns, LinkRequest? request, HttpContext context, AccessService access, CancellationToken cancellationToken) =>
-            TypedResults.Ok(new ShareLinkView(await access.ShareLinkAsync(context.MarketplaceIdentity(), ns, null, request?.Reset ?? false, cancellationToken))))
-            .WithName("SpaceShareLink").ProducesProblem(403).ProducesProblem(422);
+        MapTeams(authenticated);
+        MapBundlesAndTokens(authenticated);
+        MapAdmin(authenticated.MapGroup("/admin").RequireAuthorization(AdminPolicy));
+        return app;
+    }
 
-        authenticated.MapPost("/access/{ns}/{id}/link", async (string ns, string id, LinkRequest? request, HttpContext context, AccessService access, CancellationToken cancellationToken) =>
-            TypedResults.Ok(new ShareLinkView(await access.ShareLinkAsync(context.MarketplaceIdentity(), ns, id, request?.Reset ?? false, cancellationToken))))
-            .WithName("ShareLink").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
-
+    private static void MapTeams(RouteGroupBuilder authenticated)
+    {
         authenticated.MapPost("/teams", async Task<Created<TeamView>> (CreateTeamRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
         {
             var team = await teams.CreateAsync(context.MarketplaceIdentity(), request, cancellationToken);
-            return TypedResults.Created($"/api/teams/{team.Namespace}", team);
+            return TypedResults.Created($"{Prefix}/teams/{team.Namespace}", team);
         }).WithName("CreateTeam").ProducesProblem(409).ProducesProblem(422);
 
         authenticated.MapGet("/teams", async (HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
@@ -500,7 +424,7 @@ public static class MarketplaceEndpoints
             TypedResults.Ok(await teams.RenameAsync(context.MarketplaceIdentity(), ns, request, cancellationToken)))
             .WithName("RenameTeam").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
 
-        authenticated.MapPost("/teams/{ns}/members", async (string ns, MemberRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+        authenticated.MapPut("/teams/{ns}/members", async (string ns, MemberRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
             TypedResults.Ok(await teams.SetMemberAsync(context.MarketplaceIdentity(), ns, request, cancellationToken)))
             .WithName("SetTeamMember").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409).ProducesProblem(422);
 
@@ -510,9 +434,29 @@ public static class MarketplaceEndpoints
             return TypedResults.NoContent();
         }).WithName("RemoveTeamMember").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
-        authenticated.MapPost("/teams/{ns}/invite", async (string ns, LinkRequest? request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await teams.InviteAsync(context.MarketplaceIdentity(), ns, request?.Reset ?? false, cancellationToken)))
-            .WithName("TeamInvite").ProducesProblem(403).ProducesProblem(404);
+        authenticated.MapPut("/teams/{ns}/groups", async (string ns, GroupRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await teams.SetGroupAsync(context.MarketplaceIdentity(), ns, request, cancellationToken)))
+            .WithName("SetTeamGroup").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        authenticated.MapDelete("/teams/{ns}/groups/{group}", async Task<NoContent> (string ns, string group, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+        {
+            await teams.RemoveGroupAsync(context.MarketplaceIdentity(), ns, group, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("RemoveTeamGroup").ProducesProblem(403).ProducesProblem(404);
+
+        authenticated.MapPut("/teams/{ns}/starter-kit", async (string ns, StarterKitRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await teams.SetStarterKitAsync(context.MarketplaceIdentity(), ns, request, cancellationToken)))
+            .WithName("SetStarterKit").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        authenticated.MapPut("/teams/{ns}/oidc-publishers", async (string ns, OidcPublisherRequest request, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await teams.AddOidcPublisherAsync(context.MarketplaceIdentity(), ns, request, cancellationToken)))
+            .WithName("AddOidcPublisher").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        authenticated.MapDelete("/teams/{ns}/oidc-publishers", async Task<NoContent> (string ns, string subject, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
+        {
+            await teams.RemoveOidcPublisherAsync(context.MarketplaceIdentity(), ns, subject, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("RemoveOidcPublisher").ProducesProblem(403).ProducesProblem(404);
 
         authenticated.MapDelete("/teams/{ns}", async Task<NoContent> (string ns, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
         {
@@ -522,15 +466,10 @@ public static class MarketplaceEndpoints
 
         authenticated.MapGet("/directory", async (string? q, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
             TypedResults.Ok(await teams.DirectoryAsync(context.MarketplaceIdentity(), q, cancellationToken))).WithName("Directory");
+    }
 
-        authenticated.MapGet("/links/{code}", async (string code, TeamService teams, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await teams.PreviewLinkAsync(code, cancellationToken)))
-            .WithName("Link").ProducesProblem(404);
-
-        authenticated.MapPost("/links/{code}", async (string code, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await teams.RedeemLinkAsync(context.MarketplaceIdentity(), code, cancellationToken)))
-            .WithName("RedeemLink").ProducesProblem(404);
-
+    private static void MapBundlesAndTokens(RouteGroupBuilder authenticated)
+    {
         authenticated.MapPut("/bundles/{ns}/{id}", async (string ns, string id, BundleRequest request, HttpContext context, BundleService bundles, CancellationToken cancellationToken) =>
             TypedResults.Ok(await bundles.SaveAsync(context.MarketplaceIdentity(), ns, id, request, cancellationToken)))
             .WithName("SaveBundle").ProducesProblem(403).ProducesProblem(409).ProducesProblem(422);
@@ -539,23 +478,64 @@ public static class MarketplaceEndpoints
             TypedResults.Ok(await bundles.GetAsync(context.MarketplaceIdentity(), ns, id, cancellationToken)))
             .WithName("Bundle").ProducesProblem(404);
 
+        authenticated.MapGet("/bundles/{ns}/{id}/access-check", async (string ns, string id, string? with, HttpContext context, BundleService bundles, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await bundles.AccessCheckAsync(context.MarketplaceIdentity(), ns, id, with, cancellationToken)))
+            .WithName("BundleAccessCheck").ProducesProblem(403).ProducesProblem(404);
+
         authenticated.MapDelete("/bundles/{ns}/{id}", async Task<NoContent> (string ns, string id, HttpContext context, BundleService bundles, CancellationToken cancellationToken) =>
         {
             await bundles.DeleteAsync(context.MarketplaceIdentity(), ns, id, cancellationToken);
             return TypedResults.NoContent();
         }).WithName("DeleteBundle").ProducesProblem(403).ProducesProblem(404);
 
-        var admin = authenticated.MapGroup("/admin").RequireAuthorization(AdminPolicy);
+        authenticated.MapPost("/tokens", async Task<Created<CreatedToken>> (CreateTokenRequest request, HttpContext context, TokenService tokens, CancellationToken cancellationToken) =>
+        {
+            var token = await tokens.CreateAsync(context.MarketplaceIdentity(), request, cancellationToken);
+            return TypedResults.Created($"{Prefix}/tokens/{token.Id}", token);
+        }).WithName("CreateToken").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
+        authenticated.MapGet("/tokens", async (string? @namespace, HttpContext context, TokenService tokens, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await tokens.ListAsync(context.MarketplaceIdentity(), @namespace, cancellationToken)))
+            .WithName("Tokens").ProducesProblem(403).ProducesProblem(404);
+
+        authenticated.MapDelete("/tokens/{id:int}", async Task<NoContent> (int id, HttpContext context, TokenService tokens, CancellationToken cancellationToken) =>
+        {
+            await tokens.RevokeAsync(context.MarketplaceIdentity(), id, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("RevokeToken").ProducesProblem(404);
+    }
+
+    private static void MapAdmin(RouteGroupBuilder admin)
+    {
         admin.MapGet("/summary", async (EventsService events, CancellationToken cancellationToken) =>
             TypedResults.Ok(await events.AdminSummaryAsync(cancellationToken))).WithName("AdminSummary");
 
         admin.MapGet("/reports", async (MarketplaceDbContext db, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await Reports(db.Reports.Where(report => report.Kind == PackageReport.Problem)).ToListAsync(cancellationToken)))
+            TypedResults.Ok(await Reports(db.Reports).ToListAsync(cancellationToken)))
             .WithName("AdminReports");
 
         admin.MapPost("/reports/{id:long}/resolve", async Task<NoContent> (long id, HttpContext context, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken) =>
         {
-            await ResolveReportAsync(context.MarketplaceIdentity(), id, await NoteAsync(context.Request, cancellationToken), db, notifications, time, cancellationToken);
+            var note = context.Request.HasJsonContentType() ? (await context.Request.ReadFromJsonAsync<ResolveRequest>(cancellationToken))?.Note : null;
+            note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+            if (note is { Length: > MaxReportReason })
+            {
+                throw new ProblemException(422, $"A note is at most {MaxReportReason:N0} characters.");
+            }
+
+            var identity = context.MarketplaceIdentity();
+            var report = await db.Reports.Include(candidate => candidate.Package).SingleOrDefaultAsync(candidate => candidate.Id == id, cancellationToken)
+                ?? throw ProblemException.NotFound($"Report {id}");
+            if (report.ResolvedAt is null)
+            {
+                report.ResolvedAt = time.GetUtcNow().UtcDateTime;
+                report.ResolvedBy = identity.Account;
+                report.Note = note;
+                notifications.Notify([report.ReporterUserId], identity.UserId, "report.resolved", note is null ? $"Your report about {report.Package.Name} was resolved." : $"Your report about {report.Package.Name} was resolved: {note}", $"/p/{report.Package.CanonicalId}");
+                db.Audit(identity.Account, "report.resolve", report.Package.CanonicalId, note, report.ResolvedAt.Value);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
             return TypedResults.NoContent();
         }).WithName("ResolveReport").ProducesProblem(404).ProducesProblem(422);
 
@@ -563,7 +543,7 @@ public static class MarketplaceEndpoints
         {
             var installs = await events.InstallsAsync($"{ns}/{packageId}", cancellationToken);
             return format == "csv"
-                ? Csv($"{ns}-{packageId}-installs.csv", [["account", "device", "version", "clientVersion", "lastSeenAt"]], installs.Select(install => new[] { install.Account, install.Device, install.Version ?? string.Empty, install.ClientVersion, install.LastSeenAt.ToString("O") }))
+                ? Csv($"{ns}-{packageId}-installs.csv", [["account", "device", "version", "clientVersion", "environment", "lastSeenAt"]], installs.Select(install => new[] { install.Account, install.Device, install.Version ?? string.Empty, install.ClientVersion, install.Environment ?? string.Empty, install.LastSeenAt.ToString("O") }))
                 : Results.Ok(installs);
         }).WithName("PackageInstalls").Produces<InstallView[]>(200);
 
@@ -581,12 +561,12 @@ public static class MarketplaceEndpoints
         }).WithName("Audit").Produces<AuditView[]>(200);
 
         admin.MapGet("/blocks", async (MarketplaceDbContext db, CancellationToken cancellationToken) =>
-            TypedResults.Ok(await db.Blocks.AsNoTracking().OrderBy(block => block.Account)
-                .Select(block => new BlockView(block.Account, block.BlockedBy, block.BlockedAt, block.Reason))
+            TypedResults.Ok(await db.Blocks.AsNoTracking().OrderBy(block => block.User.Account)
+                .Select(block => new BlockView(block.User.Account, block.BlockedBy, block.BlockedAt, block.Reason))
                 .ToListAsync(cancellationToken)))
             .WithName("Blocks");
 
-        admin.MapPut("/blocks/{account}", async Task<NoContent> (string account, HttpContext context, MarketplaceDbContext db, IOptions<AuthOptions> auth, TimeProvider time, CancellationToken cancellationToken) =>
+        admin.MapPut("/blocks/{account}", async Task<NoContent> (string account, HttpContext context, MarketplaceDbContext db, UserDirectory users, IOptions<AuthOptions> auth, TimeProvider time, CancellationToken cancellationToken) =>
         {
             account = account.Trim();
             var reason = context.Request.HasJsonContentType() ? (await context.Request.ReadFromJsonAsync<BlockRequest>(cancellationToken))?.Reason?.Trim() : null;
@@ -598,46 +578,35 @@ public static class MarketplaceEndpoints
             var identity = context.MarketplaceIdentity();
             // A block never stops an admin from writing and would only hide their space, so it is refused. An admin
             // through Auth:AdminGroup is known only when they sign in, so this catches the caller and the listed ones.
-            if (auth.Value.AdminAccounts.Append(identity.Account).Any(admin => IdentityResolver.EntryMatches(account, admin.Trim()) || IdentityResolver.EntryMatches(admin.Trim(), account)))
+            if (auth.Value.AdminAccounts.Append(identity.Account).Any(admin => AccountKey.Matches(account, admin) || AccountKey.Matches(admin, account)))
             {
                 throw new ProblemException(422, $"{account} is a marketplace admin, and admins can't be blocked. Take them off Auth:AdminAccounts first.");
             }
 
+            var user = await users.NameAsync(account, cancellationToken);
             var now = time.GetUtcNow().UtcDateTime;
-            // Accounts match without case (EntryMatches), so one row per account whatever its spelling.
-            // An existing row in any case is updated; a new one is an upsert, so two admins blocking at once
-            // both succeed instead of the second insert failing on the key.
             reason = reason is { Length: > 0 } ? reason : null;
-            var existing = await db.Blocks.FirstOrDefaultAsync(candidate => candidate.Account.ToLower() == account.ToLower(), cancellationToken);
-            if (existing is not null)
-            {
-                existing.BlockedBy = identity.Account;
-                existing.BlockedAt = now;
-                existing.Reason = reason;
-            }
-            else
-            {
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"""INSERT INTO "Blocks" ("Account", "BlockedBy", "BlockedAt", "Reason") VALUES ({account}, {identity.Account}, {now}, {reason}) ON CONFLICT ("Account") DO UPDATE SET "BlockedBy" = EXCLUDED."BlockedBy", "BlockedAt" = EXCLUDED."BlockedAt", "Reason" = EXCLUDED."Reason" """,
-                    cancellationToken);
-            }
-
-            db.Audit(identity.Account, "block", account, reason, now);
+            await db.Database.ExecuteSqlAsync(
+                $"""INSERT INTO "Blocks" ("UserId", "BlockedBy", "BlockedAt", "Reason") VALUES ({user.Id}, {identity.Account}, {now}, {reason}) ON CONFLICT ("UserId") DO UPDATE SET "BlockedBy" = EXCLUDED."BlockedBy", "BlockedAt" = EXCLUDED."BlockedAt", "Reason" = EXCLUDED."Reason" """,
+                cancellationToken);
+            db.Audit(identity.Account, "block", user.Account, reason, now);
             await db.SaveChangesAsync(cancellationToken);
             return TypedResults.NoContent();
         }).WithName("Block").ProducesProblem(422);
 
         admin.MapDelete("/blocks/{account}", async Task<NoContent> (string account, HttpContext context, MarketplaceDbContext db, TimeProvider time, CancellationToken cancellationToken) =>
         {
-            var spelling = account.Trim().ToLower();
-            var blocks = await db.Blocks.Where(candidate => candidate.Account.ToLower() == spelling).ToListAsync(cancellationToken);
+            var key = AccountKey.Canonical(account);
+            var blocks = await db.Blocks.Include(block => block.User)
+                .Where(block => block.User.Key == key || (!key.Contains('\\') && block.User.Key.EndsWith("\\" + key)))
+                .ToListAsync(cancellationToken);
             if (blocks.Count == 0)
             {
                 throw ProblemException.NotFound($"A block on {account}");
             }
 
             db.Blocks.RemoveRange(blocks);
-            db.Audit(context.MarketplaceIdentity().Account, "unblock", blocks[0].Account, null, time.GetUtcNow().UtcDateTime);
+            db.Audit(context.MarketplaceIdentity().Account, "unblock", blocks[0].User.Account, null, time.GetUtcNow().UtcDateTime);
             await db.SaveChangesAsync(cancellationToken);
             return TypedResults.NoContent();
         }).WithName("Unblock").ProducesProblem(404);
@@ -659,16 +628,20 @@ public static class MarketplaceEndpoints
 
         admin.MapPost("/reviews/{ns}/{packageId}", async Task<NoContent> (string ns, string packageId, ReviewRequest review, HttpContext context, PublishService publish, CancellationToken cancellationToken) =>
         {
-            if (review.Decision is not ("approve" or "decline"))
+            var approve = review.Decision switch
             {
-                throw new ProblemException(422, "The decision is approve or decline.");
+                "approve" => true,
+                "reject" or "decline" => false,
+                _ => throw new ProblemException(422, "The decision is approve or reject."),
+            };
+            if (review.Version is not { Length: > 0 } version)
+            {
+                throw new ProblemException(422, "Name the version you reviewed; an approval covers that version only.");
             }
 
-            await publish.DecidePublicAsync(context.MarketplaceIdentity(), ns, packageId, review.Decision == "approve", review.Note, review.Version, cancellationToken);
+            await publish.DecideAsync(context.MarketplaceIdentity(), ns, packageId, version, approve, review.Note, cancellationToken);
             return TypedResults.NoContent();
         }).WithName("Review").ProducesProblem(404).ProducesProblem(409).ProducesProblem(422);
-
-        return app;
     }
 
     /// <summary><see cref="ArtifactStore"/> is <c>ok</c> or <c>error</c>; <see cref="Ldap"/> is <c>ok</c>, <c>error</c>, or <c>off</c> when no LDAP domain is set.</summary>
@@ -678,7 +651,10 @@ public static class MarketplaceEndpoints
 
     private static HealthProbe? _probe;
 
-    /// <summary><see cref="App"/> is null when the account's desktop app has not reported for 30 days.</summary>
+    /// <summary>
+    /// <see cref="App"/> is null when the person's desktop app has not reported for 30 days. <see cref="Token"/> is set
+    /// when a scoped token signed in.
+    /// </summary>
     public sealed record MeView(
         string Account,
         string Namespace,
@@ -687,15 +663,14 @@ public static class MarketplaceEndpoints
         bool Admin,
         IReadOnlyList<string> Groups,
         IReadOnlyList<TeamMembership> Teams,
-        int SuggestionsWaiting,
         AppView? App,
         int ReportsWaiting,
-        int UnreadNotifications);
+        int UnreadNotifications,
+        TokenAccess? Token);
 
-    /// <summary><see cref="Kind"/> is <c>problem</c> (the default) or <c>feedback</c>.</summary>
-    public sealed record ReportRequest(string? Reason, string? Kind = null);
+    public sealed record ReportRequest(string? Reason);
 
-    public sealed record ReportView(long Id, string Account, string PackageId, string Kind, string Reason, DateTime CreatedAt, DateTime? ResolvedAt, string? ResolvedBy, string? Note);
+    public sealed record ReportView(long Id, string Account, string PackageId, string Reason, DateTime CreatedAt, DateTime? ResolvedAt, string? ResolvedBy, string? Note);
 
     public sealed record ResolveRequest(string? Note);
 
@@ -705,22 +680,17 @@ public static class MarketplaceEndpoints
 
     public sealed record BlockRequest(string? Reason);
 
-    /// <summary>
-    /// An admin's verdict on letting the public see a package's MCP server: <c>approve</c> with the <see cref="Version"/>
-    /// reviewed, or <c>decline</c> with a note.
-    /// </summary>
+    public sealed record DeprecationRequest(string? ReplacedBy, string? Message);
+
+    /// <summary>An admin's verdict on one version's MCP servers: <c>approve</c>, or <c>reject</c> with a note the publishers see.</summary>
     public sealed record ReviewRequest(string Decision, string? Note, string? Version = null);
-
-    public sealed record LinkRequest(bool? Reset);
-
-    public sealed record ShareLinkView(string Link);
 
     public sealed record PackageFile(string Path, long Size);
 
     /// <summary><see cref="Role"/> is <c>owner</c> or <c>member</c>: a person owns their own space, and admins own <c>official</c>.</summary>
     public sealed record SpaceView(string Namespace, string DisplayName, string Lane, Visibility Visibility, string Role)
     {
-        public static SpaceView From(MarketplaceIdentity identity, string ns, Publisher? publisher, IReadOnlyDictionary<string, AccessRule> rules)
+        public static SpaceView From(MarketplaceIdentity identity, string ns, Publisher? publisher, IReadOnlyDictionary<string, Rule> rules)
         {
             var lane = IdentityResolver.Lane(ns, publisher);
             var owner = lane switch
@@ -734,117 +704,75 @@ public static class MarketplaceEndpoints
         }
     }
 
-    public sealed record MineView(SpaceView[] Spaces, PackageView[] Packages, BundleView[] Bundles, SuggestionsView Suggestions);
-
-    public sealed record VersionView(
-        string Version,
-        string ArchiveDigest,
-        long SizeBytes,
-        string PublishedBy,
-        DateTime PublishedAt,
-        string? Changelog,
-        bool Yanked,
-        string[] ComponentKinds,
-        bool Purged);
-
-    public enum PublicReviewState
-    {
-        Approved,
-        Declined,
-        Waiting,
-    }
-
-    /// <summary>Whether the public may see the live version's MCP server; <see cref="Note"/> is an admin's reason for declining.</summary>
-    public sealed record PublicReviewView(PublicReviewState State, string? Note);
-
-    /// <summary>
-    /// <see cref="PublicReview"/> is null unless the live version has an MCP server. <see cref="Installs"/> and
-    /// <see cref="InstalledBase"/> count accounts; <see cref="McpServers"/> describes the live version's servers.
-    /// </summary>
-    public sealed record PackageView(
+    /// <summary>A package the caller publishes, for their dashboard: the newest version and whether its MCP servers wait for review.</summary>
+    public sealed record MyPackageView(
         string Id,
         string Namespace,
         string PackageId,
         string Name,
-        string Description,
-        string[] Tags,
         string? LiveVersion,
-        VersionView[] Versions,
-        bool Owned,
+        string? Approval,
+        bool Revoked,
+        bool ManagedByGit,
+        bool Deprecated,
         Visibility Visibility,
         Visibility Effective,
-        bool SharedWithYou,
-        bool Revoked,
-        PublicReviewView? PublicReview,
-        bool RevokedByAdmin,
-        DateTime CreatedAt,
-        IndexPublisher Publisher,
-        string Lane,
         int Installs,
-        int InstalledBase,
-        McpServerSummary[] McpServers)
+        int ActiveUsers,
+        DateTime UpdatedAt)
     {
-        public static PackageView From(Package package, MarketplaceIdentity identity, IReadOnlyDictionary<string, AccessRule> rules, Publisher? publisher, (int Installs, int InstalledBase) counts)
+        public static MyPackageView From(Package package, IReadOnlyDictionary<string, Rule> rules, (int Installs, int ActiveUsers) counts)
         {
             var live = PublishService.LatestVersion(package);
-            return new PackageView(
+            return new MyPackageView(
                 package.CanonicalId,
                 package.Namespace,
                 package.PackageId,
                 package.Name,
-                package.Description,
-                package.Tags,
                 live?.Version,
-                package.Versions
-                    .OrderByDescending(version => SemVer.Parse(version.Version))
-                    .Select(version => new VersionView(
-                        version.Version,
-                        version.ArchiveDigest,
-                        version.SizeBytes,
-                        version.PublishedBy,
-                        version.PublishedAt,
-                        version.Changelog,
-                        version.Yanked,
-                        version.ComponentKinds,
-                        version.PurgedAt is not null))
-                    .ToArray(),
-                identity.Owns(package.Namespace),
+                live is null ? null : PublishService.ApprovalText(live.McpApproval),
+                package.RevokedAt is not null,
+                package.ManagedByGit,
+                package.DeprecatedAt is not null,
                 rules.GetValueOrDefault(package.CanonicalId)?.Visibility ?? Visibility.Inherit,
                 AccessService.Effective(rules, package.Namespace, package.PackageId).Private ? Visibility.Private : Visibility.Public,
-                AccessService.SharedWith(rules, identity, package.Namespace, package.PackageId),
-                package.RevokedAt is not null,
-                live?.ComponentKinds.Contains(PublishService.McpServerKind) != true ? null
-                    : package.McpApprovedBy is not null ? new PublicReviewView(PublicReviewState.Approved, null)
-                    : package.McpDeclineNote is { } note ? new PublicReviewView(PublicReviewState.Declined, identity.Owns(package.Namespace) ? note : null)
-                    : new PublicReviewView(PublicReviewState.Waiting, null),
-                package.RevokedByAdmin,
-                package.CreatedAt,
-                new IndexPublisher(publisher?.Account ?? package.Namespace, publisher?.DisplayName ?? package.Namespace),
-                IdentityResolver.Lane(package.Namespace, publisher),
                 counts.Installs,
-                counts.InstalledBase,
-                McpServerSummary.FromJson(live?.McpServersJson));
+                counts.ActiveUsers,
+                package.UpdatedAt);
         }
     }
 
-    /// <summary>Reads a publish or suggestion form: an archive, or files with one paths value each, plus text fields.</summary>
-    private static async Task<(IFormCollection Form, UploadRequest Upload)> ReadUploadAsync(HttpContext context, string ns, string packageId, CancellationToken cancellationToken)
+    public sealed record MineView(SpaceView[] Spaces, MyPackageView[] Packages, BundleView[] Bundles);
+
+    private static async Task<IFormCollection> ReadFormAsync(HttpContext context, string expected, CancellationToken cancellationToken)
     {
         if (!context.Request.HasFormContentType)
         {
-            throw new ProblemException(415, "Upload with multipart/form-data: an archive, or files with one paths value each, plus the other fields.");
+            throw new ProblemException(415, expected);
         }
 
-        IFormCollection form;
         try
         {
-            form = await context.Request.ReadFormAsync(cancellationToken);
+            return await context.Request.ReadFormAsync(cancellationToken);
         }
         catch (InvalidDataException error)
         {
             throw new ProblemException(400, $"The upload form could not be read: {error.Message}");
         }
+    }
 
+    private static async Task<byte[]> ReadAllAsync(IFormFile file, CancellationToken cancellationToken)
+    {
+        await using var stream = file.OpenReadStream();
+        using var buffer = new MemoryStream((int)file.Length);
+        await stream.CopyToAsync(buffer, cancellationToken);
+        return buffer.ToArray();
+    }
+
+    /// <summary>Reads a publish form: an archive, or files with one paths value each, plus text fields.</summary>
+    private static async Task<(IFormCollection Form, UploadRequest Upload)> ReadUploadAsync(HttpContext context, string ns, string packageId, CancellationToken cancellationToken)
+    {
+        var form = await ReadFormAsync(context, "Upload with multipart/form-data: an archive, or files with one paths value each, plus the other fields.", cancellationToken);
         var file = form.Files.GetFile("archive");
         var files = form.Files.GetFiles("files");
         var paths = form["paths"];
@@ -863,15 +791,7 @@ public static class MarketplaceEndpoints
             throw new ProblemException(413, $"The upload is larger than the {ArchiveInspector.MaxArchiveBytes / 1024 / 1024} MB limit.");
         }
 
-        byte[]? bytes = null;
-        if (file is { Length: > 0 })
-        {
-            await using var stream = file.OpenReadStream();
-            using var buffer = new MemoryStream((int)file.Length);
-            await stream.CopyToAsync(buffer, cancellationToken);
-            bytes = buffer.ToArray();
-        }
-
+        var bytes = file is { Length: > 0 } ? await ReadAllAsync(file, cancellationToken) : null;
         return (form, new UploadRequest(
             ns,
             packageId,
@@ -881,18 +801,29 @@ public static class MarketplaceEndpoints
             Optional(form["description"])));
     }
 
-    /// <summary>A version and its stored zip, if the caller may read it: owners always, others only when it is live.</summary>
-    private static async Task<(PackageVersion Version, byte[] Bytes)> ReadableArchiveAsync(HttpContext context, AccessService access, IArtifactStore store, string ns, string packageId, string versionText, CancellationToken cancellationToken)
+    /// <summary>
+    /// A version the caller may download: its publishers and team get any that is not purged; anyone else a
+    /// version that is not withdrawn, and where their audience needs MCP review, one whose servers an admin approved
+    /// (403 otherwise, so the client can say why).
+    /// </summary>
+    private static async Task<PackageVersion> ReadableVersionAsync(HttpContext context, AccessService access, string ns, string packageId, string versionText, CancellationToken cancellationToken)
     {
         var identity = context.MarketplaceIdentity();
-        var package = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
+        var (package, _) = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
         var version = package.Versions.SingleOrDefault(candidate => candidate.Version == versionText);
-        if (version is null || version.PurgedAt is not null || !(identity.Owns(ns) || (!version.Yanked && package.RevokedAt is null)))
+        var insider = identity.Insider(ns);
+        if (version is null || version.PurgedAt is not null || !(insider || (!version.Yanked && package.RevokedAt is null)))
         {
             throw ProblemException.NotFound($"{ns}/{packageId} {versionText}");
         }
 
-        return (version, await store.GetAsync(version.StoragePath, cancellationToken));
+        var viewer = await access.ViewerAsync(identity, cancellationToken);
+        if (!insider && version.McpApproval is McpApproval.Pending or McpApproval.Rejected && viewer.ReviewApplies(package) != false)
+        {
+            throw new ProblemException(403, $"The MCP servers in {package.Name} {version.Version} wait for an admin's review before they reach everyone. Install the version the catalog lists.");
+        }
+
+        return version;
     }
 
     private static PackageFile[] ListFiles(byte[] archive)
@@ -940,51 +871,13 @@ public static class MarketplaceEndpoints
             .OrderBy(report => report.ResolvedAt != null)
             .ThenByDescending(report => report.CreatedAt)
             .Take(200)
-            .Select(report => new ReportView(report.Id, report.Account, report.PackageId, report.Kind, report.Reason, report.CreatedAt, report.ResolvedAt, report.ResolvedBy, report.Note));
-
-    /// <summary>The optional <c>{ note }</c> body of a resolve; a request with no body has none.</summary>
-    private static async Task<string?> NoteAsync(HttpRequest request, CancellationToken cancellationToken) =>
-        request.HasJsonContentType() ? (await request.ReadFromJsonAsync<ResolveRequest>(cancellationToken))?.Note : null;
-
-    /// <summary>A package's owners, or an admin, resolve a report; the reporter hears about it.</summary>
-    private static async Task ResolveReportAsync(MarketplaceIdentity identity, long id, string? note, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken)
-    {
-        note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-        if (note is { Length: > MaxReportReason })
-        {
-            throw new ProblemException(422, $"A note is at most {MaxReportReason:N0} characters.");
-        }
-
-        var report = await db.Reports.FindAsync([id], cancellationToken);
-        var (ns, packageId) = AccessService.Split(report?.PackageId ?? string.Empty);
-        if (report is null || !identity.Owns(ns))
-        {
-            throw ProblemException.NotFound($"Report {id}");
-        }
-
-        // A problem report is also the admins' signal about a package; its owners must not be able to hide it.
-        if (report.Kind == PackageReport.Problem && !identity.IsAdmin)
-        {
-            throw new ProblemException(403, "Only the marketplace admins close a problem report. Fix the package; they'll see the new version.");
-        }
-
-        if (report.ResolvedAt is null)
-        {
-            report.ResolvedAt = time.GetUtcNow().UtcDateTime;
-            report.ResolvedBy = identity.Account;
-            report.Note = note;
-            var name = await db.Packages.Where(package => package.Namespace == ns && package.PackageId == packageId).Select(package => package.Name).SingleOrDefaultAsync(cancellationToken) ?? report.PackageId;
-            notifications.Notify([report.Account], identity.Account, "report.resolved", note is null ? $"Your report about {name} was resolved." : $"Your report about {name} was resolved: {note}", $"/p/{report.PackageId}");
-            db.Audit(identity.Account, "report.resolve", report.PackageId, note, report.ResolvedAt.Value);
-            await db.SaveChangesAsync(cancellationToken);
-        }
-    }
+            .Select(report => new ReportView(report.Id, report.Reporter.Account, report.Package.Namespace + "/" + report.Package.PackageId, report.Reason, report.CreatedAt, report.ResolvedAt, report.ResolvedBy, report.Note));
 
     /// <summary>
     /// A 426 for a desktop app or CLI older than <c>Client:MinimumVersion</c>, from its
     /// <c>agent-plugins/x.y.z</c> User-Agent; null for anything else.
     /// </summary>
-    private static ProblemException? TooOld(HttpRequest request, IServiceProvider services)
+    public static ProblemException? TooOld(HttpRequest request, IServiceProvider services)
     {
         var agent = request.Headers.UserAgent.ToString().Split(' ').FirstOrDefault(token => token.StartsWith("agent-plugins/", StringComparison.Ordinal));
         var client = services.GetRequiredService<IOptions<ClientOptions>>().Value;
@@ -1048,6 +941,8 @@ public static class MarketplaceEndpoints
     private static string? Optional(Microsoft.Extensions.Primitives.StringValues value) =>
         value.ToString() is { Length: > 0 } text ? text.Trim() : null;
 
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     /// <summary>UTF-8 without NUL bytes reads as text; anything else downloads.</summary>
     private static bool IsText(byte[] bytes)
     {
@@ -1069,20 +964,16 @@ public static class MarketplaceEndpoints
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Serves bytes with a strong ETag and honors If-None-Match.</summary>
-    private static IResult Conditional(HttpContext context, byte[] bytes, string digest, string contentType) =>
-        Unchanged(context, digest, contentType, bytes.Length) ?? Results.Bytes(bytes, contentType);
-
     /// <summary>
-    /// Sets a strong ETag, then answers a matching If-None-Match with 304 and a HEAD with headers only
-    /// (<paramref name="length"/> when known). Null means the caller sends the body.
+    /// Sets a strong ETag and <paramref name="cacheControl"/>, then answers a matching If-None-Match with 304 and a
+    /// HEAD with headers only (<paramref name="length"/> when known). Null means the caller sends the body.
     /// </summary>
-    private static IResult? Unchanged(HttpContext context, string digest, string contentType, long? length)
+    private static IResult? Unchanged(HttpContext context, string digest, string contentType, long? length, string cacheControl)
     {
         var etag = $"\"{digest}\"";
         context.Response.Headers[HeaderNames.ETag] = etag;
-        context.Response.Headers[HeaderNames.CacheControl] = "private, no-cache";
-        if (context.Request.Headers.IfNoneMatch.Any(value => value is not null && value.Split(',').Select(tag => tag.Trim()).Contains(etag)))
+        context.Response.Headers[HeaderNames.CacheControl] = cacheControl;
+        if (context.Request.Headers.IfNoneMatch.Any(value => value is not null && value.Split(',').Select(tag => tag.Trim()).Any(tag => tag == etag || tag == "W/" + etag || tag == "*")))
         {
             return Results.StatusCode(304);
         }
@@ -1101,32 +992,12 @@ public static class MarketplaceEndpoints
 public static class HttpContextIdentityExtensions
 {
     private const string Key = "marketplace.identity";
-    private static readonly TimeSpan PersonRefresh = TimeSpan.FromDays(1);
 
-    // ponytail: per-process memory of when each account's People row was last written; a restart writes each once more.
-    private static readonly ConcurrentDictionary<string, DateTime> Touched = new(StringComparer.Ordinal);
-
-    /// <summary>Resolves the caller once per request, including the database lookups that settle their personal namespace and teams.</summary>
+    /// <summary>Settles the caller once per request: their user row, personal namespace, teams, and block.</summary>
     public static async Task ResolveMarketplaceIdentityAsync(this HttpContext context)
     {
-        var options = context.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value;
-        var db = context.RequestServices.GetRequiredService<MarketplaceDbContext>();
-        var identity = await IdentityResolver.SettleAsync(IdentityResolver.Resolve(context.User, options), db, context.RequestAborted);
-        context.Items[Key] = identity;
-
-        var now = context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
-        var key = $"{db.Database.GetConnectionString()}\n{identity.Account}";
-        if (!Touched.TryGetValue(key, out var touched) || now - touched > PersonRefresh)
-        {
-            var displayName = identity.DisplayName.Length <= 120 ? identity.DisplayName : identity.DisplayName[..120];
-            await db.Database.ExecuteSqlAsync(
-                $"""
-                INSERT INTO "People" ("Account", "DisplayName", "LastSeenAt") VALUES ({identity.Account}, {displayName}, {now})
-                ON CONFLICT ("Account") DO UPDATE SET "DisplayName" = EXCLUDED."DisplayName", "LastSeenAt" = EXCLUDED."LastSeenAt"
-                """,
-                context.RequestAborted);
-            Touched[key] = now;
-        }
+        var users = context.RequestServices.GetRequiredService<UserDirectory>();
+        context.Items[Key] = await users.SettleAsync(context.User, context.RequestAborted);
     }
 
     public static MarketplaceIdentity MarketplaceIdentity(this HttpContext context) =>

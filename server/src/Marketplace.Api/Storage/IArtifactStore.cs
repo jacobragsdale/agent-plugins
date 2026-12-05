@@ -14,6 +14,9 @@ public interface IArtifactStore
 
     Task<byte[]> GetAsync(string path, CancellationToken cancellationToken);
 
+    /// <summary>Streams a stored archive without buffering it; the caller disposes the stream.</summary>
+    Task<Stream> OpenReadAsync(string path, CancellationToken cancellationToken);
+
     /// <summary>Removes a stored archive for good (a purge). A path that is already gone is not an error.</summary>
     Task DeleteAsync(string path, CancellationToken cancellationToken);
 

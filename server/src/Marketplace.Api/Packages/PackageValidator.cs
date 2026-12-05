@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Marketplace.Api.Configuration;
 using Microsoft.Extensions.Options;
 
@@ -8,9 +7,23 @@ namespace Marketplace.Api.Packages;
 
 public sealed record ValidationError(string Path, string Message);
 
-public sealed record ValidationOutcome(bool Accepted, IReadOnlyList<ValidationError> Errors)
+/// <summary>
+/// What <c>validate-source inspect --json</c> reports for a source tree: the verdict (<see cref="Fatal"/>,
+/// <see cref="Errors"/>, credential findings included) and the facts the server stores.
+/// </summary>
+public sealed record InspectReport(
+    string? Fatal,
+    ValidationError[] Errors,
+    int ValidInstalls,
+    int FileCount,
+    long TotalBytes,
+    string? SourceId,
+    InspectedPackage[] Packages)
 {
-    public static ValidationOutcome Fatal(string message) => new(false, [new ValidationError("", message)]);
+    public bool Accepted => Fatal is null && Errors.Length == 0 && ValidInstalls > 0;
+
+    /// <summary>The verdict as a list: the fatal problem alone, or every error.</summary>
+    public ValidationError[] Problems => Fatal is { } fatal ? [new ValidationError("", fatal)] : Errors.Length > 0 ? Errors : [new ValidationError("", "The package failed validation.")];
 }
 
 /// <summary>What <c>validate-source stage</c> wraps into a one-package source zip at <see cref="OutputZip"/>.</summary>
@@ -19,40 +32,43 @@ public sealed record StagingRequest(string InputDirectory, string OutputZip, str
 /// <summary>A package <c>validate-source discover</c> found: <see cref="Path"/> is relative to the repository, empty for its root.</summary>
 public sealed record DiscoveredPackage(string Path, string PackageId);
 
-/// <summary>What a repository publishes, and the skill folders that are not packages (<see cref="ValidationError.Path"/> is the folder).</summary>
-public sealed record Discovery(IReadOnlyList<DiscoveredPackage> Packages, IReadOnlyList<ValidationError> Errors);
+/// <summary>
+/// What a repository publishes, and the skill folders that are not packages (<see cref="ValidationError.Path"/> is the
+/// folder). <see cref="Fatal"/> says why nothing could be discovered, such as a repository without any SKILL.md.
+/// </summary>
+public sealed record Discovery(IReadOnlyList<DiscoveredPackage> Packages, IReadOnlyList<ValidationError> Errors, string? Fatal = null);
 
 public interface IPackageValidator
 {
-    /// <summary>Validates a source tree and scans it for files that look like credentials.</summary>
-    Task<ValidationOutcome> ValidateAsync(string sourceDirectory, CancellationToken cancellationToken);
+    /// <summary>Validates a source tree, scans it for credentials, and describes its packages, in one process call.</summary>
+    Task<InspectReport> InspectAsync(string sourceDirectory, CancellationToken cancellationToken);
 
     /// <summary>Wraps a skill, a folder of skills, an MCP document, or a source tree; throws a 422 <see cref="ProblemException"/> when it cannot.</summary>
     Task StageAsync(StagingRequest request, CancellationToken cancellationToken);
 
-    /// <summary>Finds the packages in a repository; throws a 422 <see cref="ProblemException"/> when it holds none.</summary>
+    /// <summary>Finds the skill packages in a repository, or says why it found none.</summary>
     Task<Discovery> DiscoverAsync(string repositoryDirectory, string ns, CancellationToken cancellationToken);
 }
 
 /// <summary>
-/// Runs the Rust <c>validate-source --json</c> binary so the server and the desktop app agree on
-/// every manifest rule. There is one validator.
+/// Runs the Rust <c>validate-source</c> binary so the server and the clients agree on every manifest rule.
+/// There is one validator.
 /// </summary>
 public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, ILogger<ProcessPackageValidator> logger) : IPackageValidator
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public async Task<ValidationOutcome> ValidateAsync(string sourceDirectory, CancellationToken cancellationToken)
+    public async Task<InspectReport> InspectAsync(string sourceDirectory, CancellationToken cancellationToken)
     {
-        var (stdout, stderr) = await RunAsync(["--json", "--secrets", sourceDirectory], cancellationToken);
-        var report = Parse(stdout, stderr);
-        if (report is null || report.Fatal is not null)
+        var (stdout, stderr) = await RunAsync(["inspect", "--json", sourceDirectory], cancellationToken);
+        var report = Parse<InspectReport>(stdout, stderr)
+            ?? new InspectReport(stderr.Length > 0 ? stderr : "The validator produced no output.", [], 0, 0, 0, null, []);
+        return report with
         {
-            return ValidationOutcome.Fatal(Relative(report?.Fatal ?? (stderr.Length > 0 ? stderr : "The validator produced no output."), sourceDirectory));
-        }
-
-        var errors = report.Errors.Select(error => new ValidationError(Relative(error.Path, sourceDirectory), Relative(error.Message, sourceDirectory))).ToArray();
-        return new ValidationOutcome(errors.Length == 0 && report.ValidInstalls > 0, errors);
+            Fatal = report.Fatal is { } fatal ? Relative(fatal, sourceDirectory) : null,
+            Errors = (report.Errors ?? []).Select(error => new ValidationError(Relative(error.Path, sourceDirectory), Relative(error.Message, sourceDirectory))).ToArray(),
+            Packages = report.Packages ?? [],
+        };
     }
 
     public async Task StageAsync(StagingRequest request, CancellationToken cancellationToken)
@@ -70,8 +86,7 @@ public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, 
 
         arguments.AddRange([request.InputDirectory, request.OutputZip]);
         var (stdout, stderr) = await RunAsync(arguments, cancellationToken);
-        var report = Parse(stdout, stderr);
-        if (report?.Fatal is { } fatal)
+        if (Parse<FatalReport>(stdout, stderr)?.Fatal is { } fatal)
         {
             throw new ProblemException(422, Relative(fatal, request.InputDirectory));
         }
@@ -85,20 +100,14 @@ public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, 
     public async Task<Discovery> DiscoverAsync(string repositoryDirectory, string ns, CancellationToken cancellationToken)
     {
         var (stdout, stderr) = await RunAsync(["discover", "--namespace", ns, repositoryDirectory], cancellationToken);
-        if (stdout.Length == 0)
-        {
-            throw new InvalidOperationException($"The validator found nothing to report: {stderr}");
-        }
-
-        var report = JsonSerializer.Deserialize<DiscoveryReport>(stdout, JsonOptions) ?? throw new InvalidOperationException("The validator produced malformed output.");
+        var report = Parse<DiscoveryReport>(stdout, stderr) ?? throw new InvalidOperationException($"The validator found nothing to report: {stderr}");
         if (report.Fatal is { } fatal)
         {
-            throw new ProblemException(422, Relative(fatal, repositoryDirectory));
+            // A repository with no SKILL.md may still hold MCP documents; the caller decides whether that is an error.
+            return new Discovery([], [], Relative(fatal, repositoryDirectory));
         }
 
-        return new Discovery(
-            report.Packages.Select(package => new DiscoveredPackage(package.Path, package.PackageId)).ToArray(),
-            report.Errors.Select(error => new ValidationError(error.Path, error.Message)).ToArray());
+        return new Discovery(report.Packages ?? [], report.Errors ?? []);
     }
 
     /// <summary>The server's scratch folder means nothing to the person uploading, so paths are shown relative to their upload.</summary>
@@ -162,8 +171,9 @@ public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, 
         return (stdout.Trim(), stderr.Trim());
     }
 
-    /// <summary>The single JSON line the validator prints, or null when it printed nothing.</summary>
-    private ValidatorReport? Parse(string stdout, string stderr)
+    /// <summary>The single JSON document the validator prints, or null when it printed nothing.</summary>
+    private T? Parse<T>(string stdout, string stderr)
+        where T : class
     {
         if (stdout.Length == 0)
         {
@@ -172,8 +182,7 @@ public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, 
 
         try
         {
-            return JsonSerializer.Deserialize<ValidatorReport>(stdout, JsonOptions)
-                ?? throw new JsonException("empty document");
+            return JsonSerializer.Deserialize<T>(stdout, JsonOptions) ?? throw new JsonException("empty document");
         }
         catch (JsonException error)
         {
@@ -182,36 +191,7 @@ public sealed class ProcessPackageValidator(IOptions<ValidatorOptions> options, 
         }
     }
 
-    private sealed class ValidatorReport
-    {
-        [JsonPropertyName("validInstalls")]
-        public int ValidInstalls { get; init; }
+    private sealed record FatalReport(string? Fatal);
 
-        [JsonPropertyName("errors")]
-        public ValidatorError[] Errors { get; init; } = [];
-
-        [JsonPropertyName("fatal")]
-        public string? Fatal { get; init; }
-    }
-
-    private sealed class DiscoveryReport
-    {
-        [JsonPropertyName("packages")]
-        public DiscoveredPackage[] Packages { get; init; } = [];
-
-        [JsonPropertyName("errors")]
-        public ValidatorError[] Errors { get; init; } = [];
-
-        [JsonPropertyName("fatal")]
-        public string? Fatal { get; init; }
-    }
-
-    private sealed class ValidatorError
-    {
-        [JsonPropertyName("path")]
-        public string Path { get; init; } = string.Empty;
-
-        [JsonPropertyName("message")]
-        public string Message { get; init; } = string.Empty;
-    }
+    private sealed record DiscoveryReport(DiscoveredPackage[]? Packages, ValidationError[]? Errors, string? Fatal);
 }
