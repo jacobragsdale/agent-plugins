@@ -10,6 +10,11 @@ use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const SCHEDULED_SYNC_EVENT: &str = "scheduled-sync";
+/// Emitted with `state.db`'s new revision whenever any process (this window,
+/// a sync, or the CLI) changed what is installed or a setting.
+const STATE_CHANGED_EVENT: &str = "state-changed";
+/// How often the window looks for changes made by another process.
+const STATE_POLL: Duration = Duration::from_secs(2);
 /// How often the scheduler looks at the clock.
 const SCHEDULER_TICK: Duration = Duration::from_secs(30);
 /// A wall-clock step this much longer than a tick means the machine slept.
@@ -104,4 +109,29 @@ pub(crate) fn spawn_app_sync<R: Runtime>(app: AppHandle<R>) {
             agent_plugins_core::app_state::ScheduledSync::from_result(result),
         );
     });
+}
+
+/// Polls `state.db`'s revision and emits `state-changed` with it when it
+/// moves, so a change made by the CLI (or a sync) shows without a refresh.
+/// Reading the revision is one indexed row, cheap enough every 2 seconds.
+pub(crate) async fn watch_state_revision<R: Runtime>(app: AppHandle<R>) {
+    let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() else {
+        eprintln!("State changes are not watched: the app's folders could not be found.");
+        return;
+    };
+    let mut seen = None;
+    loop {
+        let read = paths.clone();
+        let revision =
+            tauri::async_runtime::spawn_blocking(move || agent_plugins_core::state_revision(&read))
+                .await
+                .unwrap_or_default();
+        if seen.is_some_and(|seen| revision > seen) {
+            if let Err(error) = app.emit(STATE_CHANGED_EVENT, revision) {
+                eprintln!("Could not publish a state change: {error}");
+            }
+        }
+        seen = Some(revision);
+        tokio::time::sleep(STATE_POLL).await;
+    }
 }

@@ -43,6 +43,12 @@ fn lines(state: &AppState) -> Vec<String> {
         .removed_items
         .iter()
         .map(|removed| format!("{removed} was removed from this computer by its publisher or IT."))
+        .chain(report.restored_items.iter().map(|restored| {
+            format!(
+                "{} was changed outside Agent Plugins. Your copy was saved in the backups folder and the published version put back.",
+                restored.name
+            )
+        }))
         .chain(
             report
                 .updated_items

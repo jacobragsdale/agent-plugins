@@ -147,6 +147,17 @@ pub(crate) async fn save_connector_settings(
         .map_err(IpcError::from)
 }
 
+/// Writes a Claude Cowork plugin zip for a package or bundle at `out_path`.
+#[tauri::command]
+pub(crate) async fn export_cowork(
+    id: String,
+    out_path: String,
+) -> Result<agent_plugins_core::cowork::CoworkSummary, IpcError> {
+    application::export_cowork(id, out_path)
+        .await
+        .map_err(IpcError::from)
+}
+
 #[tauri::command]
 pub(crate) async fn reset_app(runtime: State<'_, RuntimeState>) -> Result<BulkResult, IpcError> {
     application::reset_app(runtime.inner())

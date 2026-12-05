@@ -50,6 +50,8 @@ pub fn run() {
             crate::tray::setup(app)?;
             let _scheduler =
                 tauri::async_runtime::spawn(scheduler::run_scheduled_sync(app.handle().clone()));
+            let _watcher =
+                tauri::async_runtime::spawn(scheduler::watch_state_revision(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -84,6 +86,7 @@ pub fn run() {
             ipc::uninstall_item,
             ipc::set_excluded_apps,
             ipc::save_connector_settings,
+            ipc::export_cowork,
             ipc::reset_app,
             ipc::take_pending_link,
             ipc::plan_items,
