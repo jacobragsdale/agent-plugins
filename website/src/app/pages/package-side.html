@@ -4,6 +4,19 @@
   <app-works-in [hasSkills]="hasSkills()" [transports]="transports()" />
 }
 
+@if (live()) {
+  <section class="other" aria-labelledby="other-heading">
+    <h2 id="other-heading">Other ways to get it</h2>
+    <p class="muted">From a terminal, once the app is installed:</p>
+    <div class="command">
+      <code>{{ installCommand() }}</code>
+      <button mat-button type="button" (click)="copy()">Copy</button>
+    </div>
+    <a mat-stroked-button [href]="coworkExport()" download><app-icon name="download" />Export for Claude Cowork (.zip)</a>
+    <p class="muted">Add the zip in Claude under Customize &gt; Skills.</p>
+  </section>
+}
+
 @if (live(); as current) {
   <dl class="facts">
     <dt>Version</dt>
@@ -17,13 +30,8 @@
 
 @if (version(); as shown) {
   <details class="technical">
-    <summary>Other ways to install</summary>
+    <summary>Technical details</summary>
     <dl>
-      <dt>Command line</dt>
-      <dd>
-        <code>{{ installCommand() }}</code>
-        <button mat-button type="button" (click)="copy()">Copy</button>
-      </dd>
       <dt>ID</dt>
       <dd>
         <code>{{ item().id }}</code>
@@ -42,7 +50,8 @@
 
 <div class="row actions">
   @if (canReport()) {
-    <button mat-button type="button" (click)="report.emit('feedback')"><app-icon name="edit" />Tell the owners</button>
-    <button mat-button type="button" class="report" (click)="report.emit('problem')"><app-icon name="flag" />Report a problem</button>
+    <button mat-button type="button" (click)="feedback.emit('bug')"><app-icon name="edit" />Report a bug</button>
+    <button mat-button type="button" (click)="feedback.emit('improvement')"><app-icon name="edit" />Suggest an improvement</button>
+    <button mat-button type="button" class="report" (click)="report.emit('problem')"><app-icon name="flag" />Report it to the admins</button>
   }
 </div>

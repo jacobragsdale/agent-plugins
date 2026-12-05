@@ -29,16 +29,16 @@ import { runTask } from "../shared/tasks";
           <app-icon name="person" />
           <span class="grow">
             {{ member.displayName }} <span class="muted">{{ member.account }}</span>
-            @if (member.owner) {
+            @if (member.role === "owner") {
               <span class="badge team">Owner</span>
             }
           </span>
           @if (isYou(member)) {
-            @if (!(member.owner && lastOwner())) {
+            @if (!(member.role === "owner" && lastOwner())) {
               <button mat-button type="button" [disabled]="busy()" (click)="leave.emit()">Leave team</button>
             }
           } @else if (manage()) {
-            <button mat-button type="button" [disabled]="busy()" (click)="setOwner.emit(member)">{{ member.owner ? "Remove as owner" : "Make owner" }}</button>
+            <button mat-button type="button" [disabled]="busy()" (click)="setOwner.emit(member)">{{ member.role === "owner" ? "Remove as owner" : "Make owner" }}</button>
             <button mat-button type="button" class="danger" [disabled]="busy()" (click)="remove.emit(member)">Remove</button>
           }
         </li>
@@ -78,7 +78,7 @@ export class TeamMembers {
 
   protected readonly manage = computed(() => this.team().role !== "member");
   /** A team keeps at least one owner, so the only one can't leave until they make someone else an owner. */
-  protected readonly lastOwner = computed(() => this.team().members.filter((member) => member.owner).length === 1);
+  protected readonly lastOwner = computed(() => this.team().members.filter((member) => member.role === "owner").length === 1);
 
   protected isYou(member: Member): boolean {
     return member.account.toLowerCase() === this.you().toLowerCase();
@@ -103,7 +103,15 @@ export class TeamMembers {
           <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Publish a skill here</a>
         </div>
 
-        <app-team-members [team]="current" [busy]="busy()" [you]="you()" (add)="add($event)" (setOwner)="setOwner($event, !$event.owner)" (remove)="remove($event)" (leave)="leave(current)" />
+        <app-team-members
+          [team]="current"
+          [busy]="busy()"
+          [you]="you()"
+          (add)="add($event)"
+          (setOwner)="setOwner($event, $event.role !== 'owner')"
+          (remove)="remove($event)"
+          (leave)="leave(current)"
+        />
         @if (canManage()) {
           <section class="card stack">
             <h2>Settings</h2>
@@ -147,7 +155,7 @@ export class TeamPage {
   protected readonly busy = signal(false);
   protected readonly canManage = computed(() => this.team.hasValue() && this.team.value().role !== "member");
   protected readonly you = computed(() => this.session.me()?.account ?? "");
-  protected readonly roles = { owner: "You're an owner", member: "You're a member", admin: "You're an admin" } as const;
+  protected readonly roles = { owner: "You're an owner", publisher: "You're a publisher", member: "You're a member", admin: "You're an admin" } as const;
 
   protected status(error: unknown): number {
     return ApiError.from(error).status;
@@ -159,12 +167,14 @@ export class TeamPage {
 
   protected add(picked: Picked): void {
     if (picked.kind === "user") {
-      runTask(this.act(async () => this.api.setMember(this.ns(), picked.account, false), `${picked.displayName} is on the team.`));
+      runTask(this.act(async () => this.api.setMemberRole(this.ns(), picked.account, "member"), `${picked.displayName} is on the team.`));
     }
   }
 
   protected setOwner(member: Member, owner: boolean): void {
-    runTask(this.act(async () => this.api.setMember(this.ns(), member.account, owner), owner ? `${member.displayName} is an owner now.` : `${member.displayName} is a member now.`));
+    runTask(
+      this.act(async () => this.api.setMemberRole(this.ns(), member.account, owner ? "owner" : "member"), owner ? `${member.displayName} is an owner now.` : `${member.displayName} is a member now.`)
+    );
   }
 
   /** Removes a member, or with null deletes the whole team. */

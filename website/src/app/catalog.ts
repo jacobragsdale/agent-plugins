@@ -1,6 +1,6 @@
 // Searching and describing the V2 catalog. Pure functions, covered by catalog.spec.ts.
 
-import type { CatalogBundle, CatalogPackage, Composition, Lane, Transport } from "./api";
+import type { CatalogBundle, CatalogPackage, Composition, Lane, Provenance, Transport } from "./api";
 
 /** The two package sections of the portal; a package with both a skill and an MCP server shows in both. */
 export type Section = "skill" | "mcp";
@@ -261,4 +261,25 @@ export function recommended(catalog: {
   const onboarding = catalog.onboardingBundle === null || catalog.onboardingBundle === undefined ? undefined : found(catalog.onboardingBundle);
   const welcome = onboarding === undefined || kits.some((kit) => kit.bundle.id === onboarding.id) ? [] : [{ bundle: onboarding, heading: "New here? Start with this" }];
   return [...kits.filter((kit, index) => kits.findIndex((other) => other.bundle.id === kit.bundle.id) === index), ...welcome];
+}
+
+/**
+ * The folder a Git-managed package is published from, in the repository's own web view: GitHub and Gitea
+ * use `/tree/<branch>/<path>`, GitLab `/-/tree/...`, Azure DevOps `?path=&version=GB<branch>`.
+ */
+export function repoFolderUrl(provenance: Pick<Provenance, "sourceRepoUrl" | "sourceBranch" | "sourcePath">): string {
+  const repo = provenance.sourceRepoUrl.replace(/\.git$/u, "").replace(/\/+$/u, "");
+  const branch = provenance.sourceBranch ?? "";
+  const path = (provenance.sourcePath ?? "").replace(/^\/+|\/+$/gu, "");
+  if (branch === "" && path === "") {
+    return repo;
+  }
+
+  if (repo.includes("/_git/")) {
+    const query = [...(path === "" ? [] : [`path=/${encodeURI(path)}`]), ...(branch === "" ? [] : [`version=GB${encodeURIComponent(branch)}`])];
+    return `${repo}?${query.join("&")}`;
+  }
+
+  const tree = /\bgitlab\b/iu.test(repo) ? "/-/tree/" : "/tree/";
+  return `${repo}${tree}${encodeURI(branch === "" ? "HEAD" : branch)}${path === "" ? "" : `/${encodeURI(path)}`}`;
 }

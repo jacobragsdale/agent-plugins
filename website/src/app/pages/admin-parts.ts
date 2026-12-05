@@ -15,6 +15,8 @@ import { prompt } from "../shared/dialogs";
 import { McpServerFacts } from "../shared/mcp-server-facts";
 import { describeKinds } from "../catalog";
 import { runTask } from "../shared/tasks";
+import { parseMetrics, summarizeTelemetry } from "../telemetry";
+import { trustCopy } from "../trust";
 
 /** A package with an MCP server that everyone could see, waiting for an admin, with its files a click away. */
 @Component({
@@ -30,11 +32,16 @@ import { runTask } from "../shared/tasks";
           <code>{{ review().id }}</code> · {{ kinds() }} · by {{ review().publishedBy }} · {{ age() }}
         </p>
       </div>
-      <span class="badge rejected" title="Runs a program on people's PCs"><app-icon name="shield" />MCP server</span>
+      @if (trust(); as copy) {
+        <span [class]="copy.badge"><app-icon name="shield" />{{ copy.label }}</span>
+      }
     </div>
+    @if (trust(); as copy) {
+      <p>{{ copy.summary }}</p>
+    }
     <p class="muted">
-      Who can see it now: {{ review().audience }} · {{ review().installedBase === 1 ? "1 person uses it" : review().installedBase + " people use it" }}. Approving lets everyone see it. A later version
-      that runs something else comes back here.
+      Who can see it now: {{ review().audience }} · {{ review().installedBase === 1 ? "1 person uses it" : review().installedBase + " people use it" }}. Approving lets everyone install this version;
+      the version before it stays live until you do. A later version that runs something else comes back here.
     </p>
     @for (server of review().mcpServers; track server.name) {
       <app-mcp-server-facts [server]="server" />
@@ -77,6 +84,8 @@ export class ReviewCard {
   public readonly decline = output<PublicReview>();
 
   protected readonly open = signal(false);
+  /** The server's tier, or the most cautious one the version's servers allow. */
+  protected readonly trust = computed(() => trustCopy(this.review().trustTier, this.review().mcpServers));
   protected readonly kinds = computed(() => describeKinds(this.review().componentKinds));
   protected readonly age = computed(() => formatAge(this.review().publishedAt));
   protected readonly archive = computed(() => archiveUrl(this.review().namespace, this.review().packageId, this.review().version));
@@ -177,6 +186,41 @@ export class UsageSummary {
       { title: "App versions", rows: bars(Object.entries(usage.clientVersions)) },
       { title: "Failed setup checks (7 days)", rows: bars(Object.entries(usage.preflightFailures)) }
     ];
+  });
+}
+
+/** MCP calls from every PC's app, summed by the server's metrics: how often, how well, how fast, and where. */
+@Component({ selector: "app-mcp-telemetry", templateUrl: "./usage-summary.html", styleUrl: "./usage-summary.scss" })
+export class McpTelemetry {
+  private readonly api = inject(Api);
+  private readonly metrics = resource({ loader: async () => summarizeTelemetry(parseMetrics(await this.api.metrics())) });
+  private readonly telemetry = computed(() => (this.metrics.hasValue() ? this.metrics.value() : null));
+
+  protected readonly tiles = computed(() => {
+    const telemetry = this.telemetry();
+    if (telemetry === null) {
+      return [{ label: this.metrics.error() === undefined ? "loading" : "metrics unavailable", value: "–" }];
+    }
+
+    const rate = telemetry.successRate;
+    return [
+      { label: "MCP calls", value: telemetry.calls.toLocaleString() },
+      { label: "succeeded", value: rate === null ? "–" : `${(rate * 100).toFixed(1)}%` },
+      { label: "p50", value: telemetry.p50Ms === null ? "–" : `${String(telemetry.p50Ms)} ms` },
+      { label: "p95", value: telemetry.p95Ms === null ? "–" : `${String(telemetry.p95Ms)} ms` }
+    ];
+  });
+
+  protected readonly charts = computed(() => {
+    const telemetry = this.telemetry();
+    return telemetry === null
+      ? []
+      : [
+          { title: "Apps (calls)", rows: bars(telemetry.apps) },
+          { title: "Environments (calls)", rows: bars(telemetry.environments) },
+          { title: "Busiest servers (calls)", rows: bars(telemetry.servers) },
+          { title: "Errors", rows: bars(telemetry.errorKinds) }
+        ];
   });
 }
 

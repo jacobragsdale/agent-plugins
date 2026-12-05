@@ -311,9 +311,11 @@ export class BundleEditPage {
     this.saving.set(true);
     this.problem.set(null);
     try {
-      const bundle = await this.api.saveBundle(this.space(), this.bundleId(), { name: this.name().trim(), description: this.description().trim(), members: this.members() });
+      const ns = this.space();
+      const id = this.bundleId();
+      await this.api.saveBundle(ns, id, { name: this.name().trim(), description: this.description().trim(), members: this.members(), grantTeamItems: false });
       this.snackBar.open("Bundle saved.", undefined, { duration: 4000 });
-      await this.router.navigate(["/b", bundle.namespace, bundle.bundleId]);
+      await this.router.navigate(["/b", ns, id]);
     } catch (error) {
       this.problem.set(ApiError.from(error).message);
     } finally {

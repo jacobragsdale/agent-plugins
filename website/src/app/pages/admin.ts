@@ -9,11 +9,11 @@ import { Session } from "../session";
 import { prompt } from "../shared/dialogs";
 import { Icon } from "../shared/icon";
 import { runTask } from "../shared/tasks";
-import { AuditLog, InstallsLookup, PeopleAdmin, ReportList, ReviewCard, UsageSummary } from "./admin-parts";
+import { AuditLog, InstallsLookup, McpTelemetry, PeopleAdmin, ReportList, ReviewCard, UsageSummary } from "./admin-parts";
 
 @Component({
   selector: "app-admin",
-  imports: [MatProgressBarModule, MatTabsModule, Icon, ReviewCard, ReportList, UsageSummary, InstallsLookup, AuditLog, PeopleAdmin],
+  imports: [MatProgressBarModule, MatTabsModule, Icon, ReviewCard, ReportList, UsageSummary, McpTelemetry, InstallsLookup, AuditLog, PeopleAdmin],
   templateUrl: "./admin.html",
   styleUrl: "./admin.scss"
 })

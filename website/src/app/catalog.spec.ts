@@ -10,6 +10,7 @@ import {
   parseCatalogQuery,
   recommended,
   replacementFor,
+  repoFolderUrl,
   searchBundles,
   searchPackages,
   tagFacets,
@@ -283,5 +284,26 @@ describe("recommended", () => {
 
   it("skips bundles the caller can't see", () => {
     expect(recommended({ bundles: [], starterKits: fixture.starterKits, onboardingBundle: "official/onboarding" })).toEqual([]);
+  });
+});
+
+describe("repoFolderUrl", () => {
+  it("links to the folder on GitHub-style hosts", () => {
+    expect(repoFolderUrl({ sourceRepoUrl: "https://git.contoso.internal/data/skills.git", sourceBranch: "main", sourcePath: "skills/warehouse/" })).toBe(
+      "https://git.contoso.internal/data/skills/tree/main/skills/warehouse"
+    );
+  });
+
+  it("uses GitLab's and Azure DevOps' own forms", () => {
+    expect(repoFolderUrl({ sourceRepoUrl: "https://gitlab.contoso.internal/data/skills", sourceBranch: "main", sourcePath: "mcp" })).toBe(
+      "https://gitlab.contoso.internal/data/skills/-/tree/main/mcp"
+    );
+    expect(repoFolderUrl({ sourceRepoUrl: "https://dev.contoso.internal/org/proj/_git/skills", sourceBranch: "main", sourcePath: "skills/x" })).toBe(
+      "https://dev.contoso.internal/org/proj/_git/skills?path=/skills/x&version=GBmain"
+    );
+  });
+
+  it("falls back to the repository", () => {
+    expect(repoFolderUrl({ sourceRepoUrl: "https://git.contoso.internal/data/skills/", sourceBranch: null, sourcePath: null })).toBe("https://git.contoso.internal/data/skills");
   });
 });

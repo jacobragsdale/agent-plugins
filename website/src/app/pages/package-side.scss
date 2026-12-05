@@ -74,3 +74,22 @@ p {
 .checked app-icon {
   color: var(--success);
 }
+
+.other {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+
+  h2 {
+    margin: 0;
+    font: var(--mat-sys-title-small);
+  }
+
+  .command {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    overflow-wrap: anywhere;
+  }
+}

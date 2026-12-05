@@ -36,7 +36,7 @@ describe("admin route", () => {
 
 describe("publish routes", () => {
   it("ask before leaving unsaved work", () => {
-    for (const path of ["publish", "p/:ns/:pkg/upload"]) {
+    for (const path of ["publish", "p/:ns/:pkg/upload", "publish/mcp", "p/:ns/:pkg/edit-mcp"]) {
       expect(routes.find((route) => route.path === path)?.canDeactivate).toEqual([confirmLeave]);
     }
   });

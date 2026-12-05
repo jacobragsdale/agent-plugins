@@ -57,6 +57,14 @@
       </ng-template>
     </mat-tab>
 
+    <mat-tab label="MCP telemetry">
+      <ng-template matTabContent>
+        <div class="tab">
+          <app-mcp-telemetry />
+        </div>
+      </ng-template>
+    </mat-tab>
+
     <mat-tab label="Usage">
       <div class="tab">
         @if (summary.hasValue()) {

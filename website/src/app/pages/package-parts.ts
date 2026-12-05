@@ -5,15 +5,15 @@ import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatSelectModule } from "@angular/material/select";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { PackageDetail, PackageStats, PackageVersion, Report, ReportKind } from "../api";
-import { Api, ApiError, archiveUrl, versionFiles } from "../api";
-import { isTransport } from "../catalog";
+import type { Approval, FeedbackKind, PackageDetail, PackageStats, PackageVersion, PackageView, Report, ReportKind } from "../api";
+import { Api, ApiError, archiveUrl, coworkExportUrl, versionFiles } from "../api";
 import { formatAge, formatBytes, formatDate } from "../format";
 import { WorksInList } from "../shared/works-in";
 import { Session } from "../session";
 import { AccessBadge } from "../shared/access-badge";
 import { prompt } from "../shared/dialogs";
 import { FileViewer } from "../shared/file-viewer";
+import type { IconName } from "../shared/icon";
 import { Icon } from "../shared/icon";
 import { InstallButton } from "../shared/install-button";
 import { LaneBadge } from "../shared/lane-badge";
@@ -73,6 +73,14 @@ export class PackageHeader {
   public readonly kinds = input.required<string>();
 }
 
+interface EditLink {
+  readonly label: string;
+  readonly icon: IconName;
+  readonly style: "filled" | "outlined";
+  readonly route: readonly string[];
+  readonly query: Readonly<Record<string, string>>;
+}
+
 /** What the owner sees: the package's status and what they can do next. */
 @Component({
   selector: "app-owner-panel",
@@ -83,13 +91,15 @@ export class PackageHeader {
       <p class="detail">{{ status().detail }}</p>
     </div>
     <div class="row">
-      @if (!revoked()) {
-        @if (editable()) {
-          <a mat-flat-button [routerLink]="['/p', ns(), pkg(), 'upload']" [queryParams]="{ edit: 'true' }"><app-icon name="edit" />Edit</a>
+      @if (publishable()) {
+        @for (link of editLinks(); track link.label) {
+          <a [matButton]="link.style" [routerLink]="link.route" [queryParams]="link.query"><app-icon [name]="link.icon" />{{ link.label }}</a>
         }
-        <a [matButton]="editable() ? 'outlined' : 'filled'" [routerLink]="['/p', ns(), pkg(), 'upload']"><app-icon name="upload" />Upload a new version</a>
+      } @else if (managedByGit()) {
+        <span class="muted">Edited in Git. Detach it to publish here.</span>
       }
       <button mat-stroked-button type="button" (click)="share()"><app-icon name="share" />Share</button>
+      <button mat-button type="button" [hidden]="deprecated() || revoked()" (click)="deprecate()">Deprecate</button>
       <span class="spacer"></span>
       @if (revoked()) {
         @if (!revokedByAdmin() || admin()) {
@@ -125,8 +135,24 @@ export class OwnerPanel {
   public readonly admin = input.required<boolean>();
   /** One SKILL.md and nothing else, so it can be edited here. */
   public readonly editable = input.required<boolean>();
+  /** A lone mcp.json, so the MCP server form can edit it. */
+  public readonly mcpEditable = input.required<boolean>();
+  /** Published from a repository: the portal doesn't publish over it until it is detached. */
+  public readonly managedByGit = input.required<boolean>();
+  public readonly deprecated = input.required<boolean>();
   public readonly status = input.required<PackageStatus>();
   public readonly changed = output();
+
+  protected readonly publishable = computed(() => !this.revoked() && !this.managedByGit());
+  protected readonly editLinks = computed<readonly EditLink[]>(() => {
+    const base = ["/p", this.ns(), this.pkg()];
+    const edit: EditLink[] = this.editable()
+      ? [{ label: "Edit", icon: "edit", style: "filled", route: [...base, "upload"], query: { edit: "true" } }]
+      : this.mcpEditable()
+        ? [{ label: "Edit", icon: "edit", style: "filled", route: [...base, "edit-mcp"], query: {} }]
+        : [];
+    return [...edit, { label: "Upload a new version", icon: "upload", style: edit.length > 0 ? "outlined" : "filled", route: [...base, "upload"], query: {} }];
+  });
 
   private readonly api = inject(Api);
   private readonly dialog = inject(MatDialog);
@@ -161,6 +187,30 @@ export class OwnerPanel {
 
   protected share(): void {
     runTask(this.openShare());
+  }
+
+  protected deprecate(): void {
+    runTask(this.confirmDeprecate());
+  }
+
+  private async confirmDeprecate(): Promise<void> {
+    const replacedBy = await prompt(this.dialog, {
+      title: `Deprecate ${this.name()}?`,
+      message: "It drops out of search, and its page sends people to the replacement. Everyone who has it keeps it, and you can undo this.",
+      confirm: "Deprecate",
+      field: { label: "Replaced by (optional)", hint: "Its ID, like data-team/warehouse-v2", required: false, single: true }
+    });
+    if (replacedBy === undefined) {
+      return;
+    }
+
+    try {
+      await this.api.setDeprecation(this.ns(), this.pkg(), replacedBy.trim() === "" ? {} : { replacedBy: replacedBy.trim() });
+      this.snackBar.open(`${this.name()} is deprecated.`, undefined, { duration: 5000 });
+      this.changed.emit();
+    } catch (error) {
+      this.snackBar.open(ApiError.from(error).message, "Dismiss");
+    }
   }
 
   protected setRevoked(revoked: boolean): void {
@@ -295,6 +345,21 @@ interface VersionRow {
   readonly archive: string | null;
 }
 
+/** A version's MCP approval as a badge; nothing when it needs none. */
+function approvalBadge(approval: Approval | undefined): readonly { readonly label: string; readonly badge: string }[] {
+  switch (approval) {
+    case "approved":
+      return [{ label: "Approved", badge: "badge live" }];
+    case "pending":
+      return [{ label: "Waiting for approval", badge: "badge pending" }];
+    case "rejected":
+      return [{ label: "Not approved", badge: "badge rejected" }];
+    case "not-required":
+    case undefined:
+      return [];
+  }
+}
+
 @Component({
   selector: "app-version-list",
   imports: [VersionActions],
@@ -355,6 +420,8 @@ export class VersionList {
   public readonly liveVersion = input.required<string | null>();
   public readonly owner = input.required<boolean>();
   public readonly admin = input.required<boolean>();
+  /** Each version's MCP approval, from the V2 detail; empty when the server doesn't say. */
+  public readonly approvals = input.required<ReadonlyMap<string, Approval>>();
   public readonly withdraw = output<PackageVersion>();
   public readonly restore = output<PackageVersion>();
   public readonly purge = output<PackageVersion>();
@@ -363,7 +430,8 @@ export class VersionList {
     this.versions().map((version) => {
       const badges = [
         ...(version.purged ? [{ label: "Purged", badge: "badge rejected" }] : version.yanked ? [{ label: "Withdrawn", badge: "badge" }] : []),
-        ...(version.version === this.liveVersion() ? [{ label: "Live", badge: "badge live" }] : [])
+        ...(version.version === this.liveVersion() ? [{ label: "Live", badge: "badge live" }] : []),
+        ...approvalBadge(this.approvals().get(version.version))
       ];
       const readable = !version.purged && (this.owner() || !version.yanked);
       return { version, badges, when: formatDate(version.publishedAt), archive: readable ? archiveUrl(this.ns(), this.pkg(), version.version) : null };
@@ -537,7 +605,7 @@ export class GetIt {
           }
         </article>
       } @empty {
-        <p class="muted">Nobody has reported a problem or sent feedback.</p>
+        <p class="muted">Nobody has reported a problem to the admins.</p>
       }
     } @else if (reports.error(); as error) {
       <p class="problem">{{ message(error) }}</p>
@@ -613,18 +681,20 @@ export class PackageSide {
   /** The skills of a pack, each installable on its own; empty for a single-skill package. */
   public readonly skills = input.required<readonly string[]>();
   public readonly canReport = input.required<boolean>();
-  /** A problem goes to the owners and the admins; feedback to the owners. */
+  /** A problem goes to the owners and the admins: it's harmful, or contains something private. */
   public readonly report = output<ReportKind>();
+  /** A bug or an idea goes to its publishers' feedback inbox. */
+  public readonly feedback = output<FeedbackKind>();
 
   private readonly snackBar = inject(MatSnackBar);
 
+  /** The V2 facts, when the server has them: transports, and what the Cowork export holds. */
+  public readonly view = input.required<PackageView | null>();
+
   protected readonly hasServer = computed(() => this.version()?.componentKinds.includes("mcpServer") === true);
-  protected readonly transports = computed(() =>
-    this.item()
-      .mcpServers.map((server) => server.transport)
-      .filter(isTransport)
-  );
+  protected readonly transports = computed(() => (this.view()?.mcpServers ?? []).map((server) => server.transport));
   protected readonly hasSkills = computed(() => this.version()?.componentKinds.includes("skill") === true);
+  protected readonly coworkExport = computed(() => coworkExportUrl("package", this.item().namespace, this.item().packageId));
   protected readonly installCommand = computed(() => `agent-plugins install ${this.item().id}`);
   protected readonly live = computed(() => this.item().versions.find((version) => version.version === this.item().liveVersion) ?? null);
   protected readonly updated = computed(() => {
