@@ -11,6 +11,7 @@ pub mod application;
 pub mod artifact;
 pub mod catalog;
 pub mod choices;
+pub mod cowork;
 pub mod deep_link;
 pub mod digest;
 pub mod executor;
