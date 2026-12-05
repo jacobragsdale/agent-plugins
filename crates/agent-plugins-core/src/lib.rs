@@ -26,6 +26,7 @@ pub mod managed_documents;
 pub mod manifest;
 pub mod marketplace;
 pub mod mcp;
+pub mod mcp_bridge;
 pub mod parallel;
 pub mod paths;
 pub mod planner;
