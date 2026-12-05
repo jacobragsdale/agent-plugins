@@ -73,6 +73,34 @@ public static class SamplePackages
         });
     }
 
+    /// <summary>A skill plus a remote MCP server at <paramref name="url"/>, which sends its token in a header.</summary>
+    public static byte[] RemoteMcpPackage(string ns, string packageId, string url)
+    {
+        var manifest = $$"""
+            {
+              "version": 2,
+              "source": { "id": "{{ns}}", "name": "{{ns}}", "description": "Test packages." },
+              "packages": [
+                {
+                  "id": "{{packageId}}",
+                  "name": "{{packageId}} remote",
+                  "description": "Talks to a hosted server.",
+                  "components": [
+                    { "kind": "skill", "id": "{{packageId}}", "path": "skills/{{packageId}}" },
+                    { "kind": "mcpServer", "id": "hosted", "path": "mcp/hosted.json" }
+                  ]
+                }
+              ]
+            }
+            """;
+        return Zip(new Dictionary<string, string>
+        {
+            ["agent-plugins.json"] = manifest,
+            [$"skills/{packageId}/SKILL.md"] = Skill(packageId, "Use the hosted server."),
+            ["mcp/hosted.json"] = $$"""{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "hosted": { "type": "streamable-http", "url": "{{url}}", "headers": { "Authorization": "Bearer ${HOSTED_TOKEN}" } } } }""",
+        });
+    }
+
     /// <summary>A skill with <paramref name="extraFiles"/> small files beside its SKILL.md, for the size limits.</summary>
     public static byte[] ManyFilesPackage(string ns, string packageId, int extraFiles)
     {
@@ -105,49 +133,26 @@ public static class SamplePackages
         return output.ToArray();
     }
 
-    /// <summary>A browser-style upload: every file with its relative path, plus optional form fields.</summary>
-    public static MultipartFormDataContent UploadForm(string version, IReadOnlyDictionary<string, string> files, IReadOnlyDictionary<string, string>? fields = null)
-    {
-        var form = new MultipartFormDataContent();
-        foreach (var (path, content) in files)
-        {
-            form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(content)), "files", Path.GetFileName(path));
-            form.Add(new StringContent(path), "paths");
-        }
-
-        form.Add(new StringContent(version), "version");
-        foreach (var (name, value) in fields ?? new Dictionary<string, string>())
-        {
-            form.Add(new StringContent(value), name);
-        }
-
-        return form;
-    }
-
     public static string Skill(string name, string description) =>
         $"---\nname: {name}\ndescription: {description}\n---\n\nFollow these steps.\n";
 
-    public static MultipartFormDataContent SuggestionForm(byte[] archive, string? message)
+    /// <summary>A publish upload; without <paramref name="version"/> the server takes the next patch.</summary>
+    public static MultipartFormDataContent PublishForm(byte[] archive, string? version = null, string? tags = null, string? changelog = null, bool dryRun = false)
     {
         var form = new MultipartFormDataContent();
         var file = new ByteArrayContent(archive);
         file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         form.Add(file, "archive", "package.zip");
-        if (message is not null)
+        if (version is not null)
         {
-            form.Add(new StringContent(message), "message");
+            form.Add(new StringContent(version), "version");
         }
 
-        return form;
-    }
+        if (dryRun)
+        {
+            form.Add(new StringContent("true"), "dryRun");
+        }
 
-    public static MultipartFormDataContent PublishForm(byte[] archive, string version, string? tags = null, string? changelog = null)
-    {
-        var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(archive);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        form.Add(file, "archive", "package.zip");
-        form.Add(new StringContent(version), "version");
         if (tags is not null)
         {
             form.Add(new StringContent(tags), "tags");

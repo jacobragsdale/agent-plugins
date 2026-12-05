@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using Marketplace.Api.Packages;
 using Marketplace.Api.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
@@ -18,8 +17,8 @@ namespace Marketplace.Api.Tests;
 
 /// <summary>
 /// Hosts the API in Development mode against a throwaway PostgreSQL container, with an in-memory
-/// artifact store. The validator is the real Rust binary when <c>MARKETPLACE_VALIDATOR</c> names it
-/// (or the debug build exists); otherwise a permissive fake so the suite runs without cargo.
+/// artifact store. The validator is the real Rust binary that <c>MARKETPLACE_VALIDATOR</c> names (or the
+/// debug build): the server has one validator, so the suite tests it rather than a stand-in.
 /// </summary>
 public sealed class MarketplaceApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
@@ -42,7 +41,8 @@ public sealed class MarketplaceApiFactory : WebApplicationFactory<Program>, IAsy
 
     public InMemoryArtifactStore Store { get; } = new();
 
-    public string? ValidatorPath { get; } = LocateValidator();
+    public string ValidatorPath { get; } = LocateValidator()
+        ?? throw new InvalidOperationException("The tests need the Rust validator: build it with cargo build --bin validate-source, or set MARKETPLACE_VALIDATOR.");
 
     /// <summary>Stands in for the Angular build and the installer folder.</summary>
     public string SiteRoot { get; } = Directory.CreateTempSubdirectory("marketplace-site-").FullName;
@@ -91,14 +91,12 @@ public sealed class MarketplaceApiFactory : WebApplicationFactory<Program>, IAsy
         builder.UseSetting("Auth:Machines:1:Audience", "api://marketplace");
         builder.UseSetting("Auth:Machines:1:AccountClaim", "oid");
         builder.UseSetting("Auth:Machines:1:Prefix", "app:");
-        builder.UseSetting("Client:MinimumVersion", "0.1.0");
-        builder.UseSetting("Client:LatestVersion", "0.2.0");
+        builder.UseSetting("Client:MinimumVersion", "2.0.0");
+        builder.UseSetting("Client:LatestVersion", "2.0.1");
+        builder.UseSetting("Mcp:AllowedRemoteDomains:0", "*.contoso.internal");
         builder.UseSetting("RateLimits:WritesPerMinute", "100000");
         builder.UseSetting("RateLimits:UploadsPerHour", "100000");
-        if (ValidatorPath is not null)
-        {
-            builder.UseSetting("Validator:Path", ValidatorPath);
-        }
+        builder.UseSetting("Validator:Path", ValidatorPath);
 
         builder.ConfigureServices(services =>
         {
@@ -114,11 +112,6 @@ public sealed class MarketplaceApiFactory : WebApplicationFactory<Program>, IAsy
 
             services.RemoveAll<IArtifactStore>();
             services.AddSingleton<IArtifactStore>(Store);
-            if (ValidatorPath is null)
-            {
-                services.RemoveAll<IPackageValidator>();
-                services.AddSingleton<IPackageValidator, PermissiveValidator>();
-            }
         });
     }
 
@@ -131,6 +124,14 @@ public sealed class MarketplaceApiFactory : WebApplicationFactory<Program>, IAsy
             client.DefaultRequestHeaders.Add("X-Dev-Groups", string.Join(',', groups));
         }
 
+        return client;
+    }
+
+    /// <summary>A client that signs in with a scoped <c>ap_pub_</c> or <c>ap_read_</c> token.</summary>
+    public HttpClient ClientForToken(string token)
+    {
+        var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return client;
     }
 
@@ -247,26 +248,16 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     {
         lock (_lock)
         {
+            Reads++;
             return _blobs.TryGetValue(path, out var bytes)
                 ? Task.FromResult(bytes)
                 : throw new InvalidOperationException($"No artifact at {path}.");
         }
     }
-}
 
-public sealed class PermissiveValidator : IPackageValidator
-{
-    public Task<ValidationOutcome> ValidateAsync(string sourceDirectory, CancellationToken cancellationToken)
-    {
-        var manifest = Path.Combine(sourceDirectory, "agent-plugins.json");
-        return Task.FromResult(File.Exists(manifest)
-            ? new ValidationOutcome(true, [])
-            : ValidationOutcome.Fatal("agent-plugins.json is missing."));
-    }
+    public async Task<Stream> OpenReadAsync(string path, CancellationToken cancellationToken) =>
+        new MemoryStream(await GetAsync(path, cancellationToken), writable: false);
 
-    public Task StageAsync(StagingRequest request, CancellationToken cancellationToken) =>
-        throw new NotSupportedException("Wrapping uploads needs the Rust validator; build validate-source.");
-
-    public Task<Discovery> DiscoverAsync(string repositoryDirectory, string ns, CancellationToken cancellationToken) =>
-        throw new NotSupportedException("Finding a repository's packages needs the Rust validator; build validate-source.");
+    /// <summary>How many times anything read a stored archive, to show a 304 never touches the store.</summary>
+    public int Reads { get; private set; }
 }

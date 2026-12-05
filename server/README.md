@@ -1,6 +1,6 @@
 # Marketplace server
 
-The .NET 10 API that the Agent Plugins app and CLI talk to. It keeps the package index, per-user usage, and generated namespace archives in PostgreSQL, and stores every published version immutably in Artifact Keeper. [ADR 0004](../docs/decisions/0004-internal-marketplace.md) records the design; [the API reference](../docs/marketplace-api.md) documents the endpoints.
+The .NET 10 API that the Agent Plugins app and CLI talk to. It keeps users, teams, the package index, MCP reviews, feedback, and usage in PostgreSQL, and stores every published version immutably in Artifact Keeper. Every route is under `/api/v2`, plus `/api/health` and the Prometheus `/metrics`. [ADR 0004](../docs/decisions/0004-internal-marketplace.md) records the design; [the API reference](../docs/marketplace-api.md) documents the endpoints.
 
 ## Layout
 
@@ -19,7 +19,7 @@ The .NET 10 API that the Agent Plugins app and CLI talk to. It keeps the package
 ```bash
 cargo build --manifest-path ../src-tauri/Cargo.toml --no-default-features --features tools --bin validate-source
 dotnet run --project src/Marketplace.Api      # Development: DevHeader enabled, PostgreSQL on localhost
-curl -H 'X-Dev-User: CORP\jacob' http://localhost:8080/api/me
+curl -H 'X-Dev-User: CONTOSO\jane' http://localhost:8080/api/v2/me
 ```
 
 Or `docker compose up --build` from this directory. Publishing needs a reachable Artifact Keeper (`ArtifactKeeper__*`).
@@ -36,7 +36,7 @@ Production registers only `Negotiate` (Kerberos). The container needs:
 
 Negotiate on Linux is Kerberos-only: clients must use the fully qualified name in the URL, and clocks must agree within five minutes. The app's preflight checks both.
 
-CI pipelines sign in with a bearer token from an issuer listed in `Auth__Machines__N__*` (Entra ID or GitHub Actions) and can only read and publish; see [Publish skills from CI](../docs/publish-from-ci.md).
+CI pipelines sign in with a bearer token from an issuer listed in `Auth__Machines__N__*` (Entra ID or GitHub Actions), and publish to the teams whose owners added their subject as an OIDC publisher. A team owner can instead issue a scoped token (`ap_pub_…` to publish, `ap_read_…` to read, optionally narrowed to one bundle); only its SHA-256 is stored. Pipelines and tokens can only read, publish, and report usage; see [Publish skills from CI](../docs/publish-from-ci.md).
 
 `Auth__AllowDevHeader=true` trusts `X-Dev-User`; use it only where a domain is unavailable (the home lab). `ASPNETCORE_ENVIRONMENT=Development` turns it on regardless. Outside Development beside Negotiate the server logs a startup warning, because anyone who can reach it can then claim any account. `Auth__EnableNegotiate=false` exists for the test host.
 
@@ -50,7 +50,11 @@ Every setting in [the API reference](../docs/marketplace-api.md#configuration) c
 dotnet run --project tests/Marketplace.Api.Tests
 ```
 
-The suite starts PostgreSQL through Testcontainers, replaces Artifact Keeper with an in-memory store, and uses the real Rust validator when `src-tauri/target/debug/validate-source` exists or `MARKETPLACE_VALIDATOR` names one.
+The suite starts PostgreSQL through Testcontainers, replaces Artifact Keeper with an in-memory store, and needs the real Rust validator: build it as above, or set `MARKETPLACE_VALIDATOR` to its path.
+
+## Upgrading from V1
+
+The `V2` migration runs at startup like any other and keeps every stored archive path, `….alt.zip` ones included. It merges each person's account spellings (`CONTOSO\jane`, `jane@contoso.com`, a bare `jane`) into one user, turns team members into owners and publishers, moves `app:` and `github:` members to OIDC publishers, moves MCP approval from packages to versions, and moves feedback reports to package feedback. It drops share links, suggestions, and generated namespace archives, and it can't be rolled back: take a database backup first. V1 apps get `426 Update Agent Plugins` until they update.
 
 ## Regenerate the OpenAPI document
 

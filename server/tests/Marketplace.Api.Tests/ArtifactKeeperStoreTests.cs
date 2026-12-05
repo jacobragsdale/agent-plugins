@@ -40,16 +40,19 @@ public sealed class ArtifactKeeperStoreTests
     }
 
     [Fact]
-    public async Task A_stored_archive_is_downloaded_once_until_it_is_deleted()
+    public async Task An_archive_streams_without_being_kept_in_memory()
     {
-        var handler = new ScriptedHandler(HttpStatusCode.OK, HttpStatusCode.NoContent, HttpStatusCode.OK);
+        var handler = new ScriptedHandler(HttpStatusCode.OK, HttpStatusCode.OK);
         var store = Store(handler);
+        await using (var stream = await store.OpenReadAsync("a/b.zip", TestContext.Current.CancellationToken))
+        {
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy, TestContext.Current.CancellationToken);
+            Assert.Equal("zip"u8.ToArray(), copy.ToArray());
+        }
+
         await store.GetAsync("a/b.zip", TestContext.Current.CancellationToken);
-        await store.GetAsync("a/b.zip", TestContext.Current.CancellationToken);
-        Assert.Equal(1, handler.Downloads);
-        await store.DeleteAsync("a/b.zip", TestContext.Current.CancellationToken);
-        await store.GetAsync("a/b.zip", TestContext.Current.CancellationToken);
-        Assert.Equal(3, handler.Downloads);
+        Assert.Equal(2, handler.Downloads);
     }
 
     private static ArtifactKeeperStore Store(HttpMessageHandler handler) => new(
