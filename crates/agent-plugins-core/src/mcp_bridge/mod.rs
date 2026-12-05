@@ -17,6 +17,7 @@
 //! arguments or results.
 
 mod expand;
+mod installed;
 mod policy;
 mod probe;
 mod remote;
@@ -27,6 +28,9 @@ mod usage;
 #[cfg(test)]
 mod tests;
 
+pub use installed::{
+    installed_target, run_installed, test_installed, OutboxSink, UserEnv, TEST_TIMEOUT,
+};
 pub use policy::{parse_domain_list, BridgePolicy, ALLOWED_AUTH_DOMAINS_ENV};
 pub use probe::{test_connection, McpTestReport};
 pub use usage::{percentile, ErrorClass, UsageEntry, UsageRollup};
