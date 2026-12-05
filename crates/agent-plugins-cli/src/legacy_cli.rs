@@ -160,9 +160,14 @@ fn dispatch(command: &str, args: &[String]) -> Result<(), String> {
         // Run by the uninstaller (not an update), just before it deletes this folder.
         "remove-from-path" => {
             if let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() {
-                agent_plugins_core::startup::forget_launch_at_login(&paths);
+                agent_plugins_core::host_setup::forget_launch_at_login(&paths);
             }
-            agent_plugins_core::startup::remove_cli_dir_from_path().map(|removed| {
+            let exe = std::env::current_exe()
+                .map_err(|error| format!("Could not find this program: {error}"))?;
+            let Some(dir) = exe.parent() else {
+                return Ok(());
+            };
+            agent_plugins_env::user_path::remove(dir).map(|removed| {
                 if removed {
                     println!("Removed this folder from the user PATH.");
                 }

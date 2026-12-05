@@ -17,6 +17,7 @@ pub mod digest;
 pub mod executor;
 pub mod fs_retry;
 pub mod host_identity;
+pub mod host_setup;
 pub mod install;
 pub mod invocation;
 pub mod ipc_error;
@@ -38,22 +39,13 @@ pub mod resource;
 pub mod source;
 pub mod sources;
 pub mod staging;
-pub mod startup;
 
 /// The window is running, so marketplace news can be shown. A command-line
 /// sync leaves it unread for the window to show later.
 pub static WINDOW_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// The host preparation report, for the preflight.
-pub static STARTUP_REPORT: startup::SharedReport = startup::SharedReport::new();
-
-/// Runs host preparation for the command line. The report stays out of the
-/// terminal: an agent reading stderr would take it for a problem, and
-/// `doctor` reports the same facts.
-pub fn prepare_host() {
-    STARTUP_REPORT.set(startup::prepare());
-}
+pub use host_setup::prepare_host;
 
 pub use source::{
     validate_source, validate_source_locator, SourceValidationError, SourceValidationReport,

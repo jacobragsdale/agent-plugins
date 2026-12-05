@@ -7,6 +7,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+agent-plugins-env = { path = "../agent-plugins-env" }
 base64 = "0.22"
 dirs = "6"
 flate2 = "1"

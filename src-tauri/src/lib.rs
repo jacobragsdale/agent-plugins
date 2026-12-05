@@ -9,11 +9,11 @@ mod scheduler;
 #[cfg(desktop)]
 mod tray;
 
-use agent_plugins_core::{application, deep_link, startup, STARTUP_REPORT, WINDOW_RUNNING};
+use agent_plugins_core::{application, deep_link, host_setup, WINDOW_RUNNING};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    startup::log_to_file();
+    host_setup::log_to_file();
     WINDOW_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
     let runtime_state = application::RuntimeState::new();
     let builder = tauri::Builder::default();
@@ -32,11 +32,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
-    #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_autostart::init(
-        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-        Some(vec![crate::tray::BACKGROUND_ARG]),
-    ));
 
     builder
         .manage(runtime_state)
@@ -49,14 +44,12 @@ pub fn run() {
             if let Some(link) = deep_link::from_args(std::env::args()) {
                 deep_link::set_pending(link);
             }
-            let report = startup::prepare_process();
-            report.log();
-            STARTUP_REPORT.set(report);
+            host_setup::prepare_host();
+            register_link_handler();
             #[cfg(desktop)]
             crate::tray::setup(app)?;
             let _scheduler =
                 tauri::async_runtime::spawn(scheduler::run_scheduled_sync(app.handle().clone()));
-            startup::finish_in_background();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -106,4 +99,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tauri application");
+}
+
+/// Points `agent-plugins://` links, which the portal's Install buttons open,
+/// at this copy of the app. Development builds leave the installed app's
+/// registration alone.
+fn register_link_handler() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => {
+            if let Err(error) = agent_plugins_env::link_handler::register(&exe) {
+                eprintln!("{error}");
+            }
+        }
+        Err(error) => eprintln!("Could not find this program to register its links: {error}"),
+    }
 }

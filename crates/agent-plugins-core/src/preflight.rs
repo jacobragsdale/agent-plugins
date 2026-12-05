@@ -13,7 +13,6 @@ use crate::install::ItemStatus;
 use crate::locator;
 use crate::marketplace::{self, AuthMode};
 use crate::paths::SystemPaths;
-use crate::startup::{ProxyStatus, StartupReport, ToolInstallStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::ToSocketAddrs as _;
@@ -104,7 +103,6 @@ impl PreflightReport {
 /// What the preflight needs from the rest of the app.
 pub struct PreflightInput<'a> {
     pub paths: &'a SystemPaths,
-    pub startup: Option<StartupReport>,
     pub profiles: &'a [AgentProfileState],
     pub items: &'a [CatalogItemState],
     /// Age of the marketplace catalog snapshot, when one exists.
@@ -186,17 +184,8 @@ pub fn run(input: &PreflightInput<'_>) -> (PreflightReport, PreflightFindings) {
     );
     catalog_check(&mut out, input.catalog_age_seconds);
     agent_checks(&mut out, input);
-    // A missing `uv` gets another download attempt rather than a manual step.
-    let tool_install = if input
-        .startup
-        .as_ref()
-        .is_some_and(|report| report.tools.iter().any(|tool| tool.path.is_none()))
-    {
-        crate::startup::retry_tool_install()
-    } else {
-        ToolInstallStatus::Idle
-    };
-    dependency_checks(&mut out, input, &tool_install);
+    env_checks(&mut out);
+    dependency_checks(&mut out, input);
 
     let blocked = out.checks.iter().any(|check| check.blocking);
     let report = PreflightReport {
@@ -359,8 +348,6 @@ fn host_checks(
         }
     }
 
-    proxy_check(out, input.startup.as_ref());
-
     let started = Instant::now();
     let mut created = false;
     let app_problems = unwritable(&app_directories(input.paths), &mut created);
@@ -476,109 +463,61 @@ fn host_checks(
             false,
         ),
     }
+}
 
+/// The host environment `agent-plugins-env doctor` validates: the bundled
+/// tools and CLI folders on PATH, `uv`/`uvx`, uv's trust and index settings,
+/// the proxy variables, and a live probe of the package index. Proxy and
+/// PATH checks belong to the host group, the rest to dependencies.
+fn env_checks(out: &mut Collector) {
     let started = Instant::now();
-    match &input.startup {
-        Some(report) => {
-            let notes = report
-                .notes
-                .iter()
-                .filter(|note| note.contains("PATH"))
-                .cloned()
-                .collect::<Vec<_>>();
-            if notes.is_empty() {
-                let added = report.published_path_dirs.len();
-                let detail = if added == 0 {
-                    "The user PATH already lists every tool directory.".to_string()
-                } else {
-                    format!(
-                        "Published {added} director{} to the user PATH.",
-                        if added == 1 { "y" } else { "ies" }
-                    )
-                };
-                out.push(
-                    started,
-                    "host.path",
-                    "User PATH",
-                    CheckStatus::Ok,
-                    detail,
-                    (added > 0).then_some(Remediation::AutoFixed),
-                    false,
-                );
-            } else {
-                out.push(
-                    started,
-                    "host.path",
-                    "User PATH",
-                    CheckStatus::Warn,
-                    notes.join(" "),
-                    manual("Restart Agent Plugins to try again."),
-                    false,
-                );
+    let report = agent_plugins_env::doctor(
+        &mut agent_plugins_env::LiveHost,
+        &agent_plugins_env::EnvConfig::from_environment(),
+        false,
+    );
+    for check in report.checks {
+        let (status, remediation) = match check.status {
+            agent_plugins_env::CheckStatus::Pass => (CheckStatus::Ok, None),
+            agent_plugins_env::CheckStatus::Fixed => {
+                (CheckStatus::Ok, Some(Remediation::AutoFixed))
             }
-        }
-        None => out.push(
+            agent_plugins_env::CheckStatus::Warn => (
+                CheckStatus::Warn,
+                check.hint.map(|text| Remediation::Manual { text }),
+            ),
+            agent_plugins_env::CheckStatus::Fail => (
+                CheckStatus::Fail,
+                check.hint.map(|text| Remediation::Manual { text }),
+            ),
+        };
+        out.push(
             started,
-            "host.path",
-            "User PATH",
-            CheckStatus::Skipped,
-            "Host preparation has not run in this process.",
-            None,
+            &env_check_id(&check.id),
+            &env_check_title(&check.id),
+            status,
+            check.message,
+            remediation,
             false,
-        ),
+        );
     }
 }
 
-/// Only a failed publish of a proxy variable is worth a warning; the other
-/// startup notes are about PATH and `uv`.
-fn proxy_check(out: &mut Collector, startup: Option<&StartupReport>) {
-    let started = Instant::now();
-    match startup {
-        Some(report) => {
-            let notes = report
-                .notes
-                .iter()
-                .filter(|note| note.contains("_PROXY") || note.contains("_proxy"))
-                .cloned()
-                .collect::<Vec<_>>();
-            if notes.is_empty() {
-                let applied = matches!(
-                    report.proxy,
-                    ProxyStatus::FromSystem { .. } | ProxyStatus::Socks { .. }
-                );
-                out.push(
-                    started,
-                    "host.proxy",
-                    "Proxy configuration",
-                    CheckStatus::Ok,
-                    report.proxy.describe(),
-                    applied.then_some(Remediation::AutoFixed),
-                    false,
-                );
-            } else {
-                out.push(
-                started,
-                "host.proxy",
-                "Proxy configuration",
-                CheckStatus::Warn,
-                format!(
-                    "{} Agents started from now on may not use your proxy.",
-                    notes.join(" ")
-                ),
-                manual("Restart Agent Plugins. If this stays, ask IT to set the proxy variables for your account."),
-                false,
-            );
-            }
-        }
-        None => out.push(
-            started,
-            "host.proxy",
-            "Proxy configuration",
-            CheckStatus::Skipped,
-            "Host preparation has not run in this process.",
-            None,
-            false,
-        ),
+fn env_check_id(id: &str) -> String {
+    if id == "proxy" || id.starts_with("path.") {
+        format!("host.{id}")
+    } else {
+        format!("dependencies.{id}")
+    }
+}
+
+fn env_check_title(id: &str) -> String {
+    match id {
+        "proxy" => "Proxy configuration".to_string(),
+        "path.tools" => "Bundled tools on PATH".to_string(),
+        "path.cli" => "Command line on PATH".to_string(),
+        "uv" | "uvx" => format!("{id} runs"),
+        other => other.to_string(),
     }
 }
 
@@ -1041,81 +980,7 @@ fn agent_checks(out: &mut Collector, input: &PreflightInput<'_>) {
     }
 }
 
-fn dependency_checks(
-    out: &mut Collector,
-    input: &PreflightInput<'_>,
-    tool_install: &ToolInstallStatus,
-) {
-    let started = Instant::now();
-    match &input.startup {
-        Some(report) => {
-            let missing = report
-                .tools
-                .iter()
-                .filter(|tool| tool.path.is_none())
-                .map(|tool| tool.name.to_string())
-                .collect::<Vec<_>>();
-            if missing.is_empty() {
-                let auto = report.notes.iter().any(|note| note.contains("Installed"));
-                out.push(
-                    started,
-                    "dependencies.uv",
-                    "uv and uvx",
-                    CheckStatus::Ok,
-                    report
-                        .tools
-                        .iter()
-                        .filter_map(|tool| {
-                            tool.path
-                                .as_ref()
-                                .map(|path| format!("{} at {}", tool.name, path.display()))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                    auto.then_some(Remediation::AutoFixed),
-                    false,
-                );
-            } else {
-                let missing = missing.join(", ");
-                let (detail, remediation) = match tool_install {
-                    ToolInstallStatus::Running => (
-                        format!("Missing: {missing}. Agent Plugins is downloading uv in the background."),
-                        None,
-                    ),
-                    ToolInstallStatus::GaveUp(error) => (
-                        format!(
-                            "Missing: {missing}. Agent Plugins could not download uv{}. Skills and MCP servers that invoke it will fail.",
-                            error.as_deref().map(|error| format!(": {error}")).unwrap_or_default()
-                        ),
-                        manual("Check the internet connection and restart Agent Plugins to try again, or ask IT to install uv."),
-                    ),
-                    ToolInstallStatus::Idle => (
-                        format!("Missing: {missing}. Skills and MCP servers that invoke them will fail."),
-                        manual("Install uv from https://astral.sh/uv or ask IT for the package."),
-                    ),
-                };
-                out.push(
-                    started,
-                    "dependencies.uv",
-                    "uv and uvx",
-                    CheckStatus::Warn,
-                    detail,
-                    remediation,
-                    false,
-                );
-            }
-        }
-        None => out.push(
-            started,
-            "dependencies.uv",
-            "uv and uvx",
-            CheckStatus::Skipped,
-            "Host preparation has not run in this process.",
-            None,
-            false,
-        ),
-    }
-
+fn dependency_checks(out: &mut Collector, input: &PreflightInput<'_>) {
     // `dependencies.node` guessed at npx; this asks each installed MCP server
     // for the program it actually starts.
     let started = Instant::now();
@@ -1180,22 +1045,10 @@ fn dependency_checks(
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
     {
         Some(dir) => {
-            let published = input
-                .startup
-                .as_ref()
-                .and_then(|report| report.cli_dir_on_path.as_deref())
-                .is_some_and(|published| same_dir(published, &dir));
-            let on_path = published
-                || std::env::var_os("PATH").is_some_and(|path| {
-                    std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir))
-                });
+            let on_path = std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir))
+            });
             if on_path {
-                let added = input.startup.as_ref().is_some_and(|report| {
-                    report
-                        .published_path_dirs
-                        .iter()
-                        .any(|entry| same_dir(entry, &dir))
-                });
                 out.push(
                     started,
                     "dependencies.cli",
@@ -1205,7 +1058,7 @@ fn dependency_checks(
                         "{} is on PATH; agents can run the publish command.",
                         dir.display()
                     ),
-                    added.then_some(Remediation::AutoFixed),
+                    None,
                     false,
                 );
             } else {
@@ -1345,22 +1198,10 @@ mod tests {
     }
 
     #[test]
-    fn the_uv_trust_note_is_not_a_proxy_problem() {
-        let mut report = StartupReport::default();
-        report.notes.push(
-            "Set UV_NATIVE_TLS=1 so uv uses the platform certificate store behind a corporate proxy."
-                .to_string(),
-        );
-        let mut out = Collector { checks: Vec::new() };
-        proxy_check(&mut out, Some(&report));
-        assert_eq!(out.checks[0].status, CheckStatus::Ok);
-
-        report
-            .notes
-            .push("Could not publish HTTPS_PROXY to the user session: denied".to_string());
-        let mut out = Collector { checks: Vec::new() };
-        proxy_check(&mut out, Some(&report));
-        assert_eq!(out.checks[0].status, CheckStatus::Warn);
+    fn doctor_checks_map_to_preflight_groups() {
+        assert_eq!(env_check_id("proxy"), "host.proxy");
+        assert_eq!(env_check_id("path.cli"), "host.path.cli");
+        assert_eq!(env_check_id("uv"), "dependencies.uv");
     }
 
     fn profile_state(target_id: TargetId, enabled: bool) -> AgentProfileState {
@@ -1397,7 +1238,6 @@ mod tests {
         ];
         let input = PreflightInput {
             paths: &paths,
-            startup: None,
             profiles: &profiles,
             items: &[],
             catalog_age_seconds: None,

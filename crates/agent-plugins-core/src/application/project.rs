@@ -117,7 +117,7 @@ pub(super) fn build_app_state(
         identity: None,
         preflight: None,
         notifications: Vec::new(),
-        log_path: Some(crate::startup::log_path(paths).display().to_string()),
+        log_path: Some(crate::host_setup::log_path(paths).display().to_string()),
     })
 }
 
@@ -396,7 +396,7 @@ fn connectors(
             let environment = server
                 .environment_names()
                 .into_iter()
-                .filter(|name| crate::startup::is_connector_setting(name))
+                .filter(|name| agent_plugins_env::user_env::check_name(name).is_ok())
                 .collect::<Vec<_>>();
             let apps = plan
                 .compatibility
@@ -427,7 +427,7 @@ fn connectors(
             let (summary, missing_program) = match server {
                 crate::mcp::McpServer::Stdio { command, .. } => (
                     format!("Starts a program called {command} on this computer."),
-                    crate::startup::find_program(command)
+                    agent_plugins_env::find_program(command)
                         .is_none()
                         .then(|| program_to_install(command)),
                 ),
@@ -450,7 +450,7 @@ fn connectors(
                 detail: crate::planner::risk_detail(&component.effective_name, server),
                 missing_environment: environment
                     .iter()
-                    .filter(|name| !crate::startup::environment_has(name))
+                    .filter(|name| !agent_plugins_env::user_env::is_set(name))
                     .cloned()
                     .collect(),
                 environment,

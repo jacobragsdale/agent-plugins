@@ -474,7 +474,7 @@ pub async fn save_connector_settings(
         .collect::<Vec<_>>();
     // Announcing the change to every window can wait seconds on a hung one.
     run_blocking("Connector settings", move || {
-        crate::startup::save_user_variables(&values)
+        agent_plugins_env::user_env::save(&values)
     })
     .await
 }

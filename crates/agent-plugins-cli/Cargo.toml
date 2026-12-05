@@ -28,6 +28,7 @@ bench = false
 
 [dependencies]
 agent-plugins-core = { path = "../agent-plugins-core" }
+agent-plugins-env = { path = "../agent-plugins-env" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls-manual-roots", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

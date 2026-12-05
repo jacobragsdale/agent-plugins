@@ -64,7 +64,6 @@ pub async fn run_preflight(
         let cache = cache_base_dir()?;
         let (report, findings) = crate::preflight::run(&crate::preflight::PreflightInput {
             paths: &paths,
-            startup: crate::STARTUP_REPORT.get(),
             profiles: &state.agent_profiles,
             items: &state.items,
             catalog_age_seconds: catalog_age(&read_health(&cache)),
@@ -875,7 +874,6 @@ fn enrich_with_marketplace(mut state: AppState, check: MarketplaceCheck) -> AppS
     state.marketplace_url = Some(base_url.to_string());
     let (report, findings) = crate::preflight::run(&crate::preflight::PreflightInput {
         paths: &check.paths,
-        startup: crate::STARTUP_REPORT.get(),
         profiles: &state.agent_profiles,
         items: &state.items,
         catalog_age_seconds: check.catalog_age_seconds,

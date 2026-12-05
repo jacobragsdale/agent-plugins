@@ -8,7 +8,6 @@ use tauri::{
     tray::TrayIconBuilder,
     App, AppHandle, Manager, Runtime,
 };
-use tauri_plugin_autostart::ManagerExt;
 
 pub(crate) const BACKGROUND_ARG: &str = "--background";
 
@@ -74,8 +73,8 @@ pub(crate) fn explain_first_close<R: Runtime>(app: &AppHandle<R>) {
 /// Launch at Login starts on: updates and removals reach this PC only while
 /// the app runs. The `LaunchAtLogin` policy decides for everyone when IT sets
 /// it; otherwise the person's own choice in the tray menu stands after the
-/// first run.
-fn apply_launch_at_login_default<R: Runtime>(app: &App<R>) {
+/// first run. `agent-plugins-env` owns the Run entry.
+fn apply_launch_at_login_default() {
     if cfg!(debug_assertions) {
         return;
     }
@@ -87,12 +86,12 @@ fn apply_launch_at_login_default<R: Runtime>(app: &App<R>) {
     let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() else {
         return;
     };
-    let wanted = policy
-        .or_else(|| (!agent_plugins_core::startup::launch_default_applied(&paths)).then_some(true));
-    let autolaunch = app.autolaunch();
+    let wanted = policy.or_else(|| {
+        (!agent_plugins_core::host_setup::launch_default_applied(&paths)).then_some(true)
+    });
+    let enabled = agent_plugins_env::launch_at_login::is_set();
     let result = match wanted {
-        Some(true) if !autolaunch.is_enabled().unwrap_or(false) => autolaunch.enable(),
-        Some(false) if autolaunch.is_enabled().unwrap_or(false) => autolaunch.disable(),
+        Some(wanted) if wanted != enabled => set_launch_at_login(wanted),
         _ => Ok(()),
     };
     if let Err(error) = result {
@@ -101,37 +100,26 @@ fn apply_launch_at_login_default<R: Runtime>(app: &App<R>) {
         return;
     }
     if policy.is_none() {
-        agent_plugins_core::startup::remember_launch_default(&paths);
+        agent_plugins_core::host_setup::remember_launch_default(&paths);
     }
 }
 
-fn toggle_launch_at_login<R: Runtime>(
-    app: &AppHandle<R>,
-    item: &CheckMenuItem<R>,
-) -> Result<(), String> {
-    let autolaunch = app.autolaunch();
-    let was_enabled = autolaunch
-        .is_enabled()
-        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))?;
-    let result = if was_enabled {
-        autolaunch.disable()
-    } else {
-        autolaunch.enable()
-    };
+fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    let exe =
+        std::env::current_exe().map_err(|error| format!("Could not find this program: {error}"))?;
+    agent_plugins_env::launch_at_login::set(&exe, enabled)
+}
 
-    match result {
-        Ok(()) => {
-            if !was_enabled {
-                quote_launch_entry(app);
-            }
-            item.set_checked(!was_enabled).map_err(|error| {
-                format!("Launch at login changed, but the tray menu could not be updated: {error}")
-            })
-        }
+fn toggle_launch_at_login<R: Runtime>(item: &CheckMenuItem<R>) -> Result<(), String> {
+    let was_enabled = agent_plugins_env::launch_at_login::is_set();
+    match set_launch_at_login(!was_enabled) {
+        Ok(()) => item.set_checked(!was_enabled).map_err(|error| {
+            format!("Launch at login changed, but the tray menu could not be updated: {error}")
+        }),
         Err(error) => {
             if let Err(menu_error) = item.set_checked(was_enabled) {
                 eprintln!(
-                    "Could not restore the Launch at Login menu state after an autostart error: {menu_error}"
+                    "Could not restore the Launch at Login menu state after an error: {menu_error}"
                 );
             }
             Err(format!(
@@ -140,34 +128,6 @@ fn toggle_launch_at_login<R: Runtime>(
         }
     }
 }
-
-/// `auto-launch` writes the Run entry as `<exe> --background` without quotes,
-/// and the per-user install folder is `Agent Plugins`, with a space. Windows
-/// then has to guess where the program name ends, and a stray `Agent.exe`
-/// would win. Rewrites the entry quoted, pointing at this copy.
-#[cfg(windows)]
-fn quote_launch_entry<R: Runtime>(app: &AppHandle<R>) {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
-    let name = &app.package_info().name;
-    let Ok(run) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-        r"Software\Microsoft\Windows\CurrentVersion\Run",
-        KEY_READ | KEY_SET_VALUE,
-    ) else {
-        return;
-    };
-    let (Ok(current), Ok(exe)) = (run.get_value::<String, _>(name), std::env::current_exe()) else {
-        return;
-    };
-    let quoted = format!("\"{}\" {BACKGROUND_ARG}", exe.display());
-    if current != quoted {
-        if let Err(error) = run.set_value(name, &quoted) {
-            eprintln!("Could not quote the launch-at-login entry: {error}");
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn quote_launch_entry<R: Runtime>(_app: &AppHandle<R>) {}
 
 pub(crate) fn setup<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> {
     let open_item = MenuItem::with_id(app, OPEN_MENU_ID, "Open Agent Plugins", true, None::<&str>)?;
@@ -178,19 +138,8 @@ pub(crate) fn setup<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> 
         true,
         None::<&str>,
     )?;
-    apply_launch_at_login_default(app);
-    let launch_at_login_enabled = match app.autolaunch().is_enabled() {
-        Ok(enabled) => {
-            if enabled {
-                quote_launch_entry(app.handle());
-            }
-            enabled
-        }
-        Err(error) => {
-            eprintln!("Could not read the launch-at-login setting: {error}");
-            false
-        }
-    };
+    apply_launch_at_login_default();
+    let launch_at_login_enabled = agent_plugins_env::launch_at_login::is_set();
     let launch_at_login_item = CheckMenuItem::with_id(
         app,
         LAUNCH_AT_LOGIN_MENU_ID,
@@ -243,7 +192,7 @@ pub(crate) fn setup<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> 
                 crate::scheduler::spawn_app_sync(app.clone());
             }
             LAUNCH_AT_LOGIN_MENU_ID => {
-                if let Err(error) = toggle_launch_at_login(app, &launch_item_for_handler) {
+                if let Err(error) = toggle_launch_at_login(&launch_item_for_handler) {
                     eprintln!("{error}");
                 }
             }
