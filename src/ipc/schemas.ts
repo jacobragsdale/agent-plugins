@@ -272,9 +272,9 @@ export const appStateSchema = z
     bundles: tolerantArray(bundleStateSchema, "bundle").default([]),
     agentProfiles: z.array(agentProfileSchema).readonly(),
     /** Offer the skill tutorial: it hasn't run, and some app can take a prompt. */
-    tutorialOffered: z.boolean().default(false),
+    tutorialOffered: z.boolean().optional(),
     /** Detected apps that can be opened with a prompt, in picker order. */
-    promptApps: z.array(promptAppSchema).readonly().default([]),
+    promptApps: z.array(promptAppSchema).readonly().optional(),
     marketplaceUrl: z.string().min(1).nullable().default(null),
     downloadUrl: z.string().min(1).nullable().default(null),
     identity: identitySchema.nullable().default(null),

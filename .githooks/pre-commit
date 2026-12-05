@@ -3,4 +3,4 @@
 set -eu
 
 pnpm format:check
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --all --check

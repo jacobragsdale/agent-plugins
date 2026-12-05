@@ -2,7 +2,7 @@
 //! sight: skills removed or updated in the background, and marketplace news
 //! such as a suggestion waiting or a connector approved.
 
-use crate::app_state::AppState;
+use agent_plugins_core::app_state::AppState;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
 

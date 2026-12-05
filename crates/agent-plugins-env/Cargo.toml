@@ -1,0 +1,12 @@
+[package]
+name = "agent-plugins-env"
+description = "Host environment setup and diagnostics for Agent Plugins"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

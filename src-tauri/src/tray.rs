@@ -56,7 +56,7 @@ pub(crate) fn open_main_window<R: Runtime>(app: &AppHandle<R>) {
 /// The first time the window closes, says the app keeps running, since
 /// updates and removals reach this PC only while it does.
 pub(crate) fn explain_first_close<R: Runtime>(app: &AppHandle<R>) {
-    let Ok(paths) = crate::paths::SystemPaths::from_system() else {
+    let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() else {
         return;
     };
     let marker = paths.app_data().join("explained-tray");
@@ -80,14 +80,15 @@ fn apply_launch_at_login_default<R: Runtime>(app: &App<R>) {
         return;
     }
     #[cfg(windows)]
-    let policy = crate::locator::policy_value::<u32>("LaunchAtLogin").map(|value| value != 0);
+    let policy =
+        agent_plugins_core::locator::policy_value::<u32>("LaunchAtLogin").map(|value| value != 0);
     #[cfg(not(windows))]
     let policy: Option<bool> = None;
-    let Ok(paths) = crate::paths::SystemPaths::from_system() else {
+    let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() else {
         return;
     };
-    let wanted =
-        policy.or_else(|| (!crate::startup::launch_default_applied(&paths)).then_some(true));
+    let wanted = policy
+        .or_else(|| (!agent_plugins_core::startup::launch_default_applied(&paths)).then_some(true));
     let autolaunch = app.autolaunch();
     let result = match wanted {
         Some(true) if !autolaunch.is_enabled().unwrap_or(false) => autolaunch.enable(),
@@ -100,7 +101,7 @@ fn apply_launch_at_login_default<R: Runtime>(app: &App<R>) {
         return;
     }
     if policy.is_none() {
-        crate::startup::remember_launch_default(&paths);
+        agent_plugins_core::startup::remember_launch_default(&paths);
     }
 }
 
@@ -239,7 +240,7 @@ pub(crate) fn setup<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn Error>> 
             // hidden, the click would look like it did nothing.
             CHECK_NOW_MENU_ID => {
                 open_main_window(app);
-                crate::application::spawn_app_sync(app.clone());
+                crate::scheduler::spawn_app_sync(app.clone());
             }
             LAUNCH_AT_LOGIN_MENU_ID => {
                 if let Err(error) = toggle_launch_at_login(app, &launch_item_for_handler) {

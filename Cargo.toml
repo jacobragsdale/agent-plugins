@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agent-plugins-core",
+    "crates/agent-plugins-cli",
+    "crates/agent-plugins-env",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+authors = ["Jacob Ragsdale"]
+license = "MIT"
+
+# Same gate as CI `cargo clippy -- -D warnings`. Applies to rustc and to
+# clippy, so `cargo check`, `cargo test`, and rust-analyzer fail locally
+# instead of only on GitHub.
+[workspace.lints.rust]
+warnings = "deny"
+
+# Agent Plugins spends its time hashing skill directories, so the release build
+# is tuned for throughput and a small installer. `panic` is deliberately left
+# unwinding: catalog work runs on blocking worker threads, and a panic there
+# has to surface as an error rather than take the whole application down.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

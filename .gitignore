@@ -37,3 +37,6 @@ server/releases/*
 server/**/bin/
 server/**/obj/
 server/**/TestResults/
+
+# Rust workspace build output
+/target

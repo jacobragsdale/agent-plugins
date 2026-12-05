@@ -1,0 +1,47 @@
+[package]
+name = "agent-plugins-core"
+description = "Manifests, validation, adapters, planner, executor, local state, and the marketplace client for Agent Plugins"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+dirs = "6"
+flate2 = "1"
+jsonc-parser = { version = "0.33.1", features = ["cst", "serde_json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls-manual-roots", "system-proxy", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-platform-verifier = "0.6"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.11"
+tar = "0.4"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "io-std", "io-util", "macros", "process"] }
+toml_edit = { version = "0.25.13", features = ["serde"] }
+url = "2"
+zip = "2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
