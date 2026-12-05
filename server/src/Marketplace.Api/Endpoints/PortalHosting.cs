@@ -53,6 +53,20 @@ public static class PortalHosting
             });
         }
 
+        if (server.CliDownloadsPath is { Length: > 0 } cli && Directory.Exists(cli))
+        {
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = new PhysicalFileProvider(Path.GetFullPath(cli)),
+                RequestPath = "/downloads",
+                // The Linux CLI has no extension, so no registered content type.
+                ServeUnknownFileTypes = true,
+                DefaultContentType = "application/octet-stream",
+                // The file is replaced in place by each server release, so clients revalidate.
+                OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
+            });
+        }
+
         return app;
     }
 

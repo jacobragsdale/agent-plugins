@@ -18,6 +18,13 @@ public sealed class ServerOptions
     public string? DownloadsPath { get; set; }
 
     /// <summary>
+    /// Folder baked into the server image that holds the headless CLI builds, served at <c>/downloads</c> after
+    /// <see cref="DownloadsPath"/> (so a mounted downloads volume never hides them): <c>linux-x64/agent-plugins</c>
+    /// is the static Linux CLI that containers, sandbox VMs, CI runners, and WSL install with one <c>curl</c>.
+    /// </summary>
+    public string? CliDownloadsPath { get; set; }
+
+    /// <summary>
     /// Reverse proxies whose <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c> are trusted: IP addresses or CIDR
     /// ranges. Empty trusts any sender, which is only safe when nothing but the proxy can reach the server.
     /// </summary>

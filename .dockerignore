@@ -4,6 +4,8 @@ website/.angular
 website/dist
 dist
 src-tauri/target
+target
+.claude
 src-tauri/gen
 server/**/bin
 server/**/obj
