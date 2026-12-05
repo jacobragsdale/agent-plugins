@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "Deprecation": {
+      "additionalProperties": false,
+      "properties": {
+        "message": { "maxLength": 1024, "minLength": 1, "type": ["string", "null"] },
+        "replacedBy": { "description": "The package to switch to, as `namespace/package`.", "type": ["string", "null"] }
+      },
+      "type": "object"
+    },
     "ManifestComponent": {
       "oneOf": [
         {
@@ -21,9 +29,11 @@
       "properties": {
         "components": { "items": { "$ref": "#/$defs/ManifestComponent" }, "type": "array" },
         "conflictsWith": { "items": { "type": "string" }, "type": "array" },
+        "deprecated": { "anyOf": [{ "$ref": "#/$defs/Deprecation" }, { "type": "null" }], "description": "Set when the package should no longer be installed; clients point at\nthe replacement." },
         "description": { "maxLength": 1024, "minLength": 1, "type": ["string", "null"] },
         "id": { "maxLength": 64, "minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$", "type": "string" },
-        "name": { "maxLength": 120, "minLength": 1, "type": ["string", "null"] }
+        "name": { "maxLength": 120, "minLength": 1, "type": ["string", "null"] },
+        "tags": { "description": "Search tags, such as `data` or `sql`.", "items": { "type": "string" }, "type": "array" }
       },
       "required": ["id"],
       "type": "object"

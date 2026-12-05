@@ -20,17 +20,82 @@ pub enum McpServer {
         env: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(
+            default,
+            rename = "envMetadata",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        env_metadata: BTreeMap<String, EnvMetadata>,
     },
     StreamableHttp {
         url: String,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         headers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "McpAuth::is_none")]
+        auth: McpAuth,
+        #[serde(
+            default,
+            rename = "envMetadata",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        env_metadata: BTreeMap<String, EnvMetadata>,
     },
     Sse {
         url: String,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         headers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "McpAuth::is_none")]
+        auth: McpAuth,
+        #[serde(
+            default,
+            rename = "envMetadata",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        env_metadata: BTreeMap<String, EnvMetadata>,
     },
+}
+
+/// How a remote server authenticates the caller. `negotiate` and `entra`
+/// need `mcp-bridge` to attach the token; `none` passes headers as written.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum McpAuth {
+    #[default]
+    None,
+    Negotiate,
+    Entra,
+}
+
+impl McpAuth {
+    pub fn is_none(&self) -> bool {
+        *self == McpAuth::None
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            McpAuth::None => "none",
+            McpAuth::Negotiate => "negotiate",
+            McpAuth::Entra => "entra",
+        }
+    }
+}
+
+/// What the publisher says about one environment variable a server reads.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnvMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default = "required_by_default")]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_url: Option<String>,
+}
+
+fn required_by_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,6 +149,7 @@ impl McpServer {
                 args,
                 env,
                 cwd,
+                ..
             } => {
                 if command.is_empty() {
                     return Err(format!("MCP server {name:?} command cannot be empty."));
@@ -123,7 +189,8 @@ impl McpServer {
                     }
                 }
             }
-            McpServer::StreamableHttp { url, headers } | McpServer::Sse { url, headers } => {
+            McpServer::StreamableHttp { url, headers, .. }
+            | McpServer::Sse { url, headers, .. } => {
                 let parsed = Url::parse(url).map_err(|error| {
                     format!("MCP server {name:?} has an invalid remote URL {url:?}: {error}")
                 })?;
@@ -226,22 +293,77 @@ impl McpServer {
                 args,
                 env,
                 cwd,
+                ..
             } => std::iter::once(command.as_str())
                 .chain(args.iter().map(String::as_str))
                 .chain(env.values().map(String::as_str))
                 .chain(cwd.as_deref())
                 .collect(),
-            McpServer::StreamableHttp { url, headers } | McpServer::Sse { url, headers } => {
-                std::iter::once(url.as_str())
-                    .chain(headers.values().map(String::as_str))
-                    .collect()
-            }
+            McpServer::StreamableHttp { url, headers, .. }
+            | McpServer::Sse { url, headers, .. } => std::iter::once(url.as_str())
+                .chain(headers.values().map(String::as_str))
+                .collect(),
         };
         texts
             .into_iter()
             .flat_map(environment_references)
             .map(|(_, name)| name.to_string())
             .collect()
+    }
+
+    /// The publisher's notes on each variable the server reads.
+    pub fn env_metadata(&self) -> &BTreeMap<String, EnvMetadata> {
+        match self {
+            McpServer::Stdio { env_metadata, .. }
+            | McpServer::StreamableHttp { env_metadata, .. }
+            | McpServer::Sse { env_metadata, .. } => env_metadata,
+        }
+    }
+
+    /// `stdio`, `streamable-http`, or `sse`.
+    pub fn transport(&self) -> &'static str {
+        match self {
+            McpServer::Stdio { .. } => "stdio",
+            McpServer::StreamableHttp { .. } => "streamable-http",
+            McpServer::Sse { .. } => "sse",
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        !matches!(self, McpServer::Stdio { .. })
+    }
+
+    /// How a remote server signs in (`negotiate` or `entra`); `None` when it
+    /// does not, and for a local server.
+    pub fn auth(&self) -> Option<&'static str> {
+        match self {
+            McpServer::StreamableHttp { auth, .. } | McpServer::Sse { auth, .. }
+                if !auth.is_none() =>
+            {
+                Some(auth.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// The program family a stdio server needs: `uv` for `uv`/`uvx`, `node`
+    /// for `node`/`npx`, `docker`, or none.
+    pub fn runtime(&self) -> Option<&'static str> {
+        let McpServer::Stdio { command, .. } = self else {
+            return None;
+        };
+        let program = command
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(command)
+            .to_ascii_lowercase();
+        let program = program.strip_suffix(".exe").unwrap_or(&program);
+        match program {
+            "uv" | "uvx" => Some("uv"),
+            "node" | "npx" => Some("node"),
+            "docker" => Some("docker"),
+            _ => None,
+        }
     }
 }
 
@@ -306,6 +428,8 @@ mod tests {
             let server = McpServer::StreamableHttp {
                 url: url.to_string(),
                 headers: BTreeMap::new(),
+                auth: Default::default(),
+                env_metadata: Default::default(),
             };
             assert!(server.validate("remote").is_err(), "accepted {url}");
         }
@@ -318,6 +442,8 @@ mod tests {
             let server = McpServer::StreamableHttp {
                 url: url.to_string(),
                 headers: BTreeMap::new(),
+                auth: Default::default(),
+                env_metadata: Default::default(),
             };
             server.validate("remote").expect("valid remote URL");
         }
@@ -337,6 +463,8 @@ mod tests {
             let server = McpServer::StreamableHttp {
                 url: "https://example.com/mcp".to_string(),
                 headers: BTreeMap::from([("Authorization".to_string(), value.to_string())]),
+                auth: Default::default(),
+                env_metadata: Default::default(),
             };
             assert_eq!(server.validate("remote").is_ok(), ok, "{value}");
         }
@@ -349,6 +477,7 @@ mod tests {
             args: vec!["--region=${REGION}".to_string(), "$HOME".to_string()],
             env: BTreeMap::from([("API_KEY".to_string(), "${API_KEY}".to_string())]),
             cwd: None,
+            env_metadata: Default::default(),
         };
         assert_eq!(
             server.environment_names().into_iter().collect::<Vec<_>>(),

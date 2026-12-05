@@ -25,7 +25,7 @@ fn main() {
             secrets,
         }) => finish(
             if input.starts_with("https://") {
-                agent_plugins_core::validate_source_locator(&input)
+                Err("Validate a package folder on this computer, not an address.".to_string())
             } else {
                 agent_plugins_core::validate_source(&input).and_then(|report| {
                     if secrets {
@@ -246,7 +246,7 @@ fn fatal_json(message: &str) -> String {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: validate-source [--json] [--secrets] PATH-OR-HTTPS-URL");
+    eprintln!("usage: validate-source [--json] [--secrets] PATH");
     eprintln!("       validate-source stage --namespace NS --package-id ID [--name TEXT] [--description TEXT] INPUT OUT.zip");
     eprintln!("       validate-source discover --namespace NS REPOSITORY");
     eprintln!("       validate-source inspect --json SOURCE");

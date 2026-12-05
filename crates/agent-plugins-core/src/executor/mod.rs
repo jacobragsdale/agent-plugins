@@ -1,20 +1,18 @@
 //! The only filesystem writer for planned package resources.
 
-use crate::catalog::{CatalogComponentKind, CatalogItem};
+use crate::catalog::CatalogItem;
 use crate::fs_retry;
 use crate::install::OperationOutcome;
 use crate::ledger::{
-    self, BindingRecord, InstallationLedger, InstallationRecord, OwnedPath, OwnedPathKind,
-    OwnedResource, OwnedStructuredEntry, OwnedTextBlock, ResourceRecord,
+    self, BindingRecord, InstallationLedger, InstallationRecord, OwnedPathKind, OwnedResource,
+    OwnedStructuredEntry, OwnedTextBlock, ResourceRecord,
 };
 use crate::managed_documents;
+use crate::package::{InstallScope, PackageSnapshot};
 use crate::paths::SystemPaths;
 use crate::planner;
 use crate::resource::normalized_path as normalize_path;
-#[cfg(test)]
-use crate::resource::StructuredFormat;
 use crate::resource::{DesiredResource, DesiredStructuredEntry, OperationPlan};
-use crate::source::{ConfiguredSource, SourceSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,34 +110,22 @@ fn unusable_here(item: &CatalogItem, plan: &OperationPlan) -> String {
     .to_string()
 }
 
-const SKIPPED_AGENTS_FILE: &str = "skipped-agents.json";
+/// The `state.db` setting that lists packages which skipped a busy agent.
+pub(crate) const SKIPPED_AGENTS_KV: &str = "skipped-agents";
 
 /// Packages that skipped an agent because its settings file was unreadable or
-/// locked, each with the busy files' messages. On disk, so the next sync
+/// locked, each with the busy files' messages. Stored, so the next sync
 /// retries them whichever process installed them.
-// ponytail: read-modify-write outside the transaction lock; two processes racing can drop one retry until the next skip.
 fn skipped_agents(paths: &SystemPaths) -> BTreeMap<String, Vec<String>> {
-    fs::read(paths.app_data().join(SKIPPED_AGENTS_FILE))
+    crate::state::kv_get(paths, SKIPPED_AGENTS_KV)
         .ok()
-        .and_then(|contents| serde_json::from_slice(&contents).ok())
+        .flatten()
         .unwrap_or_default()
 }
 
 fn save_skipped_agents(paths: &SystemPaths, skipped: &BTreeMap<String, Vec<String>>) {
-    let path = paths.app_data().join(SKIPPED_AGENTS_FILE);
-    let saved = if skipped.is_empty() {
-        fs_retry::remove_file(&path)
-    } else {
-        fs::create_dir_all(paths.app_data())
-            .and_then(|()| serde_json::to_vec(skipped).map_err(std::io::Error::other))
-            .and_then(|contents| fs_retry::replace_file(&path, &contents))
-    };
-    if let Err(error) = saved.or_else(|error| {
-        (error.kind() == std::io::ErrorKind::NotFound)
-            .then_some(())
-            .ok_or(error)
-    }) {
-        eprintln!("Could not save {}: {error}", path.display());
+    if let Err(error) = crate::state::kv_set(paths, SKIPPED_AGENTS_KV, skipped) {
+        eprintln!("Could not save the agents to retry: {error}");
     }
 }
 
@@ -410,36 +396,29 @@ pub fn sweep_stale_staging(paths: &SystemPaths) {
 #[cfg(test)]
 pub fn install(
     paths: &SystemPaths,
-    source: &ConfiguredSource,
-    snapshot: &SourceSnapshot,
-    item: &CatalogItem,
+    package: &PackageSnapshot,
     replace_unmanaged: bool,
     trust_approved: bool,
 ) -> Result<OperationOutcome, String> {
-    install_components(
-        paths,
-        source,
-        snapshot,
-        item,
-        replace_unmanaged,
-        trust_approved,
-        None,
-    )
+    install_components(paths, package, replace_unmanaged, trust_approved, None)
 }
 
+/// Installs or updates `package`. A managed copy someone changed is moved
+/// to a kept backup and restored to the published content (Always in Sync);
+/// a folder or entry Agent Plugins did not write blocks a first install
+/// unless `replace_unmanaged`, which backs it up first.
 pub fn install_components(
     paths: &SystemPaths,
-    source: &ConfiguredSource,
-    snapshot: &SourceSnapshot,
-    item: &CatalogItem,
+    package: &PackageSnapshot,
     replace_unmanaged: bool,
     trust_approved: bool,
     component_ids: Option<&[String]>,
 ) -> Result<OperationOutcome, String> {
+    let item = &package.item;
     let (_lock, ledger_state) = ledger_for_change(paths)?;
     let existing = ledger_state.items.get(&item.id).cloned();
     let operate_on = resolve_operate_on(item, component_ids)?;
-    let mut plan = planner::plan(paths, snapshot, item, None, Some(&operate_on))?;
+    let mut plan = planner::plan(paths, package, None, Some(&operate_on))?;
     if planner::needs_approval(item, &plan, &ledger_state) && !trust_approved {
         return Err(format!(
             "{} contains an MCP server and requires explicit Tier 3 approval.",
@@ -457,15 +436,12 @@ pub fn install_components(
         return Err(unusable_here(item, &plan));
     }
 
-    // Replacing an installed package restores the published content; the
-    // user's changed copies are moved to kept backups.
-    let restore = replace_unmanaged && existing.is_some();
+    // A managed package always goes back to the published content; the
+    // person's changed copies are moved to kept backups first.
+    let restore = existing.is_some();
     if let Some(record) = &existing {
-        if record.source_key != source.source_key {
-            return Err(format!("{} is owned by a different source.", item.id));
-        }
         let state = installation_state(paths, &ledger_state, &item.id, Some(&operate_on));
-        if state.is_protected() && !restore {
+        if let ContentState::Unknown(_) = state {
             return Err(protected_error(&item.id, &state, "updated"));
         }
         let already_selected = operate_on.iter().all(|component_id| {
@@ -484,6 +460,8 @@ pub fn install_components(
         });
         if state == ContentState::Match
             && record.item_digest == item.digest
+            && record.version == package.version
+            && record.origin == package.origin
             && already_selected
             && !stale_bindings
             && plan_matches_ledger(&ledger_state, &plan)?
@@ -491,7 +469,7 @@ pub fn install_components(
             return Err(format!("{} {ALREADY_INSTALLED}", item.id));
         }
     }
-    planner::preflight_installed_conflicts(&ledger_state, source, item, &plan)?;
+    planner::preflight_installed_conflicts(&ledger_state, item, &plan)?;
     validate_plan_paths(&plan)?;
 
     let mut next = ledger_state.clone();
@@ -569,29 +547,10 @@ pub fn install_components(
     binding_ids.extend(plan.bindings.keys().cloned());
     binding_ids.sort();
     binding_ids.dedup();
-    let destination = compatibility_destination(&next, &plan, paths)
-        .inspect_err(|_| cleanup_staging(&journal))?;
-    next.items.insert(
-        item.id.clone(),
-        InstallationRecord {
-            source_key: source.source_key.clone(),
-            source_url: source.url().to_string(),
-            source_id: source.source_id.clone(),
-            local_id: item.local_id.clone(),
-            commit: snapshot.commit.clone(),
-            item_digest: item.digest.clone(),
-            name: item.name.clone(),
-            description: item.description.clone(),
-            disable_model_invocation: item.disable_model_invocation,
-            source: item.source.clone(),
-            destination,
-            manifest_version: item.manifest_version,
-            component_kind: "package".to_string(),
-            binding_ids,
-            selected_component_ids,
-            conflicts_with: item.conflicts_with.clone(),
-        },
-    );
+    let mut record = installation_record(package, existing.as_ref());
+    record.binding_ids = binding_ids;
+    record.selected_component_ids = selected_component_ids;
+    next.items.insert(item.id.clone(), record);
     next.last_transaction_id = Some(transaction_id);
     commit(paths, &journal, &next)?;
     Ok(OperationOutcome {
@@ -604,9 +563,7 @@ pub fn install_components(
 }
 
 pub struct BatchInstall<'a> {
-    pub source: &'a ConfiguredSource,
-    pub snapshot: &'a SourceSnapshot,
-    pub item: &'a CatalogItem,
+    pub package: &'a PackageSnapshot,
     pub replace_unmanaged: bool,
 }
 
@@ -623,18 +580,18 @@ pub fn install_batch(
     let mut warnings = Vec::new();
     let batch_ids = requests
         .iter()
-        .map(|request| request.item.id.clone())
+        .map(|request| request.package.item.id.clone())
         .collect::<BTreeSet<_>>();
     let mut combined = OperationPlan::default();
     let mut item_plans = BTreeMap::new();
     let mut removed = Vec::new();
     for request in requests {
-        let item = request.item;
+        let item = &request.package.item;
         let selected = original
             .items
             .get(&item.id)
             .map(|record| planner::selected_component_ids(record, item));
-        let mut plan = planner::plan(paths, request.snapshot, item, None, selected.as_deref())?;
+        let mut plan = planner::plan(paths, request.package, None, selected.as_deref())?;
         if planner::needs_approval(item, &plan, &original) && !trust_approved {
             return Err(format!(
                 "{} contains an MCP server and requires explicit Tier 3 approval.",
@@ -659,15 +616,13 @@ pub fn install_batch(
                     item.id
                 ));
             }
-            if existing.source_key != request.source.source_key {
-                return Err(format!("{} is owned by a different source.", item.id));
-            }
+            let _ = existing;
             let state = installation_state(paths, &original, &item.id, None);
-            if state.is_protected() {
+            if let ContentState::Unknown(_) = state {
                 return Err(protected_error(&item.id, &state, "updated"));
             }
         }
-        planner::preflight_installed_conflicts(&original, request.source, item, &plan)?;
+        planner::preflight_installed_conflicts(&original, item, &plan)?;
         validate_plan_paths(&plan)?;
         removed.extend(detach_installation(&mut next, &item.id));
         merge_plan(&mut combined, &plan)?;
@@ -707,7 +662,7 @@ pub fn install_batch(
         removed: &removed,
         remaining_ledger: &next,
         replace_unmanaged: requests.iter().any(|request| request.replace_unmanaged),
-        force_modified: false,
+        force_modified: true,
     })?;
     for mut resource in installed {
         if let Some(existing) = next.resource_by_identity_mut(&resource.identity) {
@@ -723,14 +678,12 @@ pub fn install_batch(
     }
     update_document_digests_from_journal(&mut next, &journal)?;
     for request in requests {
-        let item = request.item;
+        let item = &request.package.item;
         let plan = &item_plans[&item.id];
-        let mut record =
-            installation_record(paths, &next, plan, request.source, request.snapshot, item)
-                .inspect_err(|_| cleanup_staging(&journal))?;
-        record.selected_component_ids = original
-            .items
-            .get(&item.id)
+        let existing = original.items.get(&item.id);
+        let mut record = installation_record(request.package, existing);
+        record.binding_ids = plan.bindings.keys().cloned().collect();
+        record.selected_component_ids = existing
             .map(|existing| existing.selected_component_ids.clone())
             .unwrap_or_default();
         next.items.insert(item.id.clone(), record);
@@ -746,132 +699,30 @@ pub fn install_batch(
     })
 }
 
-pub fn uninstall_batch(
-    paths: &SystemPaths,
-    source: &ConfiguredSource,
-    installation_ids: &[String],
-    force_modified: bool,
-) -> Result<OperationOutcome, String> {
-    if installation_ids.is_empty() {
-        return Ok(OperationOutcome::default());
-    }
-    let (_lock, original) = ledger_for_change(paths)?;
-    for installation_id in installation_ids {
-        let record = original
-            .items
-            .get(installation_id)
-            .ok_or_else(|| format!("{installation_id} is not installed."))?;
-        if record.source_key != source.source_key {
-            return Err(format!("{installation_id} is owned by a different source."));
-        }
-        let state = installation_state(paths, &original, installation_id, None);
-        if !force_modified && state.is_protected() {
-            return Err(protected_error(installation_id, &state, "removed"));
-        }
-    }
-    let mut next = original;
-    let mut removed = Vec::new();
-    for installation_id in installation_ids {
-        removed.extend(detach_installation(&mut next, installation_id));
-    }
-    let transaction_id = transaction_id("batch-uninstall");
-    let (journal, _, backup_paths) = stage_changes(&StageRequest {
-        paths,
-        transaction_id: &transaction_id,
-        plan: &OperationPlan::default(),
-        removed: &removed,
-        remaining_ledger: &next,
-        replace_unmanaged: false,
-        force_modified,
-    })?;
-    update_document_digests_from_journal(&mut next, &journal)?;
-    next.last_transaction_id = Some(transaction_id);
-    commit(paths, &journal, &next)?;
-    Ok(OperationOutcome {
-        backup_paths: backup_paths
-            .into_iter()
-            .map(|path| path.display().to_string())
-            .collect(),
-        ..OperationOutcome::default()
-    })
-}
-
-pub fn reset_source(
-    paths: &SystemPaths,
-    source: &ConfiguredSource,
-    snapshot: Option<&SourceSnapshot>,
-) -> Result<OperationOutcome, String> {
-    let _lock = TransactionLock::acquire(paths)?;
-    let original = read_ledger(paths)?;
-    let catalog_ids = snapshot
-        .map(|snapshot| {
-            snapshot
-                .catalog
-                .items
-                .keys()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
-    let installation_ids = crate::install::source_reset_ids(&original, source, &catalog_ids);
-    let (next, mut backup_paths) =
-        force_detach_installations(paths, &installation_ids, "source-reset")?;
-    backup_paths.extend(remove_leftover_source_skills(
-        paths,
-        source,
-        snapshot,
-        &next,
-        "source-reset",
-    ));
-    backup_paths.sort();
-    backup_paths.dedup();
-    Ok(OperationOutcome {
-        backup_paths,
-        ..OperationOutcome::default()
-    })
-}
-
-pub fn reset_app(
-    paths: &SystemPaths,
-    sources: &[(ConfiguredSource, Option<SourceSnapshot>)],
-) -> Result<OperationOutcome, String> {
+/// Removes everything Agent Plugins installed. Reset is also the way out of
+/// a damaged or newer ledger, so without a usable one it removes what the
+/// ledger names and leaves the rest to the state wipe.
+pub fn reset_app(paths: &SystemPaths) -> Result<OperationOutcome, String> {
     let _lock = TransactionLock::acquire(paths)?;
     // An undo still pending holds the person's originals beside their files;
     // wiping its journal would leave them hidden there for good.
     recover(paths)?;
-    let mut backup_paths = Vec::new();
-    // Reset is the way out of a damaged or newer ledger, so without a usable
-    // one it removes what it can find and leaves the rest to the state wipe.
     let usable = read_ledger(paths);
     if !usable.as_ref().is_ok_and(|ledger| !ledger.read_only) {
         let resources = usable
             .map(|ledger| ledger.resources.into_values().collect::<Vec<_>>())
             .unwrap_or_default();
-        backup_paths.extend(best_effort_remove(paths, &resources, "app-reset"));
-        for (source, snapshot) in sources {
-            backup_paths.extend(remove_leftover_source_skills(
-                paths,
-                source,
-                snapshot.as_ref(),
-                &InstallationLedger::default(),
-                "app-reset",
-            ));
-        }
         return Ok(OperationOutcome {
-            backup_paths,
+            backup_paths: best_effort_remove(paths, &resources),
             ..OperationOutcome::default()
         });
     }
-    for (source, snapshot) in sources {
-        backup_paths.extend(reset_source(paths, source, snapshot.as_ref())?.backup_paths);
-    }
-    let remaining = read_ledger(paths)?
+    let installed = read_ledger(paths)?
         .items
         .keys()
         .cloned()
         .collect::<Vec<_>>();
-    let (_, leftover) = force_detach_installations(paths, &remaining, "app-reset")?;
-    backup_paths.extend(leftover);
+    let (_, mut backup_paths) = force_detach_installations(paths, &installed, "app-reset")?;
     backup_paths.sort();
     backup_paths.dedup();
     Ok(OperationOutcome {
@@ -896,7 +747,7 @@ fn force_detach_installations(
             Ok(backups) => backup_paths.extend(backups),
             Err(_) => {
                 persist_reset_ledger(paths, &mut next, label)?;
-                backup_paths.extend(best_effort_remove(paths, &removed, label));
+                backup_paths.extend(best_effort_remove(paths, &removed));
             }
         }
     }
@@ -928,13 +779,12 @@ fn commit_forced_removal(
         .collect())
 }
 
-fn best_effort_remove(paths: &SystemPaths, removed: &[ResourceRecord], label: &str) -> Vec<String> {
+fn best_effort_remove(paths: &SystemPaths, removed: &[ResourceRecord]) -> Vec<String> {
     let mut backup_paths = Vec::new();
     for resource in removed {
         match &resource.owned {
             OwnedResource::Path(owned) => {
-                if let Some(backup) = best_effort_remove_path(paths, Path::new(&owned.path), label)
-                {
+                if let Some(backup) = best_effort_remove_path(paths, Path::new(&owned.path)) {
                     backup_paths.push(backup);
                 }
             }
@@ -949,11 +799,11 @@ fn best_effort_remove(paths: &SystemPaths, removed: &[ResourceRecord], label: &s
     backup_paths
 }
 
-fn best_effort_remove_path(paths: &SystemPaths, target: &Path, label: &str) -> Option<String> {
+fn best_effort_remove_path(paths: &SystemPaths, target: &Path) -> Option<String> {
     if !path_entry_exists(target) {
         return None;
     }
-    if let Ok(backup) = mutation_backup(paths, label, target, true) {
+    if let Ok(backup) = mutation_backup(paths, target, true) {
         if fs_retry::rename(target, &backup).is_ok() {
             return Some(backup.display().to_string());
         }
@@ -987,94 +837,23 @@ fn strip_text_block(path: &Path, owned: &OwnedTextBlock) -> Result<(), String> {
     Ok(())
 }
 
-fn remove_leftover_source_skills(
-    paths: &SystemPaths,
-    source: &ConfiguredSource,
-    snapshot: Option<&SourceSnapshot>,
-    remaining: &InstallationLedger,
-    label: &str,
-) -> Vec<String> {
-    let owned_paths = remaining
-        .resources
-        .values()
-        .filter_map(|resource| match &resource.owned {
-            OwnedResource::Path(owned) => Some(normalize_path(Path::new(&owned.path))),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let mut names = BTreeSet::new();
-    if let Some(snapshot) = snapshot {
-        for item in snapshot.catalog.items.values() {
-            for component in &item.components {
-                if component.kind == CatalogComponentKind::Skill {
-                    names.insert(component.effective_name.clone());
-                }
-            }
-        }
-    }
-    let prefix = format!("{}-", source.source_id);
-    let mut backup_paths = Vec::new();
-    for root in crate::adapters::managed_skill_roots(paths) {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !name.starts_with(&prefix) && !names.contains(name) {
-                continue;
-            }
-            let target = entry.path();
-            if owned_paths.contains(&normalize_path(&target)) {
-                continue;
-            }
-            if let Some(backup) = best_effort_remove_path(paths, &target, label) {
-                backup_paths.push(backup);
-            }
-        }
-    }
-    backup_paths
-}
-
-/// Stops managing an installed package and leaves its files where they are,
-/// so a person keeps their own edited copy. Nothing is removed or backed up;
-/// the package can be installed again later like any other.
-pub fn forget(paths: &SystemPaths, installation_id: &str) -> Result<(), String> {
-    let (_lock, mut ledger_state) = ledger_for_change(paths)?;
-    if !ledger_state.items.contains_key(installation_id) {
-        return Err(format!("{installation_id} is not installed."));
-    }
-    detach_installation(&mut ledger_state, installation_id);
-    ledger::write(&paths.app_data(), &ledger_state)
-}
-
 #[cfg(test)]
-pub fn uninstall(
-    paths: &SystemPaths,
-    source: &ConfiguredSource,
-    installation_id: &str,
-    force_modified: bool,
-) -> Result<OperationOutcome, String> {
-    uninstall_components(paths, source, installation_id, None, force_modified)
+pub fn uninstall(paths: &SystemPaths, installation_id: &str) -> Result<OperationOutcome, String> {
+    uninstall_components(paths, installation_id, None)
 }
 
+/// Removes an installed package, or some of its components. A managed copy
+/// someone changed is backed up before it goes.
 pub fn uninstall_components(
     paths: &SystemPaths,
-    source: &ConfiguredSource,
     installation_id: &str,
     component_ids: Option<&[String]>,
-    force_modified: bool,
 ) -> Result<OperationOutcome, String> {
     let (_lock, ledger_state) = ledger_for_change(paths)?;
     let record = ledger_state
         .items
         .get(installation_id)
         .ok_or_else(|| format!("{installation_id} is not installed."))?;
-    if record.source_key != source.source_key {
-        return Err(format!("{installation_id} is owned by a different source."));
-    }
     let operate_on = match component_ids {
         None | Some([]) => None,
         Some(ids) => {
@@ -1088,10 +867,6 @@ pub fn uninstall_components(
             }
         }
     };
-    let state = installation_state(paths, &ledger_state, installation_id, operate_on.as_deref());
-    if !force_modified && state.is_protected() {
-        return Err(protected_error(installation_id, &state, "uninstalled"));
-    }
     let mut next = ledger_state.clone();
     let removed = match &operate_on {
         Some(ids) => detach_components(&mut next, installation_id, ids),
@@ -1105,7 +880,7 @@ pub fn uninstall_components(
         removed: &removed,
         remaining_ledger: &next,
         replace_unmanaged: false,
-        force_modified,
+        force_modified: true,
     })?;
     update_document_digests_from_journal(&mut next, &journal)?;
     next.last_transaction_id = Some(transaction_id);
@@ -1225,20 +1000,6 @@ fn commit_detached(
     })
 }
 
-/// Whether every file `plan` installs is already on disk exactly as planned,
-/// so a package a restored ledger remembers at an older version can be taken
-/// as installed at this one.
-pub fn disk_matches_plan(plan: &OperationPlan) -> bool {
-    !plan.resources.is_empty()
-        && plan
-            .resources
-            .values()
-            .all(|planned| match &planned.desired {
-                DesiredResource::Path(desired) => identical_to_desired(desired, &desired.path),
-                _ => false,
-            })
-}
-
 /// Why a recorded settings entry cannot be removed now: its file is busy, or
 /// cannot be read or parsed.
 fn entry_unremovable(resource: &ResourceRecord) -> Option<String> {
@@ -1296,32 +1057,69 @@ fn merge_plan(combined: &mut OperationPlan, plan: &OperationPlan) -> Result<(), 
     Ok(())
 }
 
+/// The ledger record for `package`, keeping the pin and scope of the record
+/// it replaces. Bindings and selected components are filled in by the caller.
 fn installation_record(
-    paths: &SystemPaths,
-    ledger: &InstallationLedger,
-    plan: &OperationPlan,
-    source: &ConfiguredSource,
-    snapshot: &SourceSnapshot,
-    item: &CatalogItem,
-) -> Result<InstallationRecord, String> {
-    Ok(InstallationRecord {
-        source_key: source.source_key.clone(),
-        source_url: source.url().to_string(),
-        source_id: source.source_id.clone(),
+    package: &PackageSnapshot,
+    existing: Option<&InstallationRecord>,
+) -> InstallationRecord {
+    let item = &package.item;
+    InstallationRecord {
+        source_id: item.source_id.clone(),
         local_id: item.local_id.clone(),
-        commit: snapshot.commit.clone(),
+        version: package.version.clone(),
+        archive_digest: package.archive_digest.clone(),
+        origin: package.origin.clone(),
+        pinned_version: existing.and_then(|record| record.pinned_version.clone()),
+        scope: existing
+            .map(|record| record.scope.clone())
+            .unwrap_or(InstallScope::Global),
         item_digest: item.digest.clone(),
         name: item.name.clone(),
         description: item.description.clone(),
         disable_model_invocation: item.disable_model_invocation,
-        source: item.source.clone(),
-        destination: compatibility_destination(ledger, plan, paths)?,
-        manifest_version: item.manifest_version,
-        component_kind: "package".to_string(),
-        binding_ids: plan.bindings.keys().cloned().collect(),
+        binding_ids: Vec::new(),
         selected_component_ids: Vec::new(),
         conflicts_with: item.conflicts_with.clone(),
-    })
+    }
+}
+
+/// Changes the version `installation_id` is pinned at (`None` lets it
+/// follow the marketplace again). Files are not touched.
+pub fn set_pin(
+    paths: &SystemPaths,
+    installation_id: &str,
+    pinned_version: Option<String>,
+) -> Result<(), String> {
+    let (_lock, mut ledger_state) = ledger_for_change(paths)?;
+    let record = ledger_state
+        .items
+        .get_mut(installation_id)
+        .ok_or_else(|| format!("{installation_id} is not installed."))?;
+    record.pinned_version = pinned_version;
+    ledger::write(paths, &ledger_state)
+}
+
+/// Records that an imported package with an unknown version holds exactly
+/// the content of `package`, without touching its files.
+pub fn adopt_version(paths: &SystemPaths, package: &PackageSnapshot) -> Result<(), String> {
+    let (_lock, mut ledger_state) = ledger_for_change(paths)?;
+    let record = ledger_state
+        .items
+        .get_mut(&package.item.id)
+        .ok_or_else(|| format!("{} is not installed.", package.item.id))?;
+    if record.item_digest != package.item.digest {
+        return Err(format!(
+            "{} differs from {} {}.",
+            record.name, package.item.id, package.version
+        ));
+    }
+    record.version = package.version.clone();
+    record.archive_digest = package.archive_digest.clone();
+    if record.pinned_version.as_deref() == Some("") {
+        record.pinned_version = Some(package.version.clone());
+    }
+    ledger::write(paths, &ledger_state)
 }
 
 fn resolve_operate_on(
@@ -1575,40 +1373,6 @@ fn preflight_new_resources(
     Ok(())
 }
 
-fn compatibility_destination(
-    ledger: &InstallationLedger,
-    plan: &OperationPlan,
-    paths: &SystemPaths,
-) -> Result<OwnedPath, String> {
-    for planned in plan.resources.values() {
-        if let Some(resource) = ledger.resource_by_identity(&planned.desired.identity()) {
-            match &resource.owned {
-                OwnedResource::Path(owned) => return Ok(owned.clone()),
-                OwnedResource::StructuredEntry(owned) => {
-                    return Ok(OwnedPath {
-                        path: owned.document_path.clone(),
-                        kind: OwnedPathKind::File,
-                        installed_digest: owned.document_digest.clone(),
-                    });
-                }
-                OwnedResource::TextBlock(owned) => {
-                    return Ok(OwnedPath {
-                        path: owned.document_path.clone(),
-                        kind: OwnedPathKind::File,
-                        installed_digest: owned.document_digest.clone(),
-                    });
-                }
-            }
-        }
-    }
-    let placeholder = paths.home.join(".agents/skills");
-    Ok(OwnedPath {
-        path: placeholder.display().to_string(),
-        kind: OwnedPathKind::Directory,
-        installed_digest: ledger::bytes_digest(b"no physical resource"),
-    })
-}
-
 fn resource_document(resource: &ResourceRecord) -> Option<&Path> {
     match &resource.owned {
         OwnedResource::StructuredEntry(owned) => Some(Path::new(&owned.document_path)),
@@ -1720,8 +1484,25 @@ mod tests {
         );
     }
     use crate::agent_profiles::TargetId;
-    use crate::catalog::read_manifest_catalog;
-    use crate::source::TEST_SOURCE_KEY;
+    use crate::catalog::{read_manifest_catalog, ManifestCatalog};
+
+    /// A source tree and its catalog, standing in for a downloaded package root.
+    struct SourceSnapshot {
+        path: PathBuf,
+        catalog: ManifestCatalog,
+    }
+
+    /// `item` from `snapshot` as marketplace version 1.0.0.
+    fn pkg(snapshot: &SourceSnapshot, item: &CatalogItem) -> PackageSnapshot {
+        assert!(snapshot.catalog.items.contains_key(&item.local_id));
+        PackageSnapshot {
+            origin: crate::package::PackageOrigin::Marketplace,
+            version: "1.0.0".to_string(),
+            archive_digest: "a".repeat(64),
+            root: snapshot.path.clone(),
+            item: item.clone(),
+        }
+    }
 
     fn paths(root: &Path) -> SystemPaths {
         SystemPaths {
@@ -1733,7 +1514,7 @@ mod tests {
         }
     }
 
-    fn fixture(root: &Path) -> (ConfiguredSource, SourceSnapshot, CatalogItem) {
+    fn fixture(root: &Path) -> (SourceSnapshot, CatalogItem) {
         let source_root = root.join("source");
         fs::create_dir_all(source_root.join("skills/review")).expect("skill");
         fs::write(
@@ -1746,28 +1527,16 @@ mod tests {
             r#"{"version":2,"source":{"id":"acme","name":"Acme","description":"Test"},"packages":[{"id":"review","components":[{"kind":"skill","path":"skills/review"}]}]}"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let source = ConfiguredSource {
-            source_key: TEST_SOURCE_KEY.to_string(),
-            source_id: "acme".to_string(),
-            name: "Acme".to_string(),
-            description: "Test".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
+        let catalog = read_manifest_catalog(&source_root).expect("catalog");
         let item = catalog.items["review"].clone();
         let snapshot = SourceSnapshot {
-            definition: source.clone(),
-            commit: "a".repeat(40),
             path: source_root,
             catalog,
         };
-        (source, snapshot, item)
+        (snapshot, item)
     }
 
-    fn batch_fixture(root: &Path) -> (ConfiguredSource, SourceSnapshot, Vec<CatalogItem>) {
+    fn batch_fixture(root: &Path) -> (SourceSnapshot, Vec<CatalogItem>) {
         let source_root = root.join("batch-source");
         for name in ["review", "debug"] {
             let skill_root = source_root.join("skills").join(name);
@@ -1783,28 +1552,16 @@ mod tests {
             r#"{"version":2,"source":{"id":"acme","name":"Acme","description":"Test"},"packages":[{"id":"review","components":[{"kind":"skill","id":"review","path":"skills/review"}]},{"id":"debug","components":[{"kind":"skill","id":"debug","path":"skills/debug"}]}]}"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let source = ConfiguredSource {
-            source_key: TEST_SOURCE_KEY.to_string(),
-            source_id: "acme".to_string(),
-            name: "Acme".to_string(),
-            description: "Test".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
+        let catalog = read_manifest_catalog(&source_root).expect("catalog");
         let items = ["review", "debug"]
             .into_iter()
             .map(|id| catalog.items[id].clone())
             .collect();
         let snapshot = SourceSnapshot {
-            definition: source.clone(),
-            commit: "d".repeat(40),
             path: source_root,
             catalog,
         };
-        (source, snapshot, items)
+        (snapshot, items)
     }
 
     #[test]
@@ -1813,18 +1570,18 @@ mod tests {
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
             .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
         assert!(paths.home.join(".agents/skills/acme-review").is_dir());
         // The CLI reads this refusal as success when a second install lost the race.
-        assert!(install(&paths, &source, &snapshot, &item, false, false)
+        assert!(install(&paths, &pkg(&snapshot, &item), false, false)
             .expect_err("the same install again")
             .ends_with(ALREADY_INSTALLED));
         let ledger = read_ledger(&paths).expect("ledger");
         assert_eq!(ledger.items.len(), 1);
         assert_eq!(ledger.bindings.len(), 1);
         assert_eq!(ledger.resources.len(), 1);
-        uninstall(&paths, &source, &item.id, false).expect("uninstall");
+        uninstall(&paths, &item.id).expect("uninstall");
         assert!(!paths.home.join(".agents/skills/acme-review").exists());
     }
 
@@ -1834,8 +1591,8 @@ mod tests {
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
             .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
         let skill_file = paths.home.join(".agents/skills/acme-review/SKILL.md");
         assert!(!fs::read_to_string(&skill_file)
             .expect("skill")
@@ -1845,7 +1602,7 @@ mod tests {
         crate::invocation::set(&mut overrides, &item.id, &item.components[0], true);
         crate::invocation::write(&paths, &overrides).expect("write");
         let ids = [item.components[0].id.clone()];
-        install_components(&paths, &source, &snapshot, &item, false, false, Some(&ids))
+        install_components(&paths, &pkg(&snapshot, &item), false, false, Some(&ids))
             .expect("reinstall");
         assert!(fs::read_to_string(&skill_file)
             .expect("skill")
@@ -1871,15 +1628,17 @@ mod tests {
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
             .expect("enable");
-        let (source, snapshot, items) = batch_fixture(root.path());
+        let (snapshot, items) = batch_fixture(root.path());
         fs::create_dir_all(paths.home.join(".agents/skills/acme-debug"))
             .expect("unmanaged conflict");
-        let requests = items
+        let packages = items
             .iter()
-            .map(|item| BatchInstall {
-                source: &source,
-                snapshot: &snapshot,
-                item,
+            .map(|item| pkg(&snapshot, item))
+            .collect::<Vec<_>>();
+        let requests = packages
+            .iter()
+            .map(|package| BatchInstall {
+                package,
                 replace_unmanaged: false,
             })
             .collect::<Vec<_>>();
@@ -1897,8 +1656,9 @@ mod tests {
         assert!(paths.home.join(".agents/skills/acme-review").is_dir());
         assert!(paths.home.join(".agents/skills/acme-debug").is_dir());
 
-        let ids = items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
-        uninstall_batch(&paths, &source, &ids, false).expect("batch uninstall");
+        for item in &items {
+            uninstall(&paths, &item.id).expect("uninstall");
+        }
         assert!(!paths.home.join(".agents/skills/acme-review").exists());
         assert!(!paths.home.join(".agents/skills/acme-debug").exists());
         assert!(read_ledger(&paths).expect("ledger").items.is_empty());
@@ -2042,7 +1802,7 @@ mod tests {
 
         // The folder can't change yet, so the undo can't run.
         fs::set_permissions(&skills, fs::Permissions::from_mode(0o555)).expect("read-only");
-        let refused = reset_app(&paths, &[]);
+        let refused = reset_app(&paths);
         fs::set_permissions(&skills, fs::Permissions::from_mode(0o755)).expect("writable");
         assert!(refused.expect_err("refused").contains(UNDO_PENDING));
         assert!(
@@ -2050,7 +1810,7 @@ mod tests {
             "the undo is still owed"
         );
 
-        reset_app(&paths, &[]).expect("reset");
+        reset_app(&paths).expect("reset");
         assert_eq!(fs::read_to_string(&target).expect("target"), "original");
         assert!(!backup.exists());
         assert!(!paths.app_data().join(JOURNAL_FILE).exists());
@@ -2120,7 +1880,7 @@ mod tests {
             last_transaction_id: Some(transaction_id),
             ..InstallationLedger::default()
         };
-        ledger::write(&paths.app_data(), &ledger_state).expect("ledger");
+        ledger::write(&paths, &ledger_state).expect("ledger");
         super::journal::write_journal(&paths, &journal).expect("journal");
 
         recover(&paths).expect("recover");
@@ -2154,29 +1914,17 @@ mod tests {
             }"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let source = ConfiguredSource {
-            source_key: TEST_SOURCE_KEY.to_string(),
-            source_id: "acme".to_string(),
-            name: "Acme".to_string(),
-            description: "Test".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
+        let catalog = read_manifest_catalog(&source_root).expect("catalog");
         let old = catalog.items["old"].clone();
         let new = catalog.items["new"].clone();
         let snapshot = SourceSnapshot {
-            definition: source.clone(),
-            commit: "e".repeat(40),
             path: source_root,
             catalog,
         };
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("enable");
 
-        install(&paths, &source, &snapshot, &old, false, false).expect("install old");
-        assert!(install(&paths, &source, &snapshot, &new, false, false)
+        install(&paths, &pkg(&snapshot, &old), false, false).expect("install old");
+        assert!(install(&paths, &pkg(&snapshot, &new), false, false)
             .expect_err("conflict")
             .contains("can't be installed while"));
         assert!(paths.home.join(".agents/skills/acme-old").is_dir());
@@ -2185,232 +1933,14 @@ mod tests {
     }
 
     #[test]
-    fn source_reset_wipes_foreign_source_key_and_leaves_other_sources() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
-            .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
-        let other_root = root.path().join("other-source");
-        fs::create_dir_all(other_root.join("skills/keep")).expect("other skill");
-        fs::write(
-            other_root.join("skills/keep/SKILL.md"),
-            "---\nname: keep\ndescription: Keep this\n---\nBody\n",
-        )
-        .expect("other skill file");
-        fs::write(
-            other_root.join("agent-plugins.json"),
-            r#"{"version":2,"source":{"id":"other","name":"Other","description":"Keep"},"packages":[{"id":"keep","components":[{"kind":"skill","path":"skills/keep"}]}]}"#,
-        )
-        .expect("other manifest");
-        let other_key = "source-other000000";
-        let other_catalog = read_manifest_catalog(&other_root, other_key).expect("other catalog");
-        let other_source = ConfiguredSource {
-            source_key: other_key.to_string(),
-            source_id: "other".to_string(),
-            name: "Other".to_string(),
-            description: "Keep".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/other-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
-        let other_item = other_catalog.items["keep"].clone();
-        let other_snapshot = SourceSnapshot {
-            definition: other_source.clone(),
-            commit: "f".repeat(40),
-            path: other_root,
-            catalog: other_catalog,
-        };
-        install(
-            &paths,
-            &other_source,
-            &other_snapshot,
-            &other_item,
-            false,
-            false,
-        )
-        .expect("install other");
-
-        let mut ledger = read_ledger(&paths).expect("ledger");
-        ledger.items.get_mut(&item.id).expect("record").source_key = "stale-source-key".to_string();
-        crate::ledger::write(&paths.app_data(), &ledger).expect("rewrite");
-        assert_eq!(
-            crate::application::status::item_status(
-                &paths,
-                &read_ledger(&paths).expect("ledger"),
-                Some(&item),
-                &item.id
-            ),
-            crate::install::ItemStatus::SourceConflict
-        );
-        assert!(uninstall(&paths, &source, &item.id, true)
-            .expect_err("foreign")
-            .contains("owned by a different source"));
-
-        let target = paths.home.join(".agents/skills/acme-review");
-        fs::write(target.join("local.txt"), "edit").expect("local edit");
-        let outcome = reset_source(&paths, &source, Some(&snapshot)).expect("reset");
-        assert!(!outcome.backup_paths.is_empty());
-        assert!(!target.exists());
-        assert!(paths.home.join(".agents/skills/other-keep").is_dir());
-        let ledger = read_ledger(&paths).expect("ledger");
-        assert!(!ledger.items.contains_key(&item.id));
-        assert!(ledger.items.contains_key(&other_item.id));
-        assert_eq!(
-            crate::application::status::item_status(&paths, &ledger, Some(&item), &item.id),
-            crate::install::ItemStatus::Available
-        );
-    }
-
-    #[test]
-    fn source_reset_is_a_noop_when_the_source_has_no_ledger_records() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        let (source, snapshot, _) = fixture(root.path());
-        let outcome = reset_source(&paths, &source, Some(&snapshot)).expect("reset");
-        assert!(outcome.backup_paths.is_empty());
-        assert!(read_ledger(&paths).expect("ledger").items.is_empty());
-    }
-
-    #[test]
-    fn source_reset_clears_conflict_when_a_resource_cannot_be_staged() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
-            .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
-        let mut ledger = read_ledger(&paths).expect("ledger");
-        let binding_id = ledger.items[&item.id].binding_ids[0].clone();
-        let poison = paths.data.join("agent-plugins/poison.toml");
-        let resource_id = "resource-poison00000000000000".to_string();
-        ledger.resources.insert(
-            resource_id.clone(),
-            ResourceRecord {
-                id: resource_id.clone(),
-                identity: "entry://poison:key".to_string(),
-                desired_digest: "a".repeat(64),
-                owned: OwnedResource::StructuredEntry(OwnedStructuredEntry {
-                    document_path: poison.display().to_string(),
-                    format: StructuredFormat::Toml,
-                    key_path: vec!["poison".to_string()],
-                    value_digest: "a".repeat(64),
-                    document_digest: "a".repeat(64),
-                }),
-                consumer_binding_ids: vec![binding_id.clone()],
-                adapter_id: "cursor".to_string(),
-                dialect_id: "cursor-2026-08".to_string(),
-            },
-        );
-        ledger
-            .bindings
-            .get_mut(&binding_id)
-            .expect("binding")
-            .resource_ids
-            .push(resource_id);
-        ledger.items.get_mut(&item.id).expect("record").source_key = "stale-source-key".to_string();
-        crate::ledger::write(&paths.app_data(), &ledger).expect("rewrite");
-
-        reset_source(&paths, &source, Some(&snapshot)).expect("reset");
-        let ledger = read_ledger(&paths).expect("ledger");
-        assert!(!ledger.items.contains_key(&item.id));
-        assert_eq!(
-            crate::application::status::item_status(&paths, &ledger, Some(&item), &item.id),
-            crate::install::ItemStatus::Available
-        );
-        assert!(!paths.home.join(".agents/skills/acme-review").exists());
-    }
-
-    #[test]
-    fn source_reset_removes_leftover_namespaced_skill_directories() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        let (source, snapshot, _) = fixture(root.path());
-        let leftover = paths.home.join(".agents/skills/acme-review");
-        fs::create_dir_all(&leftover).expect("leftover");
-        fs::write(leftover.join("SKILL.md"), "stale").expect("stale skill");
-        reset_source(&paths, &source, Some(&snapshot)).expect("reset");
-        assert!(!leftover.exists());
-    }
-
-    #[test]
-    fn app_reset_uninstalls_every_source_and_leftover_directories() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
-            .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
-        let other_root = root.path().join("other-source");
-        fs::create_dir_all(other_root.join("skills/keep")).expect("other skill");
-        fs::write(
-            other_root.join("skills/keep/SKILL.md"),
-            "---\nname: keep\ndescription: Keep this\n---\nBody\n",
-        )
-        .expect("other skill file");
-        fs::write(
-            other_root.join("agent-plugins.json"),
-            r#"{"version":2,"source":{"id":"other","name":"Other","description":"Keep"},"packages":[{"id":"keep","components":[{"kind":"skill","path":"skills/keep"}]}]}"#,
-        )
-        .expect("other manifest");
-        let other_key = "source-other000000";
-        let other_catalog = read_manifest_catalog(&other_root, other_key).expect("other catalog");
-        let other_source = ConfiguredSource {
-            source_key: other_key.to_string(),
-            source_id: "other".to_string(),
-            name: "Other".to_string(),
-            description: "Keep".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/other-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
-        let other_item = other_catalog.items["keep"].clone();
-        let other_snapshot = SourceSnapshot {
-            definition: other_source.clone(),
-            commit: "f".repeat(40),
-            path: other_root,
-            catalog: other_catalog,
-        };
-        install(
-            &paths,
-            &other_source,
-            &other_snapshot,
-            &other_item,
-            false,
-            false,
-        )
-        .expect("install other");
-        let leftover = paths.home.join(".agents/skills/acme-stale");
-        fs::create_dir_all(&leftover).expect("leftover");
-        fs::write(leftover.join("SKILL.md"), "stale").expect("stale skill");
-
-        reset_app(
-            &paths,
-            &[
-                (source, Some(snapshot)),
-                (other_source, Some(other_snapshot)),
-            ],
-        )
-        .expect("reset");
-
-        assert!(!paths.home.join(".agents/skills/acme-review").exists());
-        assert!(!paths.home.join(".agents/skills/other-keep").exists());
-        assert!(!leftover.exists());
-        assert!(read_ledger(&paths).expect("ledger").items.is_empty());
-    }
-
-    #[test]
     fn app_reset_uninstalls_installs_even_when_the_source_is_no_longer_configured() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
             .expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
-        reset_app(&paths, &[]).expect("reset");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
+        reset_app(&paths).expect("reset");
         assert!(!paths.home.join(".agents/skills/acme-review").exists());
         assert!(read_ledger(&paths).expect("ledger").items.is_empty());
     }
@@ -2419,8 +1949,7 @@ mod tests {
     fn app_reset_is_a_noop_when_nothing_is_installed() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, _) = fixture(root.path());
-        let outcome = reset_app(&paths, &[(source, Some(snapshot))]).expect("reset");
+        let outcome = reset_app(&paths).expect("reset");
         assert!(outcome.backup_paths.is_empty());
         assert!(read_ledger(&paths).expect("ledger").items.is_empty());
     }
@@ -2453,21 +1982,9 @@ mod tests {
             }"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let source = ConfiguredSource {
-            source_key: TEST_SOURCE_KEY.to_string(),
-            source_id: "acme".to_string(),
-            name: "Acme".to_string(),
-            description: "Test".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
+        let catalog = read_manifest_catalog(&source_root).expect("catalog");
         let item = catalog.items["tools"].clone();
         let snapshot = SourceSnapshot {
-            definition: source.clone(),
-            commit: "c".repeat(40),
             path: source_root,
             catalog,
         };
@@ -2479,21 +1996,21 @@ mod tests {
         )
         .expect("config");
 
-        assert!(install(&paths, &source, &snapshot, &item, false, false)
+        assert!(install(&paths, &pkg(&snapshot, &item), false, false)
             .expect_err("approval")
             .contains("Tier 3"));
-        install(&paths, &source, &snapshot, &item, false, true).expect("install");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
         let config = fs::read_to_string(paths.home.join(".codex/config.toml")).expect("config");
         assert!(config.contains("model = \"gpt\" # keep"));
         assert!(config.contains("acme-database"));
 
-        uninstall(&paths, &source, &item.id, false).expect("uninstall");
+        uninstall(&paths, &item.id).expect("uninstall");
         let config = fs::read_to_string(paths.home.join(".codex/config.toml")).expect("config");
         assert!(config.contains("model = \"gpt\" # keep"));
         assert!(!config.contains("acme-database"));
     }
 
-    fn mixed_fixture(root: &Path) -> (ConfiguredSource, SourceSnapshot, CatalogItem) {
+    fn mixed_fixture(root: &Path) -> (SourceSnapshot, CatalogItem) {
         let source_root = root.join("mixed-source");
         fs::create_dir_all(source_root.join("skills/review")).expect("skill");
         fs::write(
@@ -2522,25 +2039,13 @@ mod tests {
             }"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let source = ConfiguredSource {
-            source_key: TEST_SOURCE_KEY.to_string(),
-            source_id: "acme".to_string(),
-            name: "Acme".to_string(),
-            description: "Test".to_string(),
-            locator: crate::locator::Locator::display_url(
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip".to_string(),
-            ),
-            repository_key: None,
-        };
+        let catalog = read_manifest_catalog(&source_root).expect("catalog");
         let item = catalog.items["tools"].clone();
         let snapshot = SourceSnapshot {
-            definition: source.clone(),
-            commit: "e".repeat(40),
             path: source_root,
             catalog,
         };
-        (source, snapshot, item)
+        (snapshot, item)
     }
 
     #[test]
@@ -2548,9 +2053,9 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::GithubCopilot, true).expect("enable");
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
 
-        install(&paths, &source, &snapshot, &item, false, true).expect("install");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
 
         assert!(paths.home.join(".agents/skills/acme-review").is_dir());
         let config =
@@ -2563,15 +2068,13 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("enable");
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         fs::create_dir_all(paths.home.join(".codex")).expect("codex");
         fs::write(paths.home.join(".codex/config.toml"), "model = \"gpt\"\n").expect("config");
 
         install_components(
             &paths,
-            &source,
-            &snapshot,
-            &item,
+            &pkg(&snapshot, &item),
             false,
             false,
             Some(&["review".to_string()]),
@@ -2589,9 +2092,7 @@ mod tests {
 
         install_components(
             &paths,
-            &source,
-            &snapshot,
-            &item,
+            &pkg(&snapshot, &item),
             false,
             true,
             Some(&["database".to_string()]),
@@ -2604,14 +2105,8 @@ mod tests {
         let ledger = read_ledger(&paths).expect("ledger");
         assert!(ledger.items[&item.id].selected_component_ids.is_empty());
 
-        uninstall_components(
-            &paths,
-            &source,
-            &item.id,
-            Some(&["review".to_string()]),
-            false,
-        )
-        .expect("uninstall skill");
+        uninstall_components(&paths, &item.id, Some(&["review".to_string()]))
+            .expect("uninstall skill");
         assert!(!paths.home.join(".agents/skills/acme-review").exists());
         assert!(fs::read_to_string(paths.home.join(".codex/config.toml"))
             .expect("config")
@@ -2622,14 +2117,8 @@ mod tests {
             vec!["database".to_string()]
         );
 
-        uninstall_components(
-            &paths,
-            &source,
-            &item.id,
-            Some(&["database".to_string()]),
-            false,
-        )
-        .expect("uninstall mcp");
+        uninstall_components(&paths, &item.id, Some(&["database".to_string()]))
+            .expect("uninstall mcp");
         assert!(!ledger_has_item(&paths, &item.id));
         assert!(!fs::read_to_string(paths.home.join(".codex/config.toml"))
             .expect("config")
@@ -2637,9 +2126,7 @@ mod tests {
     }
 
     fn forget_ledger(paths: &SystemPaths) {
-        for name in ["installations.json", "installations.json.previous"] {
-            let _ = fs::remove_file(paths.app_data().join(name));
-        }
+        ledger::write(paths, &InstallationLedger::default()).expect("forget");
     }
 
     fn ledger_has_item(paths: &SystemPaths, id: &str) -> bool {
@@ -2704,15 +2191,15 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
         fs::remove_dir_all(paths.home.join(".agents/skills/acme-review")).expect("delete");
         let ledger = read_ledger(&paths).expect("ledger");
         assert_eq!(
-            crate::application::status::item_status(&paths, &ledger, Some(&item), &item.id),
-            crate::install::ItemStatus::Missing
+            installation_state(&paths, &ledger, &item.id, None),
+            ContentState::Missing
         );
-        uninstall(&paths, &source, &item.id, false).expect("uninstall");
+        uninstall(&paths, &item.id).expect("uninstall");
         assert!(read_ledger(&paths).expect("ledger").items.is_empty());
     }
 
@@ -2721,11 +2208,11 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
         let target = paths.home.join(".agents/skills/acme-review");
         fs::write(target.join("local.txt"), "mine").expect("edit");
-        let outcome = install(&paths, &source, &snapshot, &item, true, false).expect("restore");
+        let outcome = install(&paths, &pkg(&snapshot, &item), true, false).expect("restore");
         assert_eq!(outcome.backup_paths.len(), 1);
         assert!(Path::new(&outcome.backup_paths[0])
             .join("local.txt")
@@ -2733,8 +2220,8 @@ mod tests {
         assert!(!target.join("local.txt").exists());
         let ledger = read_ledger(&paths).expect("ledger");
         assert_eq!(
-            crate::application::status::item_status(&paths, &ledger, Some(&item), &item.id),
-            crate::install::ItemStatus::Installed
+            installation_state(&paths, &ledger, &item.id, None),
+            ContentState::Match
         );
     }
 
@@ -2744,7 +2231,7 @@ mod tests {
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
         crate::agent_profiles::set_enabled(&paths, TargetId::ClaudeCode, true).expect("claude");
-        let (source, snapshot, item) = fixture(root.path());
+        let (snapshot, item) = fixture(root.path());
         for (folder, text) in [
             (".agents/skills", "shared copy"),
             (".claude/skills", "claude copy"),
@@ -2753,7 +2240,7 @@ mod tests {
             fs::create_dir_all(&own).expect("own skill");
             fs::write(own.join("SKILL.md"), text).expect("own text");
         }
-        let outcome = install(&paths, &source, &snapshot, &item, true, false).expect("replace");
+        let outcome = install(&paths, &pkg(&snapshot, &item), true, false).expect("replace");
         let mut kept = outcome
             .backup_paths
             .iter()
@@ -2767,10 +2254,10 @@ mod tests {
     fn keeping_a_connector_out_of_an_app_touches_no_other_app() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("codex");
-        install(&paths, &source, &snapshot, &item, false, true).expect("install");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
         // An app found after the install, which the connector never went to.
         crate::agent_profiles::set_enabled(&paths, TargetId::ClaudeCode, true).expect("claude");
 
@@ -2807,12 +2294,12 @@ mod tests {
     fn unreadable_agent_config_skips_only_that_agent() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("codex");
         fs::create_dir_all(paths.home.join(".codex")).expect("codex");
         fs::write(paths.home.join(".codex/config.toml"), "model = = broken").expect("broken");
-        let outcome = install(&paths, &source, &snapshot, &item, false, true).expect("install");
+        let outcome = install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
         assert_eq!(outcome.warnings.len(), 1);
         assert!(outcome.warnings[0].starts_with("Codex"));
         assert!(fs::read_to_string(paths.home.join(".cursor/mcp.json"))
@@ -2830,10 +2317,10 @@ mod tests {
     fn a_pulled_package_leaves_every_app_whose_settings_can_be_changed() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("codex");
-        install(&paths, &source, &snapshot, &item, false, true).expect("install");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
         let codex = paths.home.join(".codex/config.toml");
         assert!(fs::read_to_string(&codex).expect("codex").contains("acme"));
         fs::write(&codex, "model = = broken").expect("break codex");
@@ -2869,19 +2356,18 @@ mod tests {
     fn reinstall_over_an_unrecorded_identical_entry_keeps_the_ledger_whole() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("codex");
         fs::create_dir_all(paths.home.join(".codex")).expect("codex");
         fs::write(paths.home.join(".codex/config.toml"), "model = = broken").expect("broken");
-        install(&paths, &source, &snapshot, &item, false, true).expect("install");
-        let ledger_file = paths.app_data().join("installations.json");
-        let skipped = fs::read(&ledger_file).expect("ledger");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("install");
+        let skipped = read_ledger(&paths).expect("ledger");
         fs::write(paths.home.join(".codex/config.toml"), "").expect("fixed");
-        install(&paths, &source, &snapshot, &item, false, true).expect("add codex");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("add codex");
         // The last good copy from before Codex was added comes back, as after a damaged ledger.
-        fs::write(&ledger_file, skipped).expect("restore");
-        install(&paths, &source, &snapshot, &item, false, true).expect("reinstall");
+        ledger::write(&paths, &skipped).expect("restore");
+        install(&paths, &pkg(&snapshot, &item), false, true).expect("reinstall");
         let ledger = read_ledger(&paths).expect("ledger");
         // Reading prunes references to missing resources, so a lost entry shows
         // up as a binding that owns nothing.
@@ -2897,7 +2383,7 @@ mod tests {
                 binding.target_id
             );
         }
-        let plan = planner::plan(&paths, &snapshot, &item, None, None).expect("plan");
+        let plan = planner::plan(&paths, &pkg(&snapshot, &item), None, None).expect("plan");
         assert!(plan_satisfied(&ledger, &plan).expect("satisfied"));
     }
 
@@ -2905,14 +2391,12 @@ mod tests {
     fn a_component_no_detected_app_can_use_is_refused_not_recorded() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = mixed_fixture(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
         // Claude Desktop takes skills only through claude.ai.
         crate::agent_profiles::set_enabled(&paths, TargetId::ClaudeDesktop, true).expect("app");
         let error = install_components(
             &paths,
-            &source,
-            &snapshot,
-            &item,
+            &pkg(&snapshot, &item),
             false,
             false,
             Some(&["review".to_string()]),
@@ -2931,13 +2415,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let (source, snapshot, item) = fixture(root.path());
+        let (snapshot, item) = fixture(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Codex, true).expect("codex");
         crate::agent_profiles::set_enabled(&paths, TargetId::ClaudeCode, true).expect("claude");
         let shared = paths.home.join(".agents/skills");
         fs::create_dir_all(&shared).expect("skills");
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o555)).expect("read-only");
-        let outcome = install(&paths, &source, &snapshot, &item, false, false);
+        let outcome = install(&paths, &pkg(&snapshot, &item), false, false);
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("writable");
         let outcome = outcome.expect("installs for Claude Code");
         assert!(
@@ -2980,11 +2464,11 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("enable");
-        let (source, snapshot, item) = fixture(root.path());
-        install(&paths, &source, &snapshot, &item, false, false).expect("install");
+        let (snapshot, item) = fixture(root.path());
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
         // Another computer installed it into a shared folder; this one has no record.
         forget_ledger(&paths);
-        let outcome = install(&paths, &source, &snapshot, &item, false, false).expect("adopt");
+        let outcome = install(&paths, &pkg(&snapshot, &item), false, false).expect("adopt");
         assert!(outcome.backup_paths.is_empty());
         assert!(ledger_has_item(&paths, &item.id));
 
@@ -2994,7 +2478,7 @@ mod tests {
             "different",
         )
         .expect("differ");
-        assert!(install(&paths, &source, &snapshot, &item, false, false)
+        assert!(install(&paths, &pkg(&snapshot, &item), false, false)
             .expect_err("different content")
             .contains("already exists"));
     }

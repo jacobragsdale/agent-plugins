@@ -25,17 +25,15 @@ pub struct CatalogItem {
     pub id: String,
     pub local_id: String,
     pub source_id: String,
-    pub source_key: String,
     pub name: String,
     pub description: String,
     pub disable_model_invocation: bool,
     pub digest: String,
-    pub source: String,
-    pub source_is_directory: bool,
-    pub destination: PathBuf,
-    pub manifest_version: u8,
     pub components: Vec<CatalogComponent>,
     pub conflicts_with: Vec<String>,
+    /// The package's tags, then each skill's, without duplicates.
+    pub tags: Vec<String>,
+    pub deprecated: Option<crate::manifest::Deprecation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,18 +47,20 @@ pub struct CatalogComponent {
     pub id: String,
     pub kind: CatalogComponentKind,
     pub source: String,
-    pub source_is_directory: bool,
     pub digest: String,
     pub effective_name: String,
     pub description: String,
     pub disable_model_invocation: bool,
     pub mcp_server: Option<McpServer>,
+    /// A skill's SKILL.md tags; empty for MCP servers.
+    pub tags: Vec<String>,
 }
 
 struct SkillFrontmatter {
     name: String,
     description: String,
     disable_model_invocation: bool,
+    tags: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,7 +70,7 @@ pub struct ManifestCatalog {
     pub errors: Vec<CatalogError>,
 }
 
-pub fn read_manifest_catalog(root: &Path, source_key: &str) -> Result<ManifestCatalog, String> {
+pub fn read_manifest_catalog(root: &Path) -> Result<ManifestCatalog, String> {
     let manifest_path = root.join(SOURCE_MANIFEST_FILE);
     let bytes = fs::read(&manifest_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -93,7 +93,7 @@ pub fn read_manifest_catalog(root: &Path, source_key: &str) -> Result<ManifestCa
         })
         .collect::<Vec<_>>();
     for package in manifest.packages() {
-        match normalize_package(root, source_key, &manifest.source().id, package) {
+        match normalize_package(root, &manifest.source().id, package) {
             Ok(item) if items.contains_key(&item.local_id) => errors.push(CatalogError {
                 path: SOURCE_MANIFEST_FILE.to_string(),
                 message: format!("Duplicate package id: {}", item.local_id),
@@ -116,7 +116,6 @@ pub fn read_manifest_catalog(root: &Path, source_key: &str) -> Result<ManifestCa
             "The manifest does not contain any valid packages.{detail}"
         ));
     }
-    validate_destination_ownership(&items)?;
     Ok(ManifestCatalog {
         manifest,
         items,
@@ -141,7 +140,6 @@ pub fn materialize_agent_skill(
 
 fn normalize_package(
     root: &Path,
-    source_key: &str,
     source_id: &str,
     package: &ManifestPackage,
 ) -> Result<CatalogItem, String> {
@@ -157,14 +155,9 @@ fn normalize_package(
     for component in &package.components {
         normalize_component(root, source_id, package, component, &mut components)?;
     }
-    let source = package
-        .components
-        .first()
-        .map(|component| component.path().to_string())
-        .ok_or_else(|| format!("Package {} has no components.", package.id))?;
-    let source_is_directory = components
-        .first()
-        .is_some_and(|component| component.source_is_directory);
+    if components.is_empty() {
+        return Err(format!("Package {} has no components.", package.id));
+    }
     let default_description = format!("Portable agent configuration package {}.", package.id);
     let mut hasher = Sha256::new();
     hash_field(&mut hasher, canonical_id.as_bytes());
@@ -173,10 +166,6 @@ fn normalize_package(
         hash_field(&mut hasher, component.digest.as_bytes());
     }
     let digest = hex_encode(&hasher.finalize());
-    let destination = destination_home()?
-        .join(".agents")
-        .join("packages")
-        .join(&package_name);
     let skill_components = components
         .iter()
         .filter(|component| component.kind == CatalogComponentKind::Skill)
@@ -188,11 +177,20 @@ fn normalize_package(
             _ => default_description,
         },
     };
+    let mut tags = Vec::new();
+    for tag in package
+        .tags
+        .iter()
+        .chain(components.iter().flat_map(|component| &component.tags))
+    {
+        if !tags.contains(tag) {
+            tags.push(tag.clone());
+        }
+    }
     Ok(CatalogItem {
         id: canonical_id,
         local_id: package.id.clone(),
         source_id: source_id.to_string(),
-        source_key: source_key.to_string(),
         name: package.name.clone().unwrap_or_else(|| package_name.clone()),
         description,
         disable_model_invocation: !skill_components.is_empty()
@@ -200,12 +198,10 @@ fn normalize_package(
                 .iter()
                 .all(|component| component.disable_model_invocation),
         digest,
-        source,
-        source_is_directory,
-        destination,
-        manifest_version: 2,
         components,
         conflicts_with: package.conflicts_with.clone(),
+        tags,
+        deprecated: package.deprecated.clone(),
     })
 }
 
@@ -246,12 +242,12 @@ fn normalize_component(
                 id: component_id,
                 kind: CatalogComponentKind::Skill,
                 source: component.path().to_string(),
-                source_is_directory: true,
                 digest: directory_digest(&source_path)?,
                 effective_name,
                 description: skill.description,
                 disable_model_invocation: skill.disable_model_invocation,
                 mcp_server: None,
+                tags: skill.tags,
             });
         }
         ManifestComponent::McpServer { .. } => {
@@ -272,7 +268,6 @@ fn normalize_component(
                     id,
                     kind: CatalogComponentKind::McpServer,
                     source: component.path().to_string(),
-                    source_is_directory: false,
                     digest: sha256_hex(&serde_json::to_vec(&server).map_err(|error| {
                         format!("Could not serialize MCP server {server_name}: {error}")
                     })?),
@@ -280,6 +275,7 @@ fn normalize_component(
                     description: mcp_component_description(&server),
                     disable_model_invocation: false,
                     mcp_server: Some(server),
+                    tags: Vec::new(),
                 });
             }
         }
@@ -358,13 +354,6 @@ pub fn validate_relative_path(value: &str, label: &str) -> Result<PathBuf, Strin
     Ok(path)
 }
 
-fn destination_home() -> Result<PathBuf, String> {
-    if let Some(root) = crate::qa_paths::root()? {
-        return Ok(root.join("home"));
-    }
-    dirs::home_dir().ok_or_else(|| "Could not find your home directory.".to_string())
-}
-
 fn validate_local_id(value: &str) -> Result<(), String> {
     if value.len() <= 64 && valid_name(value) {
         Ok(())
@@ -425,33 +414,6 @@ pub fn validate_portable_component(component: &OsStr, path: &Path) -> Result<(),
     }
 }
 
-fn validate_destination_ownership(items: &BTreeMap<String, CatalogItem>) -> Result<(), String> {
-    let mut roots = items
-        .values()
-        .map(|item| {
-            (
-                normalized_path(&item.destination).to_lowercase(),
-                item.id.as_str(),
-            )
-        })
-        .collect::<Vec<_>>();
-    roots.sort();
-    for pair in roots.windows(2) {
-        let (left_path, left_item) = &pair[0];
-        let (right_path, right_item) = &pair[1];
-        if left_path == right_path
-            || right_path
-                .strip_prefix(left_path.as_str())
-                .is_some_and(|suffix| suffix.starts_with('/'))
-        {
-            return Err(format!(
-                "Installs {left_item} and {right_item} declare overlapping destinations."
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
@@ -475,7 +437,36 @@ fn parse_skill(path: &Path) -> Result<SkillFrontmatter, String> {
         name,
         description,
         disable_model_invocation: optional_boolean(&mapping, "disable-model-invocation")?,
+        tags: skill_tags(&mapping),
     })
+}
+
+/// Tags from `metadata.tags`, else `tags`: a list of strings or one
+/// comma-separated string. Anything else reads as no tags.
+fn skill_tags(mapping: &Mapping) -> Vec<String> {
+    let key = |name: &str| Value::String(name.to_string());
+    let value = mapping
+        .get(key("metadata"))
+        .and_then(Value::as_mapping)
+        .and_then(|metadata| metadata.get(key("tags")))
+        .or_else(|| mapping.get(key("tags")));
+    let raw = match value {
+        Some(Value::Sequence(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        Some(Value::String(text)) => text.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut tags = Vec::new();
+    for tag in raw {
+        let tag = tag.trim().to_lowercase();
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
 }
 
 fn mcp_component_description(server: &McpServer) -> String {
@@ -613,7 +604,7 @@ mod tests {
             "acme",
             r#"[{"id":"review","components":[{"kind":"skill","path":"skills/review"}]}]"#,
         );
-        let catalog = read_manifest_catalog(root.path(), "source-key").expect("catalog");
+        let catalog = read_manifest_catalog(root.path()).expect("catalog");
         let item = &catalog.items["review"];
         assert_eq!(item.name, "acme-review");
         assert_eq!(item.components[0].effective_name, "acme-review");
@@ -633,7 +624,7 @@ mod tests {
             "acme",
             r#"[{"id":"review","components":[{"kind":"skill","path":"skills/review"}]}]"#,
         );
-        let catalog = read_manifest_catalog(root.path(), "source-key").expect("catalog");
+        let catalog = read_manifest_catalog(root.path()).expect("catalog");
         let item = &catalog.items["review"];
         assert!(item.disable_model_invocation);
         assert!(item.components[0].disable_model_invocation);
@@ -670,7 +661,7 @@ mod tests {
               }
             ]"#,
         );
-        let catalog = read_manifest_catalog(root.path(), "source-key").expect("catalog");
+        let catalog = read_manifest_catalog(root.path()).expect("catalog");
         let item = &catalog.items["tools"];
         assert_eq!(item.description, "Plugin package.");
         assert!(!item.disable_model_invocation);
@@ -716,7 +707,7 @@ mod tests {
               }
             ]"#,
         );
-        let catalog = read_manifest_catalog(root.path(), "source-key").expect("catalog");
+        let catalog = read_manifest_catalog(root.path()).expect("catalog");
         let item = &catalog.items["tools"];
         assert!(item.disable_model_invocation);
         assert!(item.components[0].disable_model_invocation);
@@ -772,7 +763,7 @@ mod tests {
               {"id":"missing","components":[{"kind":"skill","path":"skills/missing"}]}
             ]"#,
         );
-        let catalog = read_manifest_catalog(root.path(), "source-key").expect("partial catalog");
+        let catalog = read_manifest_catalog(root.path()).expect("partial catalog");
         assert_eq!(catalog.items.len(), 1);
         assert_eq!(catalog.errors.len(), 1);
     }

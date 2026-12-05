@@ -21,9 +21,6 @@ pub const DEV_USER_ENV: &str = "AGENT_PLUGINS_DEV_USER";
 /// Comma-separated groups sent as `X-Dev-Groups` with the development header,
 /// so team rules can be exercised where there is no domain.
 pub const DEV_GROUPS_ENV: &str = "AGENT_PLUGINS_DEV_GROUPS";
-const INDEX_CACHE_FILE: &str = "marketplace-index.json";
-/// The index's ETag, so an unchanged index costs the server a 304.
-const INDEX_ETAG_FILE: &str = "marketplace-index.etag";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A failed request is tried at most this many more times.
@@ -34,12 +31,6 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 pub const CONNECT_FAILURE: &str = "Could not connect to";
 /// Closing words of the message for a request the server did not answer in time.
 pub const TIMED_OUT: &str = "timed out";
-const OUTBOX_FILE: &str = "events-outbox.json";
-const OUTBOX_MAX_EVENTS: usize = 1000;
-const OUTBOX_MAX_AGE_SECONDS: u64 = 7 * 86_400;
-/// The server accepts at most this many events in one request.
-const EVENTS_PER_BATCH: usize = 500;
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Health {
@@ -162,92 +153,6 @@ pub struct TeamMembership {
     pub display_name: String,
     #[serde(default)]
     pub owner: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexPublisher {
-    pub account: String,
-    pub display_name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexPackage {
-    pub id: String,
-    pub namespace: String,
-    pub package_id: String,
-    pub name: String,
-    pub description: String,
-    pub version: String,
-    pub publisher: IndexPublisher,
-    pub lane: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub component_kinds: Vec<String>,
-    pub published_at: String,
-    #[serde(default)]
-    pub installs: u64,
-    #[serde(default)]
-    pub installed_base: u64,
-    /// Only some people may see it: the package or its space is private.
-    #[serde(default)]
-    pub restricted: bool,
-    /// The caller sees it only because it was shared with them.
-    #[serde(default)]
-    pub shared_with_you: bool,
-    /// What the live version changed, in its publisher's words.
-    #[serde(default)]
-    pub changelog: Option<String>,
-    /// Whether an admin let everyone see its MCP server; `None` without one.
-    #[serde(default)]
-    pub mcp_approved: Option<bool>,
-}
-
-/// A named list of packages that install together, from the index.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexBundle {
-    pub id: String,
-    pub namespace: String,
-    pub bundle_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub publisher: IndexPublisher,
-    pub lane: String,
-    /// Canonical ids of the members the caller may see.
-    #[serde(default)]
-    pub members: Vec<String>,
-    #[serde(default)]
-    pub updated_at: String,
-    #[serde(default)]
-    pub restricted: bool,
-    #[serde(default)]
-    pub shared_with_you: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Index {
-    #[serde(default)]
-    pub generated_at: String,
-    #[serde(default)]
-    pub packages: Vec<IndexPackage>,
-    #[serde(default)]
-    pub bundles: Vec<IndexBundle>,
-    /// Packages their publisher or an admin pulled from every PC.
-    #[serde(default)]
-    pub revoked: Vec<String>,
-}
-
-impl Index {
-    pub fn package(&self, canonical_id: &str) -> Option<&IndexPackage> {
-        self.packages
-            .iter()
-            .find(|package| package.id == canonical_id)
-    }
 }
 
 /// How the client identifies itself to the marketplace.
@@ -472,91 +377,6 @@ pub fn fetch_me() -> Result<Me, String> {
         .map_err(|error| format!("{url} returned an unreadable identity document: {error}"))
 }
 
-pub fn fetch_index() -> Result<Index, String> {
-    fetch_index_since(None)?
-        .map(|(index, _)| index)
-        .ok_or_else(|| "The marketplace index did not change.".to_string())
-}
-
-/// The index, or `None` when it still has the ETag `since`, with its new ETag.
-fn fetch_index_since(since: Option<&str>) -> Result<Option<(Index, Option<String>)>, String> {
-    let url = format!("{}/api/index", base_url()?);
-    let client = client()?;
-    let response = send(&url, || {
-        let request = authorize(client.get(&url), &url)?;
-        Ok(match since {
-            Some(etag) => request.header(reqwest::header::IF_NONE_MATCH, etag),
-            None => request,
-        })
-    })?;
-    if response.status() == StatusCode::NOT_MODIFIED {
-        return Ok(None);
-    }
-    if !response.status().is_success() {
-        return Err(failure(&url, response));
-    }
-    let etag = response
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let index = response
-        .json::<Index>()
-        .map_err(|error| format!("{url} returned an unreadable index: {error}"))?;
-    Ok(Some((index, etag)))
-}
-
-/// Fetches the index and caches it; falls back to the cached copy when the
-/// server is unreachable or says it has not changed. Returns `None` when
-/// neither is available.
-pub fn index_with_cache(cache_base: &Path) -> Option<Index> {
-    let cached = read_cached_index(cache_base);
-    let etag = cached
-        .as_ref()
-        .and_then(|_| std::fs::read_to_string(cache_base.join(INDEX_ETAG_FILE)).ok());
-    match fetch_index_since(etag.as_deref().map(str::trim)) {
-        Ok(Some((index, etag))) => {
-            store_index(cache_base, &index, etag.as_deref());
-            Some(index)
-        }
-        Ok(None) => cached,
-        Err(error) => {
-            eprintln!("Marketplace index unavailable, using the cached copy: {error}");
-            cached
-        }
-    }
-}
-
-/// Caches a fetched index with its ETag. The ETag vouches for the cached copy, so it is kept only
-/// beside the copy it came with: after a failed cache write a 304 would bring back an older index
-/// (one that still lists a restored package as revoked) for as long as the server's stays the same.
-fn store_index(cache_base: &Path, index: &Index, etag: Option<&str>) {
-    let etag_file = cache_base.join(INDEX_ETAG_FILE);
-    let saved = serde_json::to_vec(index).ok().is_some_and(|json| {
-        let _ = std::fs::create_dir_all(cache_base);
-        match crate::fs_retry::replace_file(&cache_base.join(INDEX_CACHE_FILE), &json) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("Could not save the marketplace index: {error}");
-                false
-            }
-        }
-    });
-    match etag.filter(|_| saved) {
-        Some(etag) => {
-            let _ = crate::fs_retry::replace_file(&etag_file, etag.as_bytes());
-        }
-        None => {
-            let _ = std::fs::remove_file(etag_file);
-        }
-    }
-}
-
-pub fn read_cached_index(cache_base: &Path) -> Option<Index> {
-    let bytes = std::fs::read(cache_base.join(INDEX_CACHE_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
 /// Calls `/api/{path}` as the caller and returns the body of a successful
 /// answer. A read is retried like every other request; a change is sent once,
 /// so it never happens twice. A failed answer becomes its problem title.
@@ -680,6 +500,11 @@ pub struct ClientEvent {
     /// The version of each installed package that is up to date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_versions: Option<BTreeMap<String, String>>,
+    /// What kind of machine sent it: `windows`, `windows-vdi`, `wsl`,
+    /// `linux-container`, or `linux`.
+    pub environment: String,
+    /// The Agent Plugins program that sent it: `desktop` or `cli`.
+    pub app: String,
 }
 
 impl ClientEvent {
@@ -698,6 +523,8 @@ impl ClientEvent {
             to_version: None,
             device: None,
             installed_versions: None,
+            environment: agent_plugins_env::environment_kind().to_string(),
+            app: calling_app().to_string(),
         }
     }
 
@@ -743,16 +570,26 @@ impl ClientEvent {
     }
 }
 
-#[derive(Serialize)]
-struct EventsBatch<'a> {
-    events: &'a [ClientEvent],
+/// The Agent Plugins program sending events: the desktop window or the CLI.
+pub fn calling_app() -> &'static str {
+    if crate::WINDOW_RUNNING.load(std::sync::atomic::Ordering::Relaxed) {
+        "desktop"
+    } else {
+        "cli"
+    }
 }
 
-pub fn post_events(events: &[ClientEvent]) -> Result<(), String> {
+#[derive(Serialize)]
+struct EventsBatch<'a> {
+    events: &'a [serde_json::Value],
+}
+
+/// Posts one batch to `POST /api/v2/events`.
+pub fn post_events(events: &[serde_json::Value]) -> Result<(), String> {
     if events.is_empty() {
         return Ok(());
     }
-    let url = format!("{}/api/events", base_url()?);
+    let url = format!("{}/api/v2/events", base_url()?);
     let response = authorize(client()?.post(&url), &url)?
         .json(&EventsBatch { events })
         .send()
@@ -785,31 +622,29 @@ fn is_events_receipt(content_type: Option<&str>) -> bool {
 
 static PENDING_REPORTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
     std::sync::Mutex::new(Vec::new());
-/// One reporter at a time reads and rewrites the outbox.
-static OUTBOX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct QueuedEvent {
-    queued_at: u64,
-    event: ClientEvent,
-}
-
-/// Sends events from a background thread. Usage reporting never blocks or
-/// fails an operation. Events that cannot be delivered wait in an outbox on
-/// disk and go out with the next report. A short-lived process (the CLI) calls
-/// [`flush_events`] before exiting so the report is not lost with the process.
+/// Queues events in `state.db` and posts the outbox from a background
+/// thread. Usage reporting never blocks or fails an operation; what cannot be
+/// delivered waits for the next report. A short-lived process (the CLI) calls
+/// [`flush_events`] before exiting so the report is not lost with it.
 pub fn send_events_background(events: Vec<ClientEvent>) {
-    if events.is_empty() || locator::marketplace_base_url().is_none() {
+    if locator::marketplace_base_url().is_none() {
         return;
+    }
+    let Ok(paths) = crate::paths::SystemPaths::from_system() else {
+        return;
+    };
+    let bodies = events
+        .iter()
+        .filter_map(|event| serde_json::to_value(event).ok())
+        .collect::<Vec<_>>();
+    if let Err(error) = crate::telemetry::queue(&paths, &bodies) {
+        eprintln!("Could not queue usage events: {error}");
     }
     let spawned = std::thread::Builder::new()
         .name("marketplace-events".to_string())
         .spawn(move || {
-            let delivered = crate::sources::cache_base_dir().and_then(|cache| {
-                deliver_with_outbox(&cache.join(OUTBOX_FILE), events, post_events)
-            });
-            if let Err(error) = delivered {
+            if let Err(error) = crate::telemetry::deliver(&paths, post_events) {
                 eprintln!("Could not report usage to the marketplace; it will be retried: {error}");
             }
         });
@@ -822,75 +657,6 @@ pub fn send_events_background(events: Vec<ClientEvent>) {
         }
         Err(error) => eprintln!("Could not start the usage reporter: {error}"),
     }
-}
-
-/// Posts `events` after everything still queued in `outbox`, oldest first, in
-/// batches the server accepts. What is not delivered stays queued, capped at
-/// the newest 1,000 events from the last 7 days. Only the newest heartbeat is
-/// worth keeping, so a new one replaces any queued one.
-fn deliver_with_outbox(
-    outbox: &Path,
-    events: Vec<ClientEvent>,
-    post: impl Fn(&[ClientEvent]) -> Result<(), String>,
-) -> Result<(), String> {
-    let read = || {
-        std::fs::read(outbox)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<QueuedEvent>>(&bytes).ok())
-            .unwrap_or_default()
-    };
-    let save = |queue: &[QueuedEvent]| {
-        if queue.is_empty() {
-            let _ = std::fs::remove_file(outbox);
-        } else if let Ok(json) = serde_json::to_vec(queue) {
-            if let Some(parent) = outbox.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = crate::fs_retry::replace_file(outbox, &json);
-        }
-    };
-    let lock = || OUTBOX.lock().unwrap_or_else(|error| error.into_inner());
-    // On disk before anything is posted, so a process killed while posting loses
-    // nothing; the server drops a duplicate if the post got through. The lock
-    // covers the file only: another report must not wait for a slow post to queue.
-    let queue = {
-        let _guard = lock();
-        let now = epoch_seconds_now();
-        let mut queue = read();
-        if events.iter().any(|event| event.kind == "heartbeat") {
-            queue.retain(|queued| queued.event.kind != "heartbeat");
-        }
-        queue.extend(events.into_iter().map(|event| QueuedEvent {
-            queued_at: now,
-            event,
-        }));
-        queue.retain(|queued| now.saturating_sub(queued.queued_at) <= OUTBOX_MAX_AGE_SECONDS);
-        let excess = queue.len().saturating_sub(OUTBOX_MAX_EVENTS);
-        queue.drain(..excess);
-        save(&queue);
-        queue
-    };
-    let key = |queued: &QueuedEvent| serde_json::to_string(queued).unwrap_or_default();
-    let mut delivered = std::collections::BTreeSet::new();
-    let mut result = Ok(());
-    for batch in queue.chunks(EVENTS_PER_BATCH) {
-        let events = batch
-            .iter()
-            .map(|queued| queued.event.clone())
-            .collect::<Vec<_>>();
-        if let Err(error) = post(&events) {
-            result = Err(error);
-            break;
-        }
-        delivered.extend(batch.iter().map(key));
-    }
-    if !delivered.is_empty() {
-        let _guard = lock();
-        let mut queue = read();
-        queue.retain(|queued| !delivered.contains(&key(queued)));
-        save(&queue);
-    }
-    result
 }
 
 /// Waits for every in-flight usage report. Each report has its own request
@@ -1158,26 +924,6 @@ mod tests {
         assert!(!is_events_receipt(None));
     }
 
-    #[test]
-    fn an_index_that_could_not_be_cached_drops_its_etag() {
-        let cache = tempfile::tempdir().expect("cache");
-        let index = Index {
-            revoked: vec!["acme/review".to_string()],
-            ..Index::default()
-        };
-        store_index(cache.path(), &index, Some("\"v1\""));
-        assert_eq!(
-            std::fs::read_to_string(cache.path().join(INDEX_ETAG_FILE)).expect("etag"),
-            "\"v1\""
-        );
-
-        // A cache file that can't be replaced must not leave a newer ETag vouching for the old copy.
-        std::fs::remove_file(cache.path().join(INDEX_CACHE_FILE)).expect("remove");
-        std::fs::create_dir(cache.path().join(INDEX_CACHE_FILE)).expect("block the cache file");
-        store_index(cache.path(), &Index::default(), Some("\"v2\""));
-        assert!(!cache.path().join(INDEX_ETAG_FILE).exists());
-    }
-
     /// A self-signed certificate for localhost, trusted by nothing.
     const UNTRUSTED_CERT: &str = "MIIBmzCCAUGgAwIBAgIUIZ9hVrKfJCOuFKdb1Zd33iDfPtQwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MDkyNTIzMjQzMVoYDzIxMjYwOTAxMjMyNDMxWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARE7SSKUxTn0A8dvGU1K/qf/T9G72d0wm/uJv87lytJL0gPpV6hPx0tU5GDQCV0Oz2EHwYx1HQbYoODY/6ar6nbo28wbTAdBgNVHQ4EFgQUHk3lyxGNYjjzyehPdmOg7A4Oz3cwHwYDVR0jBBgwFoAUHk3lyxGNYjjzyehPdmOg7A4Oz3cwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZIzj0EAwIDSAAwRQIgemn/lCbAzkY29XruQGhqv6GODMc4LNqOyXtsi+IiyccCIQCmxyNRDAdG7pZ6zEhfzGvSlACSHd1Wh2ww6KZqY1HG4A==";
     const UNTRUSTED_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVn0geI0c5K0ur9wiOznRIE+iSyRmDlk4mwQFBtIv7kShRANCAARE7SSKUxTn0A8dvGU1K/qf/T9G72d0wm/uJv87lytJL0gPpV6hPx0tU5GDQCV0Oz2EHwYx1HQbYoODY/6ar6nb";
@@ -1201,44 +947,6 @@ mod tests {
         // One that sends only older items never moves the place back.
         let (newest, news) = after_seen(40, vec![item(39), item(30)]);
         assert_eq!((newest, news.len()), (40, 0));
-    }
-
-    #[test]
-    fn a_report_queues_while_another_is_still_posting() {
-        let dir = tempfile::tempdir().expect("dir");
-        let outbox = dir.path().join(OUTBOX_FILE);
-        let (done, finished) = std::sync::mpsc::channel();
-        deliver_with_outbox(
-            &outbox,
-            vec![ClientEvent::heartbeat(
-                Vec::new(),
-                Vec::new(),
-                BTreeMap::new(),
-                BTreeMap::new(),
-            )],
-            |_| {
-                // While this post hangs, the next report must still reach the disk.
-                let (outbox, done) = (outbox.clone(), done.clone());
-                std::thread::spawn(move || {
-                    let _ = deliver_with_outbox(
-                        &outbox,
-                        vec![ClientEvent::install("acme/tools", None, Vec::new())],
-                        |_| Err("offline".to_string()),
-                    );
-                    let _ = done.send(());
-                });
-                finished
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .map_err(|_| "the second report waited for this post".to_string())
-            },
-        )
-        .expect("delivered");
-        let queued = std::fs::read_to_string(&outbox).expect("the install is still queued");
-        assert!(queued.contains("acme/tools"));
-        assert!(
-            !queued.contains("heartbeat"),
-            "only what was delivered leaves"
-        );
     }
 
     #[test]
@@ -1326,62 +1034,6 @@ mod tests {
         );
         assert_eq!(problem_message("<html>Bad gateway</html>"), None);
         assert_eq!(problem_message(r#"{"status":503}"#), None);
-    }
-
-    #[test]
-    fn undelivered_events_wait_in_the_outbox_for_the_next_report() {
-        let dir = tempfile::tempdir().expect("dir");
-        let outbox = dir.path().join(OUTBOX_FILE);
-        let offline = |_: &[ClientEvent]| Err("offline".to_string());
-        let heartbeat =
-            || ClientEvent::heartbeat(Vec::new(), Vec::new(), BTreeMap::new(), BTreeMap::new());
-        deliver_with_outbox(
-            &outbox,
-            vec![
-                heartbeat(),
-                ClientEvent::uninstall("acme/review", Vec::new()),
-            ],
-            offline,
-        )
-        .expect_err("offline");
-        deliver_with_outbox(&outbox, vec![heartbeat()], offline).expect_err("still offline");
-
-        let sent = std::cell::RefCell::new(Vec::new());
-        deliver_with_outbox(
-            &outbox,
-            vec![ClientEvent::install("acme/tools", None, Vec::new())],
-            |events| {
-                sent.borrow_mut()
-                    .extend(events.iter().map(|event| event.kind.clone()));
-                Ok(())
-            },
-        )
-        .expect("delivered");
-
-        assert_eq!(
-            sent.into_inner(),
-            ["uninstall", "heartbeat", "install"],
-            "queued events go first, and only the newest heartbeat is kept"
-        );
-        assert!(!outbox.exists());
-    }
-
-    #[test]
-    fn events_being_posted_are_already_in_the_outbox() {
-        let dir = tempfile::tempdir().expect("dir");
-        let outbox = dir.path().join(OUTBOX_FILE);
-        deliver_with_outbox(
-            &outbox,
-            vec![ClientEvent::install("acme/tools", None, Vec::new())],
-            |_| {
-                // The process could be killed here, mid-post.
-                let queued = std::fs::read_to_string(&outbox).expect("queued before the post");
-                assert!(queued.contains("acme/tools"));
-                Ok(())
-            },
-        )
-        .expect("delivered");
-        assert!(!outbox.exists());
     }
 
     #[test]

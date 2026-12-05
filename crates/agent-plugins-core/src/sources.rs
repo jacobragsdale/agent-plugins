@@ -10,14 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAX_SOURCE_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_SOURCE_FILES: usize = 2_000;
 
-pub fn cache_base_dir() -> Result<PathBuf, String> {
-    crate::paths::SystemPaths::cache_base()
-}
-
-pub fn config_base_dir() -> Result<PathBuf, String> {
-    crate::paths::SystemPaths::config_base()
-}
-
 pub fn sync_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -30,13 +22,6 @@ pub fn sync_directory(path: &Path) -> Result<(), String> {
         let _ = path;
         Ok(())
     }
-}
-
-pub fn valid_commit_sha(value: &str) -> bool {
-    matches!(value.len(), 40 | 64)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub fn temporary_path(parent: &Path, label: &str) -> PathBuf {

@@ -71,7 +71,7 @@ fn stage(
     let mut servers = Map::new();
     let mut seen = BTreeSet::new();
     for root in package_roots {
-        let catalog = read_manifest_catalog(root, "cowork-export")?;
+        let catalog = read_manifest_catalog(root)?;
         for item in catalog.items.values() {
             for component in &item.components {
                 if !seen.insert(component.effective_name.clone()) {
@@ -324,6 +324,7 @@ mod tests {
             args: vec!["warehouse-mcp".to_string()],
             env: [("TOKEN".to_string(), "${WAREHOUSE_TOKEN}".to_string())].into(),
             cwd: None,
+            env_metadata: Default::default(),
         };
         assert_eq!(
             cowork_server(&server),

@@ -64,6 +64,25 @@ pub struct ManifestPackage {
     pub components: Vec<ManifestComponent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts_with: Vec<String>,
+    /// Search tags, such as `data` or `sql`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Set when the package should no longer be installed; clients point at
+    /// the replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<Deprecation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[schemars(deny_unknown_fields)]
+pub struct Deprecation {
+    /// The package to switch to, as `namespace/package`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 1024))]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -254,6 +273,28 @@ fn validate_package(package: &ManifestPackage) -> Result<(), String> {
                 "Package {} has an empty component path.",
                 package.id
             ));
+        }
+    }
+    for tag in &package.tags {
+        validate_text(tag, "package.tags", 1, 32)?;
+    }
+    if let Some(deprecated) = &package.deprecated {
+        if let Some(message) = &deprecated.message {
+            validate_text(message, "package.deprecated.message", 1, 1024)?;
+        }
+        if let Some(replacement) = &deprecated.replaced_by {
+            let valid = replacement
+                .split_once('/')
+                .is_some_and(|(source_id, package_id)| {
+                    validate_source_id(source_id).is_ok()
+                        && validate_package_id(package_id, "replacement package").is_ok()
+                });
+            if !valid {
+                return Err(format!(
+                    "Package {} has invalid deprecated.replacedBy {replacement:?}; use namespace/package-id.",
+                    package.id
+                ));
+            }
         }
     }
     for conflict in &package.conflicts_with {

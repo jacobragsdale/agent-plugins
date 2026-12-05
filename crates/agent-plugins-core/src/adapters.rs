@@ -16,6 +16,23 @@ use std::path::{Path, PathBuf};
 pub struct PlanningContext<'a> {
     pub paths: &'a SystemPaths,
     pub source_root: &'a Path,
+    /// The package being planned, `ns/pkg`: what an `mcp-bridge` entry names.
+    pub installation_id: &'a str,
+    /// How many MCP servers the package has.
+    pub mcp_servers: usize,
+}
+
+impl PlanningContext<'_> {
+    /// The `--server` argument that lets `agent-plugins mcp-bridge` find
+    /// `component` in the ledger: `ns/pkg`, or `ns/pkg/<component>` when
+    /// the package has more than one MCP server.
+    fn bridge_server(&self, component: &CatalogComponent) -> String {
+        if self.mcp_servers > 1 {
+            format!("{}/{}", self.installation_id, component.id)
+        } else {
+            self.installation_id.to_string()
+        }
+    }
 }
 
 pub struct TargetPlan {
@@ -82,7 +99,9 @@ enum McpMapping {
         relative: &'static str,
     },
     OpenCode,
-    /// `claude_desktop_config.json`, stdio servers only.
+    /// `claude_desktop_config.json`. Remote servers, and local ones that
+    /// read environment variables, are reached through `agent-plugins
+    /// mcp-bridge`, so no secret or token is written to the file.
     ClaudeDesktop,
     /// The target does not use MCP servers; the reason says what it uses.
     Unsupported(&'static str),
@@ -124,7 +143,12 @@ impl TargetSpec {
 
     /// Where and how this target keeps `server`, or the plain reason it
     /// cannot take it.
-    fn mcp_entries(self, server: &McpServer, paths: &SystemPaths) -> Result<Vec<McpEntry>, String> {
+    fn mcp_entries(
+        self,
+        server: &McpServer,
+        paths: &SystemPaths,
+        bridge_server: &str,
+    ) -> Result<Vec<McpEntry>, String> {
         let home = &paths.home;
         let name = self.target_id.display_name();
         match self.mcp {
@@ -179,16 +203,11 @@ impl TargetSpec {
                 opencode_mcp_value(server),
             )]),
             McpMapping::ClaudeDesktop => {
-                if !matches!(server, McpServer::Stdio { .. }) {
-                    return Err("Claude Desktop reads only local command servers from its configuration file. Add remote servers in Claude Desktop under Settings > Connectors.".to_string());
-                }
-                let names = server.environment_names();
-                if !names.is_empty() {
-                    return Err(format!(
-                        "Claude Desktop can't read {} from your settings, so this connector isn't added there.",
-                        names.into_iter().collect::<Vec<_>>().join(", ")
-                    ));
-                }
+                let value = if server.is_remote() || !server.environment_names().is_empty() {
+                    bridge_entry(bridge_server)?
+                } else {
+                    json_server(server, EnvSyntax::Dollar, None)
+                };
                 // The MSIX build reads a virtualized copy under its package
                 // folder, which exists once the app has been launched. The
                 // roaming path serves the older installer and macOS.
@@ -209,7 +228,7 @@ impl TargetSpec {
                     document,
                     StructuredFormat::Json,
                     "mcpServers",
-                    json_server(server, EnvSyntax::Dollar, None),
+                    value,
                 )])
             }
             McpMapping::Unsupported(reason) => Err(reason.to_string()),
@@ -217,13 +236,13 @@ impl TargetSpec {
     }
 }
 
-/// The primary targets first, matching `TargetId::ALL`.
+/// The Tier-1 targets first, matching `TargetId::ALL`.
 static SPECS: [TargetSpec; 9] = [
     TargetSpec {
-        target_id: TargetId::GithubCopilot,
-        skill: SkillProjection::SharedAgents,
-        unknown_dialect_allows_shared_skills: true,
-        mcp: McpMapping::GithubCopilot,
+        target_id: TargetId::ClaudeDesktop,
+        skill: SkillProjection::ClaudeAccountUpload,
+        unknown_dialect_allows_shared_skills: false,
+        mcp: McpMapping::ClaudeDesktop,
     },
     TargetSpec {
         target_id: TargetId::Cursor,
@@ -232,16 +251,24 @@ static SPECS: [TargetSpec; 9] = [
         mcp: McpMapping::Cursor,
     },
     TargetSpec {
+        target_id: TargetId::GrokBuild,
+        skill: SkillProjection::SharedAgents,
+        unknown_dialect_allows_shared_skills: true,
+        mcp: McpMapping::CodexToml {
+            relative: ".grok/config.toml",
+        },
+    },
+    TargetSpec {
+        target_id: TargetId::GithubCopilot,
+        skill: SkillProjection::SharedAgents,
+        unknown_dialect_allows_shared_skills: true,
+        mcp: McpMapping::GithubCopilot,
+    },
+    TargetSpec {
         target_id: TargetId::ClaudeCode,
         skill: SkillProjection::NativeClaude,
         unknown_dialect_allows_shared_skills: false,
         mcp: McpMapping::ClaudeCode,
-    },
-    TargetSpec {
-        target_id: TargetId::ClaudeDesktop,
-        skill: SkillProjection::ClaudeAccountUpload,
-        unknown_dialect_allows_shared_skills: false,
-        mcp: McpMapping::ClaudeDesktop,
     },
     TargetSpec {
         target_id: TargetId::OpenCode,
@@ -273,14 +300,6 @@ static SPECS: [TargetSpec; 9] = [
         unknown_dialect_allows_shared_skills: true,
         mcp: McpMapping::CodexToml {
             relative: ".codex/config.toml",
-        },
-    },
-    TargetSpec {
-        target_id: TargetId::GrokBuild,
-        skill: SkillProjection::SharedAgents,
-        unknown_dialect_allows_shared_skills: true,
-        mcp: McpMapping::CodexToml {
-            relative: ".grok/config.toml",
         },
     },
 ];
@@ -364,7 +383,8 @@ impl TargetSpec {
                 self.target_id.display_name()
             )));
         }
-        let entries = match self.mcp_entries(server, context.paths) {
+        let bridge_server = context.bridge_server(component);
+        let entries = match self.mcp_entries(server, context.paths, &bridge_server) {
             Ok(entries) => entries,
             Err(reason) => return Ok(TargetPlan::unsupported(reason)),
         };
@@ -387,6 +407,19 @@ impl TargetSpec {
             ],
         })
     }
+}
+
+/// A Claude Desktop entry that starts `agent-plugins mcp-bridge`, which
+/// reads the approved server from the ledger and supplies variables and
+/// sign-in itself.
+fn bridge_entry(bridge_server: &str) -> Result<Value, String> {
+    let cli = crate::paths::cli_executable().ok_or_else(|| {
+        "Claude Desktop reaches this server through the agent-plugins command, which wasn't found beside this app.".to_string()
+    })?;
+    Ok(json!({
+        "command": cli.display().to_string(),
+        "args": ["mcp-bridge", "--server", bridge_server],
+    }))
 }
 
 /// The user settings folder of each VS Code edition that has been started
@@ -436,6 +469,7 @@ fn json_server(server: &McpServer, syntax: EnvSyntax, types: Option<[&str; 3]>) 
             args,
             env,
             cwd,
+            ..
         } => {
             object.insert("command".to_string(), text(command));
             if !args.is_empty() {
@@ -452,7 +486,7 @@ fn json_server(server: &McpServer, syntax: EnvSyntax, types: Option<[&str; 3]>) 
             }
             0
         }
-        McpServer::StreamableHttp { url, headers } | McpServer::Sse { url, headers } => {
+        McpServer::StreamableHttp { url, headers, .. } | McpServer::Sse { url, headers, .. } => {
             object.insert("url".to_string(), text(url));
             if !headers.is_empty() {
                 object.insert("headers".to_string(), spelled_map(headers, syntax));
@@ -486,6 +520,7 @@ fn codex_server(server: &McpServer, app: &str) -> Result<Value, String> {
             args,
             env,
             cwd,
+            ..
         } => {
             if has_reference(command) || args.iter().any(|arg| has_reference(arg)) {
                 return Err(cannot("its command line"));
@@ -524,7 +559,7 @@ fn codex_server(server: &McpServer, app: &str) -> Result<Value, String> {
                 object.insert("cwd".to_string(), Value::String(cwd.clone()));
             }
         }
-        McpServer::StreamableHttp { url, headers } | McpServer::Sse { url, headers } => {
+        McpServer::StreamableHttp { url, headers, .. } | McpServer::Sse { url, headers, .. } => {
             if has_reference(url) {
                 return Err(cannot("its address"));
             }
@@ -572,6 +607,7 @@ fn opencode_mcp_value(server: &McpServer) -> Value {
             args,
             env,
             cwd,
+            ..
         } => {
             let mut object = Map::from_iter([
                 ("type".to_string(), Value::String("local".to_string())),
@@ -597,7 +633,7 @@ fn opencode_mcp_value(server: &McpServer) -> Value {
             }
             Value::Object(object)
         }
-        McpServer::StreamableHttp { url, headers } | McpServer::Sse { url, headers } => {
+        McpServer::StreamableHttp { url, headers, .. } | McpServer::Sse { url, headers, .. } => {
             let mut object = Map::from_iter([
                 ("type".to_string(), Value::String("remote".to_string())),
                 ("url".to_string(), text(url)),
@@ -687,12 +723,12 @@ mod tests {
             id: "review".to_string(),
             kind: CatalogComponentKind::Skill,
             source: "skills/review".to_string(),
-            source_is_directory: true,
             digest: "skill-digest".to_string(),
             effective_name: "acme-review".to_string(),
             description: "Review code.".to_string(),
             disable_model_invocation: false,
             mcp_server: None,
+            tags: Vec::new(),
         }
     }
 
@@ -701,7 +737,6 @@ mod tests {
             id: "database".to_string(),
             kind: CatalogComponentKind::McpServer,
             source: "mcp/database.json".to_string(),
-            source_is_directory: false,
             digest: "mcp-digest".to_string(),
             effective_name: "acme-database".to_string(),
             description: "Runs node.".to_string(),
@@ -711,7 +746,9 @@ mod tests {
                 args: vec!["server.js".to_string()],
                 env: BTreeMap::new(),
                 cwd: None,
+                env_metadata: Default::default(),
             }),
+            tags: Vec::new(),
         }
     }
 
@@ -728,7 +765,16 @@ mod tests {
             dialect_id: target_id.current_dialect(),
         };
         adapter(target_id)
-            .plan(component, &profile, &PlanningContext { paths, source_root })
+            .plan(
+                component,
+                &profile,
+                &PlanningContext {
+                    paths,
+                    source_root,
+                    installation_id: "acme/tools",
+                    mcp_servers: 1,
+                },
+            )
             .expect("plan")
     }
 
@@ -739,6 +785,7 @@ mod tests {
             args: vec!["server.js".to_string()],
             env: BTreeMap::from([("MODE".to_string(), "safe".to_string())]),
             cwd: Some("/tmp/plugin".to_string()),
+            env_metadata: Default::default(),
         };
         assert_eq!(
             opencode_mcp_value(&server),
@@ -765,6 +812,8 @@ mod tests {
         let context = PlanningContext {
             paths: &paths,
             source_root: root.path(),
+            installation_id: "acme/tools",
+            mcp_servers: 1,
         };
         let skill = skill_component();
         let skill_plan = adapter(TargetId::Codex)
@@ -792,6 +841,8 @@ mod tests {
         let context = PlanningContext {
             paths: &paths,
             source_root: root.path(),
+            installation_id: "acme/tools",
+            mcp_servers: 1,
         };
         let skill = skill_component();
         let mcp = stdio_component();
@@ -957,12 +1008,14 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_rejects_remote_servers() {
+    fn claude_desktop_reaches_remote_servers_through_the_bridge() {
         let root = tempfile::tempdir().expect("root");
         let mut component = stdio_component();
         component.mcp_server = Some(McpServer::StreamableHttp {
-            url: "https://mcp.example.com/mcp".to_string(),
-            headers: BTreeMap::new(),
+            url: "https://warehouse.contoso.internal/mcp".to_string(),
+            headers: BTreeMap::from([("Authorization".to_string(), "Bearer ${TOKEN}".to_string())]),
+            auth: crate::mcp::McpAuth::Negotiate,
+            env_metadata: Default::default(),
         });
         let plan = plan_for(
             TargetId::ClaudeDesktop,
@@ -970,11 +1023,57 @@ mod tests {
             &paths(root.path()),
             root.path(),
         );
-        assert!(matches!(
-            plan.capability,
-            CapabilityResult::Unsupported { .. }
-        ));
-        assert!(plan.resources.is_empty());
+        let entries = entries(&plan);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].key_path,
+            ["mcpServers".to_string(), "acme-database".to_string()]
+        );
+        assert_eq!(
+            entries[0].value,
+            json!({
+                "command": "/opt/agent-plugins/agent-plugins",
+                "args": ["mcp-bridge", "--server", "acme/tools"]
+            })
+        );
+        // No address, header, token or sign-in setting reaches the file.
+        let written = entries[0].value.to_string();
+        assert!(!written.contains("contoso") && !written.contains("TOKEN"));
+    }
+
+    #[test]
+    fn a_bridge_entry_names_the_server_when_a_package_has_several() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = paths(root.path());
+        let mut component = stdio_component();
+        component.mcp_server = Some(McpServer::Sse {
+            url: "https://events.contoso.internal/sse".to_string(),
+            headers: BTreeMap::new(),
+            auth: Default::default(),
+            env_metadata: Default::default(),
+        });
+        let profile = AgentProfile {
+            target_id: TargetId::ClaudeDesktop,
+            enabled: true,
+            scopes: vec!["user".to_string()],
+            dialect_id: TargetId::ClaudeDesktop.current_dialect(),
+        };
+        let plan = adapter(TargetId::ClaudeDesktop)
+            .plan(
+                &component,
+                &profile,
+                &PlanningContext {
+                    paths: &paths,
+                    source_root: root.path(),
+                    installation_id: "acme/tools",
+                    mcp_servers: 2,
+                },
+            )
+            .expect("plan");
+        assert_eq!(
+            entries(&plan)[0].value["args"],
+            json!(["mcp-bridge", "--server", "acme/tools/database"])
+        );
     }
 
     fn remote_component(headers: &[(&str, &str)]) -> CatalogComponent {
@@ -985,6 +1084,8 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
+            auth: Default::default(),
+            env_metadata: Default::default(),
         });
         component
     }
@@ -1053,6 +1154,7 @@ mod tests {
                 ("MODE".to_string(), "safe".to_string()),
             ]),
             cwd: None,
+            env_metadata: Default::default(),
         });
         assert_eq!(
             entries(&plan_for(TargetId::Codex, &component, &paths, root.path()))[0].value,
@@ -1063,6 +1165,7 @@ mod tests {
             args: vec!["--key=${API_KEY}".to_string()],
             env: BTreeMap::new(),
             cwd: None,
+            env_metadata: Default::default(),
         });
         let plan = plan_for(TargetId::Codex, &component, &paths, root.path());
         assert!(matches!(
@@ -1123,14 +1226,15 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_refuses_servers_that_read_environment_variables() {
+    fn claude_desktop_bridges_local_servers_that_read_variables_and_keeps_plain_ones_direct() {
         let root = tempfile::tempdir().expect("root");
         let mut component = stdio_component();
         component.mcp_server = Some(McpServer::Stdio {
             command: "uvx".to_string(),
-            args: Vec::new(),
+            args: vec!["warehouse-mcp".to_string()],
             env: BTreeMap::from([("API_KEY".to_string(), "${API_KEY}".to_string())]),
             cwd: None,
+            env_metadata: Default::default(),
         });
         let plan = plan_for(
             TargetId::ClaudeDesktop,
@@ -1138,9 +1242,25 @@ mod tests {
             &paths(root.path()),
             root.path(),
         );
-        match plan.capability {
-            CapabilityResult::Unsupported { reason } => assert!(reason.contains("API_KEY")),
-            other => panic!("expected unsupported, got {other:?}"),
-        }
+        let value = &entries(&plan)[0].value;
+        assert_eq!(
+            value["args"],
+            json!(["mcp-bridge", "--server", "acme/tools"])
+        );
+        assert!(
+            value.get("env").is_none(),
+            "no variable or secret is written"
+        );
+
+        let plain = plan_for(
+            TargetId::ClaudeDesktop,
+            &stdio_component(),
+            &paths(root.path()),
+            root.path(),
+        );
+        assert_eq!(
+            entries(&plain)[0].value,
+            json!({"command": "node", "args": ["server.js"]})
+        );
     }
 }

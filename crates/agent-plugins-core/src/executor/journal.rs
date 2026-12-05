@@ -2,7 +2,7 @@
 
 use super::{existing_path_digest, path_entry_exists, remove_any};
 use crate::fs_retry;
-use crate::ledger::{self, InstallationLedger, LegacyPathRoots};
+use crate::ledger::{self, InstallationLedger};
 use crate::paths::SystemPaths;
 use crate::sources::{sync_directory, temporary_path};
 use serde::{Deserialize, Serialize};
@@ -299,16 +299,7 @@ fn sweep_parked_cleanups(paths: &SystemPaths) {
 }
 
 pub(super) fn read_ledger_raw(paths: &SystemPaths) -> Result<InstallationLedger, String> {
-    ledger::read(
-        &paths.app_data(),
-        LegacyPathRoots {
-            home: &paths.home,
-            config: &paths.config,
-            data: &paths.data,
-            local_data: &paths.local_data,
-            cache: &paths.cache,
-        },
-    )
+    ledger::read(paths)
 }
 
 pub(super) fn write_journal(

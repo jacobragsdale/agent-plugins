@@ -1,7 +1,26 @@
 //! Host filesystem roots. Paths resolve; they do not recover journals or mutate state.
 
-use crate::ledger::OwnedPath;
 use std::path::{Path, PathBuf};
+
+/// The `agent-plugins` command-line program: this program when it is the
+/// CLI, else `agent-plugins(.exe)` beside the running app, else the one on
+/// `PATH`. App configurations that start `mcp-bridge` name it by its
+/// absolute path.
+pub fn cli_executable() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(PathBuf::from("/opt/agent-plugins/agent-plugins"));
+    }
+    let name = format!("agent-plugins{}", std::env::consts::EXE_SUFFIX);
+    let current = std::env::current_exe().ok()?;
+    if current.file_name().and_then(|file| file.to_str()) == Some(name.as_str()) {
+        return Some(current);
+    }
+    let beside = current.parent()?.join(&name);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    agent_plugins_env::find_program("agent-plugins")
+}
 
 #[derive(Clone, Debug)]
 pub struct SystemPaths {
@@ -48,28 +67,6 @@ impl SystemPaths {
             self.local_data.join("agent-plugins"),
             self.cache.join("agent-plugins"),
         ]
-    }
-
-    pub fn cache_base() -> Result<PathBuf, String> {
-        if let Some(root) = crate::qa_paths::root()? {
-            return Ok(root.join("cache/agent-plugins"));
-        }
-        dirs::cache_dir()
-            .map(|directory| directory.join("agent-plugins"))
-            .ok_or_else(|| "Could not find your cache directory.".to_string())
-    }
-
-    pub fn config_base() -> Result<PathBuf, String> {
-        if let Some(root) = crate::qa_paths::root()? {
-            return Ok(root.join("config/agent-plugins"));
-        }
-        dirs::config_dir()
-            .map(|directory| directory.join("agent-plugins"))
-            .ok_or_else(|| "Could not find your configuration directory.".to_string())
-    }
-
-    pub fn resolve_owned(&self, owned: &OwnedPath) -> Result<PathBuf, String> {
-        self.validate_destination(Path::new(&owned.path))
     }
 
     pub fn validate_destination(&self, path: &Path) -> Result<PathBuf, String> {

@@ -60,7 +60,7 @@ where
     );
     let resolved = expand::resolve(target, &referenced, true, context.env)?;
     let command = resolved.expand(launch.command);
-    let Some(program) = crate::startup::find_program(&command) else {
+    let Some(program) = agent_plugins_env::find_program(&command) else {
         let runtime = runtime_of(&command);
         let refusal = Refusal {
             kind: "missing_runtime",

@@ -997,7 +997,7 @@ mod tests {
             std::fs::read_to_string(staged.root.join("skills/review/SKILL.md")).expect("skill");
         assert!(rewritten.starts_with("---\nname: review\n"));
         let report =
-            crate::source::validate_source(&staged.root.display().to_string()).expect("validate");
+            crate::validate::validate_source(&staged.root.display().to_string()).expect("validate");
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.valid_installs, 1);
         let archive = zip_tree(&staged.root).expect("zip");
@@ -1032,7 +1032,7 @@ mod tests {
                 rewritten.contains("\nname: review\n"),
                 "{label}: {rewritten}"
             );
-            let report = crate::source::validate_source(&staged.root.display().to_string())
+            let report = crate::validate::validate_source(&staged.root.display().to_string())
                 .expect("validate");
             assert!(report.errors.is_empty(), "{label}: {:?}", report.errors);
             assert_eq!(report.valid_installs, 1, "{label}");
@@ -1154,7 +1154,7 @@ mod tests {
         assert_eq!(package["components"][1]["path"], "skills/summarize");
         assert!(!staged.root.join("README.md").exists());
         let report =
-            crate::source::validate_source(&staged.root.display().to_string()).expect("validate");
+            crate::validate::validate_source(&staged.root.display().to_string()).expect("validate");
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.valid_installs, 1);
 

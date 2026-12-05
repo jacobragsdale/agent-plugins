@@ -1,29 +1,20 @@
 //! The person's choice of whether a skill runs only when asked. The source's
 //! `disable-model-invocation` is the default; only choices that differ from
-//! it are kept, keyed `<item id>:<component id>`.
+//! it are kept, keyed `<item id>:<component id>`, in `state.db`.
 
 use crate::catalog::CatalogComponent;
-use crate::fs_retry;
 use crate::paths::SystemPaths;
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
 
-const OVERRIDES_FILE: &str = "invocation-overrides.json";
+pub const KV_NAME: &str = "invocation-overrides";
 
 pub type Overrides = BTreeMap<String, bool>;
 
 pub fn read(paths: &SystemPaths) -> Result<Overrides, String> {
-    let path = paths.app_data().join(OVERRIDES_FILE);
-    match fs::read(&path) {
-        Ok(contents) => serde_json::from_slice(&contents)
-            .map_err(|error| format!("Could not parse {}: {error}", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Overrides::new()),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
-    }
+    Ok(crate::state::kv_get(paths, KV_NAME)?.unwrap_or_default())
 }
 
-/// For planning and display: an unusable file falls back to the source's values.
+/// For planning and display: an unusable store falls back to the source's values.
 pub fn read_or_default(paths: &SystemPaths) -> Overrides {
     read(paths).unwrap_or_else(|error| {
         eprintln!("Agent Plugins ignored its skill invocation choices: {error}");
@@ -32,14 +23,7 @@ pub fn read_or_default(paths: &SystemPaths) -> Overrides {
 }
 
 pub fn write(paths: &SystemPaths, overrides: &Overrides) -> Result<(), String> {
-    let directory = paths.app_data();
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let path = directory.join(OVERRIDES_FILE);
-    let contents = serde_json::to_vec_pretty(overrides)
-        .map_err(|error| format!("Could not serialize skill invocation choices: {error}"))?;
-    fs_retry::replace_file(&path, &contents)
-        .map_err(|error| format!("Could not write {}: {error}", path.display()))
+    crate::state::kv_set(paths, KV_NAME, overrides)
 }
 
 /// Records `manual` for a component, or forgets the choice when it matches the source.

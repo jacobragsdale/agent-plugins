@@ -81,7 +81,7 @@ fn stage_into(
 ) -> Result<(Vec<ResourceRecord>, Vec<PathBuf>), String> {
     let StageRequest {
         paths,
-        transaction_id,
+        transaction_id: _,
         plan,
         removed,
         remaining_ledger,
@@ -132,7 +132,7 @@ fn stage_into(
             };
         let original_digest = existing_path_digest(&target);
         let staging = stage_path(desired, &target)?;
-        let backup = match mutation_backup(paths, transaction_id, &target, persistent) {
+        let backup = match mutation_backup(paths, &target, persistent) {
             Ok(backup) => backup,
             Err(error) => {
                 let _ = remove_any(&staging);
@@ -181,7 +181,7 @@ fn stage_into(
             return Err(protected_error(&target, &state));
         }
         let persistent = state.is_protected();
-        let backup = mutation_backup(paths, transaction_id, &target, persistent)?;
+        let backup = mutation_backup(paths, &target, persistent)?;
         if persistent {
             backup_paths.push(backup.clone());
         }
@@ -201,7 +201,7 @@ fn stage_into(
         if work.changed {
             let exists = path_entry_exists(&target);
             let original_digest = existing_path_digest(&target);
-            let backup = mutation_backup(paths, transaction_id, &target, work.persistent_backup)?;
+            let backup = mutation_backup(paths, &target, work.persistent_backup)?;
             let staging = stage_bytes(&target, &work.updated)?;
             mutations.push(JournalMutation {
                 target: target.display().to_string(),
@@ -261,7 +261,7 @@ pub(super) fn stage_documents(
 ) -> Result<BTreeMap<String, DocumentWork>, String> {
     let StageRequest {
         paths,
-        transaction_id,
+        transaction_id: _,
         plan,
         removed,
         remaining_ledger,
@@ -470,7 +470,7 @@ pub(super) fn stage_documents(
         // were just detached from the ledger and are recorded again from it.
         let changed = updated != original;
         if changed && persistent && path_entry_exists(&path) {
-            backup_paths.push(mutation_backup(paths, transaction_id, &path, true)?);
+            backup_paths.push(mutation_backup(paths, &path, true)?);
         }
         output.insert(
             key,
@@ -568,9 +568,11 @@ pub(super) fn stage_bytes(target: &Path, contents: &[u8]) -> Result<PathBuf, Str
     Ok(staging)
 }
 
+/// Where `target` moves while it is replaced: beside it for a temporary
+/// backup, or, for a person's own copy that must be kept, under
+/// `~/.agents/.agent-plugins-backups/<UTC timestamp>/<name>`.
 pub(super) fn mutation_backup(
     paths: &SystemPaths,
-    transaction_id: &str,
     target: &Path,
     persistent: bool,
 ) -> Result<PathBuf, String> {
@@ -580,21 +582,11 @@ pub(super) fn mutation_backup(
             "resource-previous",
         ));
     }
-    // Mirror the target's place under the home folder: every backup of a transaction is chosen
-    // before anything moves, so Cursor's and VS Code's mcp.json (or a skill in two apps' folders)
-    // would otherwise share one path, and the second move lost the first original.
-    let backups = paths
+    let directory = paths
         .home
         .join(".agents")
         .join(".agent-plugins-backups")
-        .join(transaction_id);
-    let directory = match target
-        .parent()
-        .and_then(|parent| parent.strip_prefix(&paths.home).ok())
-    {
-        Some(relative) => backups.join(relative),
-        None => backups,
-    };
+        .join(backup_stamp());
     fs_retry::create_dir_all(&directory).map_err(|error| {
         format!(
             "Could not create {}: {}",
@@ -606,6 +598,9 @@ pub(super) fn mutation_backup(
         .file_name()
         .and_then(OsStr::to_str)
         .unwrap_or("resource");
+    let mut reserved = CHOSEN_BACKUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for suffix in 0..10_000_u16 {
         let name = if suffix == 0 {
             filename.to_string()
@@ -613,7 +608,9 @@ pub(super) fn mutation_backup(
             format!("{suffix}-{filename}")
         };
         let candidate = directory.join(name);
-        if !path_entry_exists(&candidate) {
+        // Every backup of a transaction is chosen before anything moves, so
+        // a skill in two apps' folders would otherwise get the same path.
+        if !path_entry_exists(&candidate) && reserved.insert(candidate.clone()) {
             return Ok(candidate);
         }
     }
@@ -621,4 +618,15 @@ pub(super) fn mutation_backup(
         "Could not choose a backup path in {}.",
         directory.display()
     ))
+}
+
+/// Kept-backup paths already handed out by this process.
+static CHOSEN_BACKUPS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// `20261205T153000Z`: sortable, and valid in a Windows file name.
+fn backup_stamp() -> String {
+    crate::marketplace::rfc3339_now()
+        .chars()
+        .filter(|character| !matches!(character, '-' | ':'))
+        .collect()
 }

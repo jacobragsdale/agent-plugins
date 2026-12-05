@@ -1,48 +1,11 @@
-//! HTTPS artifact locators for sources and source repositories.
+//! The marketplace address, and canonical HTTPS download URLs.
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
 /// Marketplace server base URL when no fleet policy names one. The catalog
-/// document lives at `/api/catalog` and namespace archives under
-/// `/api/sources/{namespace}/archive`. Empty disables the marketplace.
+/// lives at `/api/v2/catalog`. Empty disables the marketplace.
 pub const MARKETPLACE_URL: &str = "https://marketplace.ragsdale.dev";
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Locator {
-    pub url: String,
-}
-
-impl Locator {
-    pub fn parse(url: &str) -> Result<Self, String> {
-        Ok(Self {
-            url: canonicalize_artifact_url(url)?,
-        })
-    }
-
-    pub fn display_url(url: String) -> Self {
-        Self { url }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub fn source_key(&self) -> String {
-        prefixed_key("source-", format!("artifact:{}", self.url).as_bytes())
-    }
-
-    pub fn repository_key(&self) -> String {
-        prefixed_key("repo-", format!("artifact\0{}", self.url).as_bytes())
-    }
-
-    pub fn same_identity(&self, other: &Self) -> bool {
-        self.url == other.url
-    }
-}
 
 /// A fleet setting IT sets under `Software\Policies\AgentPlugins`, the
 /// machine's value first, then the user's, so one build serves any company.
@@ -116,13 +79,6 @@ pub fn download_url() -> Option<&'static str> {
     .as_deref()
 }
 
-pub fn default_catalog_locator() -> Result<Option<Locator>, String> {
-    match marketplace_base_url() {
-        None => Ok(None),
-        Some(base) => Ok(Some(Locator::parse(&format!("{base}/api/catalog"))?)),
-    }
-}
-
 /// True when `url` is served by the marketplace server (same scheme, host, and port).
 pub fn is_marketplace_url(url: &str) -> bool {
     let Some(base) = marketplace_base_url() else {
@@ -147,15 +103,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
         write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
     }
     encoded
-}
-
-fn prefixed_key(prefix: &str, material: &[u8]) -> String {
-    let digest = Sha256::digest(material);
-    let mut key = prefix.to_string();
-    for byte in &digest[..8] {
-        write!(&mut key, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    key
 }
 
 pub fn canonicalize_artifact_url(input: &str) -> Result<String, String> {
@@ -283,64 +230,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn artifact_source_key_uses_prefixed_canonical_url() {
-        let locator = Locator::parse(
-            "HTTPS://Nexus.Example.com:443/repository/raw/sources/data-latest.zip?download=1#ignored",
-        )
-        .expect("locator");
+    fn artifact_urls_are_canonical_https_without_credentials() {
         assert_eq!(
-            locator.url(),
-            "https://nexus.example.com/repository/raw/sources/data-latest.zip?download=1"
-        );
-        assert_eq!(
-            locator.source_key(),
-            prefixed_key(
-                "source-",
-                b"artifact:https://nexus.example.com/repository/raw/sources/data-latest.zip?download=1"
+            canonicalize_artifact_url(
+                "HTTPS://Packages.Contoso.Internal:443/repository/raw/acme.zip?download=1#ignored",
             )
+            .expect("canonical"),
+            "https://packages.contoso.internal/repository/raw/acme.zip?download=1"
         );
-    }
-
-    #[test]
-    fn artifact_urls_reject_credentials_and_http() {
-        assert!(
-            Locator::parse("http://nexus.example.com/repository/raw/latest.zip")
-                .expect_err("http")
-                .contains("https://")
-        );
-        assert!(
-            Locator::parse("https://user:token@nexus.example.com/repository/raw/latest.zip")
-                .expect_err("userinfo")
-                .contains("credentials")
-        );
-    }
-
-    #[test]
-    fn repository_key_is_stable_for_canonical_url() {
-        let locator = Locator::parse("https://nexus.example.com/repository/raw/catalogs/acme.json")
-            .expect("locator");
-        assert!(locator.repository_key().starts_with("repo-"));
-        assert_ne!(locator.repository_key(), locator.source_key());
-        assert_eq!(
-            locator.repository_key(),
-            Locator::parse("HTTPS://Nexus.Example.com:443/repository/raw/catalogs/acme.json")
-                .expect("canonical")
-                .repository_key()
-        );
-    }
-
-    #[test]
-    fn default_catalog_is_the_marketplace_catalog_endpoint() {
-        let locator = default_catalog_locator()
-            .expect("default")
-            .expect("configured");
-        assert_eq!(locator.url(), format!("{MARKETPLACE_URL}/api/catalog"));
-        assert!(is_marketplace_url(locator.url()));
-        assert!(is_marketplace_url(&format!(
-            "{MARKETPLACE_URL}/api/sources/jacob/archive"
-        )));
-        assert!(!is_marketplace_url(
-            "https://repo.ragsdale.dev/api/v1/repositories/files/download/x.zip"
-        ));
+        assert!(canonicalize_artifact_url(
+            "http://packages.contoso.internal/repository/raw/acme.zip"
+        )
+        .expect_err("http")
+        .contains("https://"));
+        assert!(canonicalize_artifact_url(
+            "https://user:token@packages.contoso.internal/repository/raw/acme.zip"
+        )
+        .expect_err("userinfo")
+        .contains("credentials"));
     }
 }

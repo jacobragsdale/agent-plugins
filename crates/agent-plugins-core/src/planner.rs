@@ -4,12 +4,12 @@ use crate::adapters::{adapter, PlanningContext};
 use crate::agent_profiles::{self, AgentProfile};
 use crate::catalog::{CatalogComponent, CatalogComponentKind, CatalogItem};
 use crate::ledger::{InstallationLedger, InstallationRecord};
+use crate::package::PackageSnapshot;
 use crate::paths::SystemPaths;
 use crate::resource::{
     stable_id, BindingPlan, CompatibilityReport, DesiredPath, DesiredResource, OperationPlan,
     PathMaterialization,
 };
-use crate::source::{ConfiguredSource, SourceSnapshot};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -39,23 +39,18 @@ pub struct InstallPreview {
     pub risk_details: Vec<String>,
 }
 
+/// Plans `package` for every enabled app. Only global (per-person) installs
+/// are planned today.
 pub fn plan(
     paths: &SystemPaths,
-    snapshot: &SourceSnapshot,
-    item: &CatalogItem,
+    package: &PackageSnapshot,
     profiles: Option<&[AgentProfile]>,
     component_ids: Option<&[String]>,
 ) -> Result<OperationPlan, String> {
     if let Some(profiles) = profiles {
-        return plan_portable(paths, snapshot, item, profiles, component_ids);
+        return plan_portable(paths, package, profiles, component_ids);
     }
-    plan_portable(
-        paths,
-        snapshot,
-        item,
-        &current_profiles(paths),
-        component_ids,
-    )
+    plan_portable(paths, package, &current_profiles(paths), component_ids)
 }
 
 /// The agent profiles to plan with. Read these once to plan many packages.
@@ -144,11 +139,11 @@ fn selected_components<'a>(
 
 fn plan_portable(
     paths: &SystemPaths,
-    snapshot: &SourceSnapshot,
-    item: &CatalogItem,
+    package: &PackageSnapshot,
     profiles: &[AgentProfile],
     component_ids: Option<&[String]>,
 ) -> Result<OperationPlan, String> {
+    let item = &package.item;
     let enabled = profiles
         .iter()
         .filter(|profile| profile.enabled)
@@ -161,7 +156,13 @@ fn plan_portable(
     }
     let context = PlanningContext {
         paths,
-        source_root: &snapshot.path,
+        source_root: &package.root,
+        installation_id: &item.id,
+        mcp_servers: item
+            .components
+            .iter()
+            .filter(|component| component.kind == CatalogComponentKind::McpServer)
+            .count(),
     };
     let components = selected_components(item, component_ids)?;
     if components.is_empty() {
@@ -260,7 +261,6 @@ fn validate_document_identity_collisions(plan: &OperationPlan) -> Result<(), Str
 
 pub fn preflight_installed_conflicts(
     ledger: &InstallationLedger,
-    source: &ConfiguredSource,
     item: &CatalogItem,
     plan: &OperationPlan,
 ) -> Result<(), String> {
@@ -286,12 +286,13 @@ pub fn preflight_installed_conflicts(
     for resource in plan.resources.values() {
         if let Some(existing) = ledger.resource_by_identity(&resource.desired.identity()) {
             let desired = resource.desired.desired_digest()?;
-            if existing.desired_digest != desired
-                && ledger
-                    .items
-                    .get(&item.id)
-                    .is_none_or(|record| record.source_key != source.source_key)
-            {
+            let owned_by_another = existing.consumer_binding_ids.iter().any(|binding_id| {
+                ledger
+                    .bindings
+                    .get(binding_id)
+                    .is_some_and(|binding| binding.installation_id != item.id)
+            });
+            if existing.desired_digest != desired && owned_by_another {
                 return Err(format!(
                     "{} is already owned by another installation.",
                     resource.desired.identity()
@@ -321,11 +322,8 @@ fn trust_tier(components: &[&crate::catalog::CatalogComponent]) -> u8 {
 
 /// Whether installing these components needs the explicit Tier 3 approval.
 /// The app asks before it installs; the CLI takes `--approve-mcp`.
-pub fn requires_approval(
-    item: &CatalogItem,
-    components: &[&crate::catalog::CatalogComponent],
-) -> bool {
-    item.manifest_version == 2 && trust_tier(components) >= 3
+pub fn requires_approval(components: &[&crate::catalog::CatalogComponent]) -> bool {
+    trust_tier(components) >= 3
 }
 
 /// Whether every MCP entry the plan writes for `component_id` (every
@@ -408,7 +406,7 @@ pub fn preview(item: &CatalogItem, plan: &OperationPlan) -> InstallPreview {
             .collect(),
         warnings: plan.warnings.clone(),
         trust_tier,
-        requires_approval: requires_approval(item, &components),
+        requires_approval: requires_approval(&components),
         risk_details,
     }
 }
@@ -431,6 +429,7 @@ pub fn risk_detail(name: &str, server: &crate::mcp::McpServer) -> String {
             args,
             env,
             cwd,
+            ..
         } => {
             let line = std::iter::once(command)
                 .chain(args)
@@ -452,8 +451,8 @@ pub fn risk_detail(name: &str, server: &crate::mcp::McpServer) -> String {
                 names(env.keys().collect(), "environment")
             )
         }
-        crate::mcp::McpServer::StreamableHttp { url, headers }
-        | crate::mcp::McpServer::Sse { url, headers } => format!(
+        crate::mcp::McpServer::StreamableHttp { url, headers, .. }
+        | crate::mcp::McpServer::Sse { url, headers, .. } => format!(
             "{name} connects to {url}{}",
             names(headers.keys().collect(), "headers")
         ),
@@ -484,6 +483,7 @@ mod tests {
             ],
             env: [("MODE".to_string(), "secret".to_string())].into(),
             cwd: Some("C:\\work".to_string()),
+            env_metadata: Default::default(),
         };
         assert_eq!(
             risk_detail("acme-tracker", &stdio),
@@ -492,6 +492,8 @@ mod tests {
         let http = McpServer::StreamableHttp {
             url: "https://mcp.example.com/x".to_string(),
             headers: [("Authorization".to_string(), "${TOKEN}".to_string())].into(),
+            auth: Default::default(),
+            env_metadata: Default::default(),
         };
         assert_eq!(
             risk_detail("acme-remote", &http),
@@ -499,8 +501,8 @@ mod tests {
         );
     }
     use crate::agent_profiles::{AgentProfile, TargetId};
-    use crate::catalog::{read_manifest_catalog, CatalogComponentKind, CatalogItem};
-    use crate::source::{ConfiguredSource, SourceSnapshot, TEST_SOURCE_KEY};
+    use crate::catalog::CatalogComponentKind;
+    use crate::package::tests::snapshot_of;
     use std::fs;
     use std::path::Path;
 
@@ -514,7 +516,7 @@ mod tests {
         }
     }
 
-    fn review_snapshot(root: &Path) -> (SourceSnapshot, CatalogItem) {
+    fn review_snapshot(root: &Path) -> PackageSnapshot {
         let source_root = root.join("source");
         fs::create_dir_all(source_root.join("skills/review")).expect("skill");
         fs::write(
@@ -531,28 +533,14 @@ mod tests {
             }"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let item = catalog.items["review"].clone();
-        let mut definition = ConfiguredSource::test_fixture(
-            "acme",
-            "https://nexus.example.com/repository/raw/sources/acme-latest.zip",
-        );
-        definition.source_key = TEST_SOURCE_KEY.to_string();
-        (
-            SourceSnapshot {
-                definition,
-                commit: "a".repeat(40),
-                path: source_root,
-                catalog,
-            },
-            item,
-        )
+        snapshot_of(&source_root, "review")
     }
 
     #[test]
     fn shared_skill_projection_coalesces_shared_agents_consumers() {
         let root = tempfile::tempdir().expect("root");
-        let (snapshot, item) = review_snapshot(root.path());
+        let snapshot = review_snapshot(root.path());
+        let item = snapshot.item.clone();
         assert_eq!(item.components[0].kind, CatalogComponentKind::Skill);
         let enabled = [
             TargetId::Cursor,
@@ -570,8 +558,7 @@ mod tests {
             dialect_id: target_id.current_dialect(),
         })
         .collect::<Vec<_>>();
-        let plan =
-            plan_portable(&paths(root.path()), &snapshot, &item, &enabled, None).expect("plan");
+        let plan = plan_portable(&paths(root.path()), &snapshot, &enabled, None).expect("plan");
         assert_eq!(plan.resources.len(), 1);
         assert_eq!(
             plan.resources
@@ -595,7 +582,7 @@ mod tests {
     #[test]
     fn claude_uses_its_own_skills_root_beside_shared_agents() {
         let root = tempfile::tempdir().expect("root");
-        let (snapshot, item) = review_snapshot(root.path());
+        let snapshot = review_snapshot(root.path());
         let enabled = [TargetId::Cursor, TargetId::ClaudeCode]
             .into_iter()
             .map(|target_id| AgentProfile {
@@ -605,8 +592,7 @@ mod tests {
                 dialect_id: target_id.current_dialect(),
             })
             .collect::<Vec<_>>();
-        let plan =
-            plan_portable(&paths(root.path()), &snapshot, &item, &enabled, None).expect("plan");
+        let plan = plan_portable(&paths(root.path()), &snapshot, &enabled, None).expect("plan");
         assert_eq!(plan.resources.len(), 2);
         let identities = plan
             .resources
@@ -624,12 +610,10 @@ mod tests {
     #[test]
     fn portable_planning_requires_a_detected_agent() {
         let root = tempfile::tempdir().expect("root");
-        let (snapshot, item) = review_snapshot(root.path());
-        assert!(
-            plan_portable(&paths(root.path()), &snapshot, &item, &[], None)
-                .expect_err("no agents")
-                .contains("No supported AI app was detected")
-        );
+        let snapshot = review_snapshot(root.path());
+        assert!(plan_portable(&paths(root.path()), &snapshot, &[], None)
+            .expect_err("no agents")
+            .contains("No supported AI app was detected"));
     }
 
     #[test]
@@ -663,17 +647,8 @@ mod tests {
             }"#,
         )
         .expect("manifest");
-        let catalog = read_manifest_catalog(&source_root, TEST_SOURCE_KEY).expect("catalog");
-        let item = catalog.items["tools"].clone();
-        let snapshot = SourceSnapshot {
-            definition: ConfiguredSource::test_fixture(
-                "acme",
-                "https://nexus.example.com/repository/raw/sources/acme-latest.zip",
-            ),
-            commit: "a".repeat(40),
-            path: source_root,
-            catalog,
-        };
+        let snapshot = snapshot_of(&source_root, "tools");
+        let item = snapshot.item.clone();
         let enabled = [AgentProfile {
             target_id: TargetId::Cursor,
             enabled: true,
@@ -683,7 +658,6 @@ mod tests {
         let skill_only = plan_portable(
             &paths(root.path()),
             &snapshot,
-            &item,
             &enabled,
             Some(&["review".to_string()]),
         )

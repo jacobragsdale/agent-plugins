@@ -1,23 +1,16 @@
-//! The person's per-package choices beyond skill invocation: packages whose
-//! updates they hold, and apps a component should stay out of.
+//! The person's per-component choice of apps a component stays out of. Kept
+//! in `state.db` under `package-choices`. (Holding updates is a version pin on
+//! the installation record now.)
 
-use crate::fs_retry;
 use crate::paths::SystemPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
 
-const CHOICES_FILE: &str = "package-choices.json";
-/// The choices the last save replaced, for a damaged file to fall back to.
-const CHOICES_BACKUP_FILE: &str = "package-choices.json.previous";
+pub const KV_NAME: &str = "package-choices";
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choices {
-    /// Canonical package IDs that do not update in the background.
-    #[serde(default)]
-    pub held: BTreeSet<String>,
     /// Target IDs a component stays out of, keyed `<item id>:<component id>`.
     #[serde(default)]
     pub excluded_apps: BTreeMap<String, BTreeSet<String>>,
@@ -44,43 +37,20 @@ impl Choices {
             self.excluded_apps.insert(key(item_id, component_id), apps);
         }
     }
+
+    /// Forgets every choice about `item_id`, when it is uninstalled.
+    pub fn forget(&mut self, item_id: &str) {
+        let prefix = format!("{item_id}:");
+        self.excluded_apps
+            .retain(|choice, _| !choice.starts_with(&prefix));
+    }
 }
 
 pub fn read(paths: &SystemPaths) -> Result<Choices, String> {
-    let directory = paths.app_data();
-    let path = directory.join(CHOICES_FILE);
-    let contents = match fs::read(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Choices::default()),
-        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-    };
-    let error = match serde_json::from_slice::<Choices>(&contents) {
-        Ok(choices) => return Ok(choices),
-        Err(error) => error,
-    };
-    // Like the ledger: keep the damaged file for support and go back to the
-    // copy the last save replaced, so holds and exclusions survive.
-    let aside = crate::ledger::quarantine_path(&directory, &format!("{CHOICES_FILE}.corrupt-"));
-    fs_retry::rename(&path, &aside).map_err(|rename_error| {
-        format!(
-            "Could not parse {} ({error}), and could not move it aside: {}",
-            path.display(),
-            fs_retry::plain(&rename_error)
-        )
-    })?;
-    let previous = fs::read(directory.join(CHOICES_BACKUP_FILE))
-        .ok()
-        .and_then(|contents| serde_json::from_slice::<Choices>(&contents).ok())
-        .unwrap_or_default();
-    eprintln!(
-        "Agent Plugins set aside its damaged package choices as {} and went back to the last saved ones.",
-        aside.display()
-    );
-    write(paths, &previous)?;
-    Ok(previous)
+    Ok(crate::state::kv_get(paths, KV_NAME)?.unwrap_or_default())
 }
 
-/// For planning and display: an unusable file means no choices.
+/// For planning and display: an unusable store means no choices.
 pub fn read_or_default(paths: &SystemPaths) -> Choices {
     read(paths).unwrap_or_else(|error| {
         eprintln!("Agent Plugins ignored its saved package choices: {error}");
@@ -89,17 +59,7 @@ pub fn read_or_default(paths: &SystemPaths) -> Choices {
 }
 
 pub fn write(paths: &SystemPaths, choices: &Choices) -> Result<(), String> {
-    let directory = paths.app_data();
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let path = directory.join(CHOICES_FILE);
-    let contents = serde_json::to_vec_pretty(choices)
-        .map_err(|error| format!("Could not serialize package choices: {error}"))?;
-    if path.exists() {
-        let _ = fs_retry::copy(&path, &directory.join(CHOICES_BACKUP_FILE));
-    }
-    fs_retry::replace_file(&path, &contents)
-        .map_err(|error| format!("Could not write {}: {error}", path.display()))
+    crate::state::kv_set(paths, KV_NAME, choices)
 }
 
 fn key(item_id: &str, component_id: &str) -> String {
@@ -111,39 +71,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_damaged_choices_file_is_set_aside_and_the_last_saved_choices_kept() {
+    fn choices_round_trip_and_forget_a_package() {
         let root = tempfile::tempdir().expect("root");
-        let paths = SystemPaths {
-            home: root.path().join("home"),
-            config: root.path().join("config"),
-            data: root.path().join("data"),
-            local_data: root.path().join("local-data"),
-            cache: root.path().join("cache"),
-        };
+        let paths = crate::state::tests::test_paths(root.path());
         let mut choices = Choices::default();
-        choices.held.insert("acme/one".to_string());
-        write(&paths, &choices).expect("first");
-        choices.held.insert("acme/two".to_string());
-        write(&paths, &choices).expect("second");
-        fs::write(paths.app_data().join(CHOICES_FILE), "{\"held\":[").expect("damage");
-
-        let read_back = read(&paths).expect("read");
-
-        assert!(
-            read_back.held.contains("acme/one"),
-            "the copy the last save replaced"
-        );
-        assert_eq!(
-            read(&paths).expect("again"),
-            read_back,
-            "restored on disk, so later reads agree"
-        );
-        assert!(fs::read_dir(paths.app_data())
-            .expect("dir")
-            .flatten()
-            .any(|entry| entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("package-choices.json.corrupt-")));
+        choices.set_excluded("acme/one", "db", ["cursor".to_string()].into());
+        choices.set_excluded("acme/two", "db", ["codex".to_string()].into());
+        write(&paths, &choices).expect("write");
+        let mut read_back = read(&paths).expect("read");
+        assert!(read_back.is_excluded("acme/one", "db", "cursor"));
+        read_back.forget("acme/one");
+        assert!(!read_back.is_excluded("acme/one", "db", "cursor"));
+        assert!(read_back.is_excluded("acme/two", "db", "codex"));
     }
 }

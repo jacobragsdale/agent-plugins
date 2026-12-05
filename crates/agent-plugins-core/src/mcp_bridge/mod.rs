@@ -31,7 +31,6 @@ pub use policy::{parse_domain_list, BridgePolicy, ALLOWED_AUTH_DOMAINS_ENV};
 pub use probe::{test_connection, McpTestReport};
 pub use usage::{percentile, ErrorClass, UsageEntry, UsageRollup};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -60,18 +59,7 @@ const CODE_NETWORK: i64 = -32004;
 const CODE_SETUP: i64 = -32005;
 const CODE_PARSE: i64 = -32700;
 
-/// How a remote server wants the caller to sign in. Matches `mcp.json`'s
-/// optional `"auth"`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum McpAuth {
-    #[default]
-    None,
-    /// Windows Kerberos through SSPI, as `Authorization: Negotiate …`.
-    Negotiate,
-    /// A Microsoft Entra ID access token, as `Authorization: Bearer …`.
-    Entra,
-}
+pub use crate::mcp::McpAuth;
 
 /// What the bridge connects to. Header values, the URL, args, env values and
 /// `cwd` may hold `${VAR}` references, which are filled in from declared
@@ -94,7 +82,7 @@ pub enum BridgeSpec {
 impl BridgeSpec {
     /// The bridge's view of an `mcp.json` server. The legacy `sse` transport
     /// (a `GET` stream plus a separate `POST` endpoint) is not bridged.
-    pub fn from_server(server: &crate::mcp::McpServer, auth: McpAuth) -> Result<Self, String> {
+    pub fn from_server(server: &crate::mcp::McpServer) -> Result<Self, String> {
         use crate::mcp::McpServer;
         match server {
             McpServer::Stdio {
@@ -102,16 +90,19 @@ impl BridgeSpec {
                 args,
                 env,
                 cwd,
+                ..
             } => Ok(BridgeSpec::Stdio {
                 command: command.clone(),
                 args: args.clone(),
                 env: env.clone(),
                 cwd: cwd.as_ref().map(PathBuf::from),
             }),
-            McpServer::StreamableHttp { url, headers } => Ok(BridgeSpec::Remote {
+            McpServer::StreamableHttp {
+                url, headers, auth, ..
+            } => Ok(BridgeSpec::Remote {
                 url: url.clone(),
                 headers: headers.clone(),
-                auth,
+                auth: *auth,
             }),
             McpServer::Sse { .. } => Err(
                 "mcp-bridge speaks the streamable-http transport; this server uses the older sse transport.".to_string(),

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../schemas");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     let source = agent_plugins_core::manifest::source_manifest_schema_json()
         .expect("generate source manifest schema");
     // v1 is a publisher compatibility alias of the current (v2) source-manifest schema.
@@ -12,11 +12,4 @@ fn main() {
         std::fs::write(&output, &source).expect("write source manifest schema");
         println!("Generated {}", output.display());
     }
-    let repository = agent_plugins_core::repository::source_repository_schema_json()
-        .expect("generate source repository schema");
-    let output = root.join("v1").join("source-repository.schema.json");
-    std::fs::create_dir_all(output.parent().expect("schema parent"))
-        .expect("create schema directory");
-    std::fs::write(&output, repository).expect("write source repository schema");
-    println!("Generated {}", output.display());
 }

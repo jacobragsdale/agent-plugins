@@ -1,19 +1,16 @@
 //! Detected agent profiles. Detection is the configuration set.
 
-use crate::fs_retry;
 use crate::paths::SystemPaths;
 use crate::process;
-use crate::sources::{sync_directory, temporary_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const PROFILES_FILE: &str = "agent-profiles.json";
-const PROFILES_BACKUP_FILE: &str = "agent-profiles.json.previous";
+/// The `state.db` setting that holds the profiles.
+pub const KV_NAME: &str = "agent-profiles";
 const PROFILES_VERSION: u8 = 1;
 const DETECTION_TIMEOUT: Duration = Duration::from_secs(3);
 const DETECTION_FRESH_FOR: Duration = Duration::from_secs(60);
@@ -21,7 +18,7 @@ const DETECTION_FRESH_FOR: Duration = Duration::from_secs(60);
 /// MSIX package family of Claude Desktop on Windows.
 pub const CLAUDE_DESKTOP_MSIX: &str = "Claude_pzs8sxrjxfjjc";
 /// What to do when no supported app is installed, primary apps first.
-pub const INSTALL_AN_APP: &str = "Install GitHub Copilot, Cursor, or Claude (Claude Code or Claude Desktop), or another supported app such as OpenCode, pi, Codex, ChatGPT, or Grok Build, then refresh.";
+pub const INSTALL_AN_APP: &str = "Install Claude Desktop, Cursor, Grok Build, or GitHub Copilot, or another supported app such as Claude Code, OpenCode, pi, Codex, or ChatGPT, then refresh.";
 const NOT_DETECTED: Detection = Detection {
     detected: false,
     version: None,
@@ -45,18 +42,26 @@ pub enum TargetId {
 }
 
 impl TargetId {
-    /// The primary targets come first; the window lists apps in this order.
+    /// The Tier-1 targets come first; the window lists apps in this order.
     pub const ALL: [Self; 9] = [
-        Self::GithubCopilot,
-        Self::Cursor,
-        Self::ClaudeCode,
         Self::ClaudeDesktop,
+        Self::Cursor,
+        Self::GrokBuild,
+        Self::GithubCopilot,
+        Self::ClaudeCode,
         Self::OpenCode,
         Self::Pi,
         Self::Codex,
         Self::Chatgpt,
-        Self::GrokBuild,
     ];
+
+    /// The apps V2 supports first: verified end to end and shown first.
+    pub fn is_tier1(self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeDesktop | Self::Cursor | Self::GrokBuild | Self::GithubCopilot
+        )
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -90,7 +95,9 @@ impl TargetId {
     /// The dialect carries the month its configuration contract was verified.
     pub fn current_dialect(self) -> String {
         let verified = match self {
-            Self::ClaudeDesktop | Self::Chatgpt | Self::Pi => "2026-09",
+            // Remote and environment-reading servers go through mcp-bridge.
+            Self::ClaudeDesktop => "2026-12",
+            Self::Chatgpt | Self::Pi => "2026-09",
             _ => "2026-08",
         };
         format!("{}-{verified}", self.as_str())
@@ -122,6 +129,7 @@ impl AgentProfile {
 pub struct AgentProfileState {
     pub target_id: TargetId,
     pub display_name: String,
+    pub tier1: bool,
     pub enabled: bool,
     pub scopes: Vec<String>,
     pub dialect_id: String,
@@ -261,6 +269,7 @@ pub fn states(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
             Ok(AgentProfileState {
                 target_id: profile.target_id,
                 display_name: profile.target_id.display_name().to_string(),
+                tier1: profile.target_id.is_tier1(),
                 enabled: profile.enabled,
                 scopes: profile.scopes,
                 dialect_id: profile.dialect_id,
@@ -879,36 +888,27 @@ fn detect_program(program: &Path, target: TargetId) -> Detection {
 /// copy is usable the app starts empty and detection rebuilds them. The flag
 /// is true when the current file needs rewriting.
 fn read_configured(paths: &SystemPaths) -> (BTreeMap<TargetId, AgentProfile>, bool) {
-    let data_base = paths.app_data();
-    let mut damaged = false;
-    for name in [PROFILES_FILE, PROFILES_BACKUP_FILE] {
-        match read_profiles_file(&data_base.join(name)) {
-            Ok(Some(profiles)) => return (profiles, damaged),
-            Ok(None) => {}
+    match crate::state::kv_get::<serde_json::Value>(paths, KV_NAME) {
+        Ok(Some(value)) => match parse_profiles(value) {
+            Ok(profiles) => (profiles, false),
             Err(error) => {
-                eprintln!("Agent Plugins ignored an unusable agent profile file: {error}")
+                eprintln!("Agent Plugins ignored its unusable agent profiles: {error}");
+                (BTreeMap::new(), true)
             }
+        },
+        Ok(None) => (BTreeMap::new(), true),
+        Err(error) => {
+            eprintln!("Agent Plugins could not read its agent profiles: {error}");
+            (BTreeMap::new(), true)
         }
-        damaged = true;
     }
-    (BTreeMap::new(), damaged)
 }
 
-/// `Ok(None)` when the file does not exist. A profile that fails validation is
-/// dropped, and detection adds the agent back.
-fn read_profiles_file(path: &Path) -> Result<Option<BTreeMap<TargetId, AgentProfile>>, String> {
-    let contents = match fs::read(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Could not read {}: {error}.", path.display())),
-    };
-    let file = serde_json::from_slice::<StoredProfilesFile>(&contents)
-        .map_err(|error| format!("Could not parse {}: {error}.", path.display()))?;
+fn parse_profiles(value: serde_json::Value) -> Result<BTreeMap<TargetId, AgentProfile>, String> {
+    let file = serde_json::from_value::<StoredProfilesFile>(value)
+        .map_err(|error| format!("Could not parse the agent profiles: {error}."))?;
     if file.version != PROFILES_VERSION {
-        return Err(format!(
-            "{} uses an unsupported profile version.",
-            path.display()
-        ));
+        return Err("The agent profiles use an unsupported version.".to_string());
     }
     let mut profiles = BTreeMap::new();
     for profile in file.profiles {
@@ -919,7 +919,7 @@ fn read_profiles_file(path: &Path) -> Result<Option<BTreeMap<TargetId, AgentProf
             profiles.entry(profile.target_id).or_insert(profile);
         }
     }
-    Ok(Some(profiles))
+    Ok(profiles)
 }
 
 fn materialize(configured: &BTreeMap<TargetId, AgentProfile>) -> Vec<AgentProfile> {
@@ -979,59 +979,12 @@ fn first_nonempty_line(bytes: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
-fn write(paths: &SystemPaths, profiles: &[AgentProfile]) -> Result<(), String> {
-    let data_base = paths.app_data();
-    fs::create_dir_all(&data_base)
-        .map_err(|error| format!("Could not create {}: {error}", data_base.display()))?;
+pub(crate) fn write(paths: &SystemPaths, profiles: &[AgentProfile]) -> Result<(), String> {
     let file = ProfilesFile {
         version: PROFILES_VERSION,
         profiles: profiles.to_vec(),
     };
-    let mut contents = serde_json::to_vec_pretty(&file)
-        .map_err(|error| format!("Could not serialize agent profiles: {error}"))?;
-    contents.push(b'\n');
-    atomic_write(
-        &data_base,
-        &data_base.join(PROFILES_FILE),
-        &data_base.join(PROFILES_BACKUP_FILE),
-        &contents,
-    )
-}
-
-/// Replaces `path` and keeps the file it replaces as `backup`, the last good
-/// copy. A current file that does not parse is not worth keeping, so the
-/// backup stays as it was. Reads fall back to the backup while `path` is
-/// briefly missing.
-fn atomic_write(
-    directory: &Path,
-    path: &Path,
-    backup: &Path,
-    contents: &[u8],
-) -> Result<(), String> {
-    let staging = temporary_path(directory, "agent-profiles-writing");
-    let staged = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)
-        .and_then(|mut file| file.write_all(contents).and_then(|()| file.sync_all()));
-    if let Err(error) = staged {
-        let _ = fs_retry::remove_file(&staging);
-        return Err(format!("Could not write {}: {error}", staging.display()));
-    }
-    if matches!(read_profiles_file(path), Ok(Some(_))) {
-        if let Err(error) = fs_retry::rename(path, backup) {
-            let _ = fs_retry::remove_file(&staging);
-            return Err(format!(
-                "Could not keep a copy of {}: {error}",
-                path.display()
-            ));
-        }
-    }
-    if let Err(error) = fs_retry::rename(&staging, path) {
-        let _ = fs_retry::remove_file(&staging);
-        return Err(format!("Could not activate {}: {error}", path.display()));
-    }
-    sync_directory(directory)
+    crate::state::kv_set(paths, KV_NAME, &file)
 }
 
 #[cfg(test)]
@@ -1128,29 +1081,16 @@ mod tests {
     }
 
     #[test]
-    fn damaged_profiles_fall_back_to_the_previous_copy_then_to_detection() {
+    fn damaged_profiles_fall_back_to_detection() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        set_enabled(&paths, TargetId::Codex, true).expect("first write");
-        set_enabled(&paths, TargetId::Cursor, true).expect("second write");
-        let current = paths.app_data().join(PROFILES_FILE);
-        let previous = paths.app_data().join(PROFILES_BACKUP_FILE);
-        let enabled = |paths: &SystemPaths| {
-            read(paths)
-                .into_iter()
-                .filter(|profile| profile.enabled)
-                .map(|profile| profile.target_id)
-                .collect::<Vec<_>>()
-        };
-
-        fs::write(&current, b"{ not json").expect("corrupt current");
-        assert_eq!(enabled(&paths), [TargetId::Codex]);
-
-        fs::write(&previous, b"").expect("corrupt previous");
-        assert!(enabled(&paths).is_empty());
-
+        set_enabled(&paths, TargetId::Codex, true).expect("write");
+        crate::state::kv_set(&paths, KV_NAME, "not profiles").expect("damage");
+        assert!(read(&paths).iter().all(|profile| !profile.enabled));
         apply_detections(&paths, &BTreeMap::new());
-        assert!(matches!(read_profiles_file(&current), Ok(Some(_))));
+        assert!(crate::state::kv_get::<serde_json::Value>(&paths, KV_NAME)
+            .expect("read")
+            .is_some_and(|value| value.get("profiles").is_some()));
     }
 
     fn write_vscode_like_product_json(root: &Path, version: &str) {
@@ -1291,15 +1231,15 @@ mod tests {
         assert_eq!(
             serialized,
             [
-                "github-copilot",
-                "cursor",
-                "claude-code",
                 "claude-desktop",
+                "cursor",
+                "grok-build",
+                "github-copilot",
+                "claude-code",
                 "opencode",
                 "pi",
                 "codex",
-                "chatgpt",
-                "grok-build"
+                "chatgpt"
             ]
             .into_iter()
             .map(serde_json::Value::from)
@@ -1396,17 +1336,11 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_app_in_the_profiles_file_is_dropped_not_fatal() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join(PROFILES_FILE);
-        fs::write(
-            &path,
-            r#"{"version":1,"profiles":[
-                {"targetId":"m365-copilot","enabled":true,"scopes":["user"],"dialectId":"m365-copilot-2026-09"},
-                {"targetId":"cursor","enabled":true,"scopes":["user"],"dialectId":"cursor-2026-08"}]}"#,
-        )
-        .expect("profiles");
-        let profiles = read_profiles_file(&path).expect("read").expect("present");
+    fn a_retired_app_in_the_profiles_is_dropped_not_fatal() {
+        let profiles = parse_profiles(serde_json::json!({"version":1,"profiles":[
+            {"targetId":"m365-copilot","enabled":true,"scopes":["user"],"dialectId":"m365-copilot-2026-09"},
+            {"targetId":"cursor","enabled":true,"scopes":["user"],"dialectId":"cursor-2026-08"}]}))
+        .expect("read");
         assert_eq!(
             profiles.keys().copied().collect::<Vec<_>>(),
             [TargetId::Cursor]
@@ -1418,7 +1352,7 @@ mod tests {
         assert_eq!(TargetId::Chatgpt.current_dialect(), "chatgpt-2026-09");
         assert_eq!(
             TargetId::ClaudeDesktop.current_dialect(),
-            "claude-desktop-2026-09"
+            "claude-desktop-2026-12"
         );
         assert_eq!(TargetId::Pi.current_dialect(), "pi-2026-09");
         assert_eq!(TargetId::Codex.current_dialect(), "codex-2026-08");

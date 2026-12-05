@@ -1,89 +1,134 @@
 //! Application and IPC DTOs. Commands serialize these; they do not own use-case logic.
 
 use crate::agent_profiles::AgentProfileState;
-use crate::catalog::CatalogError;
 use crate::install::ItemStatus;
 use crate::resource::CompatibilityReport;
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceStatus {
-    Fresh,
-    Cached,
-    /// The last check could not reach the server; the saved copy is shown and
-    /// the app retries on its own.
-    Stale,
-    Error,
-}
 
 /// How the last sync went, for the one offline banner.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Connectivity {
-    /// Every server answered.
+    /// The marketplace answered.
     #[default]
     Online,
-    /// No server could be reached; everything shown is the saved copy.
+    /// The marketplace could not be reached; everything shown is the saved copy.
     Offline,
-    /// Some servers answered and some did not, or a source reported an error.
+    /// The marketplace answered with an error.
     Degraded,
+}
+
+/// What a package holds: only skills, only MCP servers, or both.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageKind {
+    Skill,
+    Mcp,
+    Mixed,
+}
+
+impl PackageKind {
+    pub fn of(skills: usize, mcp_servers: usize) -> Self {
+        match (skills, mcp_servers) {
+            (_, 0) => PackageKind::Skill,
+            (0, _) => PackageKind::Mcp,
+            _ => PackageKind::Mixed,
+        }
+    }
+}
+
+/// One package: from the catalog, installed, or both.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogItemState {
+    /// `namespace/package`.
+    pub id: String,
+    pub namespace: String,
+    pub package_id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: PackageKind,
+    pub tags: Vec<String>,
+    /// The catalog's current version; `None` for a package the catalog no
+    /// longer lists.
+    pub version: Option<String>,
+    /// The version on this computer, `local` for a folder install.
+    pub installed_version: Option<String>,
+    /// The version the person pinned this package at; it is not updated.
+    pub pinned_version: Option<String>,
+    /// `marketplace` or `local`.
+    pub origin: String,
+    pub manual_invocation: bool,
+    pub components: Vec<ComponentState>,
+    /// Per app, once the package's files are on this computer.
+    pub compatibility: Vec<CompatibilityReport>,
+    pub status: ItemStatus,
+    /// True when installing this package runs an MCP server and needs the
+    /// person's approval. The app asks before it installs.
+    pub requires_approval: bool,
+    /// One line per MCP server: what it runs, so a person can decide.
+    pub risk_details: Vec<String>,
+    /// Each MCP server in the package, as a person deciding needs to see it.
+    pub connectors: Vec<ConnectorState>,
+    /// The archive digest an approval covers. An approval sends back the one
+    /// its dialog showed, so a package that changed meanwhile is asked about again.
+    pub digest: String,
+    /// `internal-remote`, `external-remote` or `local`, as the marketplace
+    /// classified the package's MCP servers.
+    pub trust_tier: Option<String>,
+    pub deprecated: Option<DeprecationState>,
+    pub provenance: Option<ProvenanceState>,
+    /// Marketplace facts, when the catalog lists the package.
+    pub marketplace: Option<MarketplaceMeta>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CatalogItemState {
-    pub id: String,
-    pub local_id: String,
-    pub source_id: String,
-    pub source_key: String,
-    pub source_name: String,
-    pub source_url: String,
-    pub name: String,
-    pub description: String,
-    pub manual_invocation: bool,
-    pub source: String,
-    pub source_is_directory: bool,
-    pub manifest_version: u8,
-    pub components: Vec<ComponentState>,
-    pub compatibility: Vec<CompatibilityReport>,
-    pub destination: Option<String>,
-    pub status: ItemStatus,
-    /// True when installing this package runs an MCP server and needs the
-    /// Tier 3 approval. The app asks before it installs.
-    pub requires_approval: bool,
-    /// One line per MCP server: what it runs, so a person can decide.
-    pub risk_details: Vec<String>,
-    /// What each MCP server does, in plain words, for the approval prompt.
-    pub connectors: Vec<ConnectorState>,
-    /// The package's content digest. An approval sends back the one its
-    /// dialog showed, so a package that changed meanwhile is asked about again.
-    pub digest: String,
-    /// The person holds this package's updates.
-    pub held: bool,
-    /// Marketplace index metadata, when the package is listed there.
-    pub marketplace: Option<MarketplaceMeta>,
+pub struct DeprecationState {
+    /// The package to switch to, `namespace/package`.
+    pub replaced_by: Option<String>,
+    pub message: Option<String>,
 }
 
-/// One MCP server in a package, as a person deciding whether to allow it
-/// needs to see it.
+/// Where a published version was built from, when CI published it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvenanceState {
+    pub source_repo_url: Option<String>,
+    pub source_branch: Option<String>,
+    pub source_path: Option<String>,
+    pub source_commit: Option<String>,
+    pub managed_by_git: bool,
+}
+
+/// One MCP server in a package.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorState {
     pub component_id: String,
     /// The name the AI apps list it under.
     pub name: String,
+    /// `stdio`, `streamable-http` or `sse`.
+    pub transport: String,
+    /// The address of a remote server.
+    pub url: Option<String>,
+    /// The program a local server starts.
+    pub command: Option<String>,
+    /// `negotiate` or `entra` for a remote server that signs in.
+    pub auth: Option<String>,
     /// "Starts a program called uvx on this computer." or "Sends requests to
-    /// mcp.example.com."
+    /// mcp.contoso.internal."
     pub summary: String,
     /// The exact command line or address, for people who read those.
     pub detail: String,
-    /// Environment variables it reads, such as an API key.
-    pub environment: Vec<String>,
-    /// Those not set for this person yet.
-    pub missing_environment: Vec<String>,
+    /// Environment variables it reads. Only whether each is set, never its value.
+    pub environment: Vec<EnvVarState>,
+    /// `uv`, `node` or `docker`: what a local server needs installed.
+    pub runtime: Option<String>,
     /// What to install first when its program is not on this computer.
     pub missing_program: Option<String>,
+    /// `local`, `internal-remote` or `external-remote`.
+    pub trust_tier: String,
     /// The apps that get it, by display name.
     pub apps: Vec<String>,
     /// The apps it is in now, by display name; empty until it is installed.
@@ -94,43 +139,36 @@ pub struct ConnectorState {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EnvVarState {
+    pub name: String,
+    pub is_set: bool,
+    pub required: bool,
+    pub secret: bool,
+    pub description: Option<String>,
+    pub help_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarketplaceMeta {
     pub publisher: String,
     pub publisher_account: String,
-    pub version: String,
-    pub lane: String,
-    pub tags: Vec<String>,
-    pub published_at: String,
+    pub team_name: Option<String>,
+    pub published_at: Option<String>,
     pub installs: u64,
-    pub installed_base: u64,
+    pub active_users: u64,
     pub restricted: bool,
     pub shared_with_you: bool,
-    /// What the live version changed.
-    pub changelog: Option<String>,
-    /// Whether an admin let everyone see its MCP server; `None` without one.
-    pub mcp_approved: Option<bool>,
 }
 
-impl MarketplaceMeta {
-    pub fn from_index(package: &crate::marketplace::IndexPackage) -> Self {
-        Self {
-            publisher: package.publisher.display_name.clone(),
-            publisher_account: package.publisher.account.clone(),
-            version: package.version.clone(),
-            lane: package.lane.clone(),
-            tags: package.tags.clone(),
-            published_at: package.published_at.clone(),
-            installs: package.installs,
-            installed_base: package.installed_base,
-            restricted: package.restricted,
-            shared_with_you: package.shared_with_you,
-            changelog: package.changelog.clone(),
-            mcp_approved: package.mcp_approved,
-        }
-    }
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Composition {
+    pub skills: u32,
+    pub mcp_servers: u32,
 }
 
-/// A bundle from the marketplace index: packages that install together.
+/// A bundle from the catalog: packages that install together.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleState {
@@ -139,32 +177,22 @@ pub struct BundleState {
     pub bundle_id: String,
     pub name: String,
     pub description: String,
-    /// The publisher's display name.
-    pub publisher: String,
-    pub lane: String,
     /// Canonical ids of the members this person may see.
     pub members: Vec<String>,
-    pub updated_at: String,
+    pub composition: Composition,
+    pub updated_at: Option<String>,
     pub restricted: bool,
     pub shared_with_you: bool,
 }
 
-impl BundleState {
-    pub fn from_index(bundle: &crate::marketplace::IndexBundle) -> Self {
-        Self {
-            id: bundle.id.clone(),
-            namespace: bundle.namespace.clone(),
-            bundle_id: bundle.bundle_id.clone(),
-            name: bundle.name.clone(),
-            description: bundle.description.clone(),
-            publisher: bundle.publisher.display_name.clone(),
-            lane: bundle.lane.clone(),
-            members: bundle.members.clone(),
-            updated_at: bundle.updated_at.clone(),
-            restricted: bundle.restricted,
-            shared_with_you: bundle.shared_with_you,
-        }
-    }
+/// A team's starter bundle, offered to its members.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StarterKitState {
+    pub namespace: String,
+    pub team_name: Option<String>,
+    /// The bundle id, `namespace/bundle`.
+    pub bundle: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -193,6 +221,7 @@ pub struct MarketplaceIdentity {
 #[serde(rename_all = "camelCase")]
 pub struct ComponentState {
     pub id: String,
+    /// `skill` or `mcpServer`.
     pub kind: String,
     pub description: String,
     pub manual_invocation: bool,
@@ -204,30 +233,9 @@ pub struct ComponentState {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SourceState {
-    pub source_id: String,
-    pub source_key: String,
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub repository_key: Option<String>,
-    pub status: SourceStatus,
-    pub refresh_failed: bool,
-    pub message: Option<String>,
-    pub commit: Option<String>,
-    pub checked_at_epoch_seconds: u64,
-    /// When a fetch of this source last succeeded; `None` if it never has.
-    pub last_success_at_epoch_seconds: Option<u64>,
-    pub catalog_errors: Vec<CatalogError>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ItemReference {
     pub id: String,
-    pub source_id: String,
-    pub local_id: String,
-    /// For an update: the marketplace versions before and after.
+    /// For an update: the versions before and after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,11 +249,22 @@ pub struct ItemFailure {
     pub message: String,
 }
 
+/// A managed skill someone changed, put back to the published version.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredItem {
+    pub name: String,
+    /// Where the changed copies were kept.
+    pub backup_paths: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoUpdateReport {
     pub updated_items: Vec<ItemReference>,
     pub failed_items: Vec<ItemFailure>,
+    /// Installed packages whose changed files the sync put back (Always in Sync).
+    pub restored_items: Vec<RestoredItem>,
     /// Display names of installed packages whose missing files the sync put back.
     pub repaired_items: Vec<String>,
     /// Display names of installed packages the sync added to newly found agents.
@@ -264,17 +283,22 @@ pub struct AutoUpdateReport {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
-    /// When a sync last reached the servers; 0 when none has yet.
+    /// When a sync last reached the marketplace; 0 when none has yet.
     pub checked_at_epoch_seconds: u64,
     pub connectivity: Connectivity,
     /// A sync is running right now; a fresher state follows when it ends.
     pub sync_in_progress: bool,
+    /// `state.db`'s revision when this state was read; a `state-changed`
+    /// event with a higher one means it is out of date.
+    pub state_revision: u64,
     pub auto_update_report: AutoUpdateReport,
     pub catalog_message: Option<String>,
-    pub repositories: Vec<RepositoryState>,
-    pub sources: Vec<SourceState>,
     pub items: Vec<CatalogItemState>,
     pub bundles: Vec<BundleState>,
+    /// Starter bundles of the teams this person belongs to.
+    pub starter_kits: Vec<StarterKitState>,
+    /// The bundle a first run offers, `namespace/bundle`.
+    pub onboarding_bundle: Option<String>,
     pub agent_profiles: Vec<AgentProfileState>,
     pub marketplace_url: Option<String>,
     /// Where a person downloads a newer client, when the build configures one.
@@ -289,50 +313,8 @@ pub struct AppState {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ListedSourceState {
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub source_id: Option<String>,
-    pub already_added: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryState {
-    pub repository_id: String,
-    pub repository_key: String,
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub status: SourceStatus,
-    pub refresh_failed: bool,
-    pub message: Option<String>,
-    pub revision: Option<String>,
-    pub checked_at_epoch_seconds: u64,
-    /// When a fetch of this catalog last succeeded; `None` if it never has.
-    pub last_success_at_epoch_seconds: Option<u64>,
-    pub sources: Vec<ListedSourceState>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreparedSource {
-    pub token: String,
-    pub source_id: String,
-    pub source_key: String,
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub commit: String,
-    pub item_count: usize,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BulkPlanEntry {
     pub id: String,
-    pub local_id: String,
     pub status: ItemStatus,
     pub will_run: bool,
 }
@@ -345,15 +327,7 @@ pub enum BulkAction {
     Uninstall,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BulkPlan {
-    pub source_id: String,
-    pub action: BulkAction,
-    pub entries: Vec<BulkPlanEntry>,
-}
-
-/// What installing or removing a list of packages, from any sources, would do.
+/// What installing or removing a list of packages would do.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsPlan {
@@ -404,8 +378,6 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/ipc/fixtures/app-state.json"
     );
-    const OFFICIAL_URL: &str = "https://marketplace.ragsdale.dev/api/sources/official/archive";
-    const DATA_URL: &str = "https://marketplace.ragsdale.dev/api/sources/team-data/archive";
 
     fn text(value: &str) -> String {
         value.to_string()
@@ -424,50 +396,46 @@ mod tests {
     }
 
     /// A single-skill package; callers adjust what differs.
-    fn item(source_id: &str, local_id: &str, name: &str, status: ItemStatus) -> CatalogItemState {
-        let (source_key, source_name, source_url) = if source_id == "official" {
-            ("source-a1b2c3", "Official", OFFICIAL_URL)
-        } else {
-            ("source-d4e5f6", "Data team", DATA_URL)
-        };
-        let installed = !matches!(status, ItemStatus::Available | ItemStatus::Removed);
+    fn item(namespace: &str, package_id: &str, name: &str, status: ItemStatus) -> CatalogItemState {
+        let installed = !matches!(status, ItemStatus::Available);
         CatalogItemState {
-            id: format!("{source_id}/{local_id}"),
-            local_id: text(local_id),
-            source_id: text(source_id),
-            source_key: text(source_key),
-            source_name: text(source_name),
-            source_url: text(source_url),
+            id: format!("{namespace}/{package_id}"),
+            namespace: text(namespace),
+            package_id: text(package_id),
             name: text(name),
             description: format!("{name} for the whole company."),
+            kind: PackageKind::Skill,
+            tags: vec![text("writing")],
+            version: (status != ItemStatus::Removed).then(|| text("1.4.0")),
+            installed_version: installed.then(|| text("1.4.0")),
+            pinned_version: None,
+            origin: text("marketplace"),
             manual_invocation: false,
-            source: format!("skills/{local_id}"),
-            source_is_directory: true,
-            manifest_version: 2,
-            components: vec![component(local_id, "skill", status, false)],
+            components: vec![component(package_id, "skill", status, false)],
             compatibility: Vec::new(),
-            destination: installed.then(|| format!("C:\\Users\\sam\\.claude\\skills\\{local_id}")),
             status,
             requires_approval: false,
             risk_details: Vec::new(),
             connectors: Vec::new(),
-            digest: String::new(),
-            held: false,
+            digest: "0".repeat(64),
+            trust_tier: None,
+            deprecated: None,
+            provenance: None,
             marketplace: None,
         }
     }
 
     fn profile(
         target: crate::agent_profiles::TargetId,
-        name: &str,
         dialect: &str,
         detected: bool,
         directory: &str,
-        shared: bool,
     ) -> AgentProfileState {
+        let name = target.display_name();
         AgentProfileState {
             target_id: target,
             display_name: text(name),
+            tier1: target.is_tier1(),
             enabled: true,
             scopes: vec![text("user")],
             dialect_id: text(dialect),
@@ -477,12 +445,13 @@ mod tests {
             verification_guidance: format!("Open {name} and look for the new skills."),
             reload_guidance: format!("Quit {name} and open it again."),
             skill_directory: text(directory),
-            skill_directory_shared: shared,
+            skill_directory_shared: true,
         }
     }
 
-    /// A realistic offline state: every status the window draws, a stale and
-    /// an errored source, and the auto-update report of the last good sync.
+    /// A realistic offline state: every status the window draws, a pinned,
+    /// a deprecated and a local package, MCP facts, and the auto-update
+    /// report of the last good sync.
     fn fixture_state() -> AppState {
         use crate::agent_profiles::TargetId;
         use crate::preflight::{CheckStatus, PreflightCheck, PreflightReport, Remediation};
@@ -491,108 +460,133 @@ mod tests {
         let mut publish = item("official", "publish", "Publish", ItemStatus::Installed);
         publish.manual_invocation = true;
         publish.components[0].manual_invocation = true;
-        publish.compatibility = vec![
-            CompatibilityReport {
-                component_id: text("publish"),
-                target_id: text("claude-desktop"),
-                capability: CapabilityResult::Native,
+        publish.compatibility = vec![CompatibilityReport {
+            component_id: text("publish"),
+            target_id: text("pi"),
+            capability: CapabilityResult::LossyTranslation {
+                losses: vec![text("Scripts are not supported.")],
             },
-            CompatibilityReport {
-                component_id: text("publish"),
-                target_id: text("pi"),
-                capability: CapabilityResult::LossyTranslation {
-                    losses: vec![text("Scripts are not supported.")],
-                },
-            },
-        ];
+        }];
+        publish.provenance = Some(ProvenanceState {
+            source_repo_url: Some(text("https://git.contoso.internal/platform/skills")),
+            source_branch: Some(text("main")),
+            source_path: Some(text("skills/publish")),
+            source_commit: Some(text("9f8e7d6c")),
+            managed_by_git: true,
+        });
         publish.marketplace = Some(MarketplaceMeta {
             publisher: text("Platform team"),
-            publisher_account: text("CORP\\platform"),
-            version: text("1.4.0"),
-            lane: text("official"),
-            tags: vec![text("marketplace")],
-            published_at: text("2026-09-01T12:00:00Z"),
+            publisher_account: text("CONTOSO\\platform"),
+            team_name: Some(text("Platform")),
+            published_at: Some(text("2026-09-01T12:00:00Z")),
             installs: 120,
-            installed_base: 87,
+            active_users: 87,
             restricted: false,
             shared_with_you: false,
-            changelog: Some(text("Publishes skill packs from a folder.")),
-            mcp_approved: None,
         });
 
-        let mut sql = item(
-            "team-data",
-            "sql-helper",
-            "SQL helper",
+        let mut warehouse = item(
+            "data-team",
+            "warehouse",
+            "Warehouse",
             ItemStatus::PartiallyInstalled,
         );
-        sql.source = text("packages/sql-helper");
-        sql.components = vec![
+        warehouse.kind = PackageKind::Mixed;
+        warehouse.tags = vec![text("data"), text("sql")];
+        warehouse.pinned_version = Some(text("1.4.0"));
+        warehouse.version = Some(text("1.5.0"));
+        warehouse.components = vec![
             component("sql-style", "skill", ItemStatus::Installed, false),
-            component("warehouse", "mcpServer", ItemStatus::Available, true),
+            component("query", "mcpServer", ItemStatus::Available, true),
         ];
-        sql.compatibility = vec![CompatibilityReport {
-            component_id: text("warehouse"),
+        warehouse.compatibility = vec![CompatibilityReport {
+            component_id: text("query"),
             target_id: text("chatgpt"),
             capability: CapabilityResult::Unsupported {
                 reason: text("ChatGPT does not load local servers."),
             },
         }];
-        sql.requires_approval = true;
-        sql.risk_details = vec![text("warehouse runs: uvx warehouse-mcp --read-only")];
+        warehouse.requires_approval = true;
+        warehouse.risk_details = vec![text(
+            "data-team-query connects to https://warehouse.contoso.internal/mcp",
+        )];
+        warehouse.trust_tier = Some(text("internal-remote"));
+        warehouse.connectors = vec![ConnectorState {
+            component_id: text("query"),
+            name: text("data-team-query"),
+            transport: text("streamable-http"),
+            url: Some(text("https://warehouse.contoso.internal/mcp")),
+            command: None,
+            auth: Some(text("negotiate")),
+            summary: text("Sends your requests to warehouse.contoso.internal."),
+            detail: text("data-team-query connects to https://warehouse.contoso.internal/mcp"),
+            environment: vec![EnvVarState {
+                name: text("WAREHOUSE_REGION"),
+                is_set: false,
+                required: true,
+                secret: false,
+                description: Some(text("The warehouse region, such as west.")),
+                help_url: None,
+            }],
+            runtime: None,
+            missing_program: None,
+            trust_tier: text("internal-remote"),
+            apps: vec![text("Claude Desktop"), text("Cursor")],
+            installed_apps: Vec::new(),
+            changed: false,
+        }];
+
+        let mut legacy = item(
+            "official",
+            "legacy-style",
+            "Legacy style",
+            ItemStatus::UpdateAvailable,
+        );
+        legacy.version = Some(text("2.0.0"));
+        legacy.deprecated = Some(DeprecationState {
+            replaced_by: Some(text("official/style")),
+            message: Some(text("Use the new style guide.")),
+        });
+
+        let mut draft = item("acme", "draft", "Draft", ItemStatus::Installed);
+        draft.origin = text("local");
+        draft.version = None;
+        draft.installed_version = Some(text("local"));
 
         let items = vec![
             publish,
-            sql,
-            item(
-                "team-data",
-                "chart-style",
-                "Chart style",
-                ItemStatus::Conflict,
-            ),
+            warehouse,
+            item("data-team", "charts", "Charts", ItemStatus::Conflict),
             item("official", "review", "Review", ItemStatus::Available),
-            item(
-                "official",
-                "release-notes",
-                "Release notes",
-                ItemStatus::UpdateAvailable,
-            ),
+            legacy,
             item(
                 "official",
                 "meeting-notes",
                 "Meeting notes",
                 ItemStatus::Missing,
             ),
-            item("official", "tone", "Tone of voice", ItemStatus::Modified),
-            item(
-                "official",
-                "legacy-style",
-                "Legacy style",
-                ItemStatus::Removed,
-            ),
-            item(
-                "team-data",
-                "dashboards",
-                "Dashboards",
-                ItemStatus::SourceConflict,
-            ),
+            item("official", "retired", "Retired", ItemStatus::Removed),
+            draft,
         ];
 
         AppState {
             checked_at_epoch_seconds: 1_790_000_000,
             connectivity: Connectivity::Offline,
             sync_in_progress: false,
+            state_revision: 42,
             auto_update_report: AutoUpdateReport {
                 updated_items: vec![ItemReference {
                     id: text("official/publish"),
-                    source_id: text("official"),
-                    local_id: text("publish"),
                     from_version: Some(text("1.3.2")),
                     to_version: Some(text("1.4.0")),
                 }],
                 failed_items: vec![ItemFailure {
-                    id: text("team-data/sql-helper"),
-                    message: text("Could not replace C:\\Users\\sam\\.claude\\skills\\sql-helper: another app is using it. Close that app, then try again."),
+                    id: text("data-team/warehouse"),
+                    message: text("Could not replace C:\\Users\\sam\\.agents\\skills\\data-team-sql-style: another app is using it. Close that app, then try again."),
+                }],
+                restored_items: vec![RestoredItem {
+                    name: text("Review"),
+                    backup_paths: vec![text("C:\\Users\\sam\\.agents\\.agent-plugins-backups\\20261205T153000Z\\official-review")],
                 }],
                 repaired_items: vec![text("Meeting notes")],
                 extended_items: vec![text("Publish")],
@@ -601,121 +595,49 @@ mod tests {
                 removed_items: Vec::new(),
             },
             catalog_message: None,
-            repositories: vec![RepositoryState {
-                repository_id: text("company"),
-                repository_key: text("repo-3f2a9c"),
-                name: text("Company catalog"),
-                description: text("Sources approved for this company."),
-                url: text("https://marketplace.ragsdale.dev/api/catalog"),
-                status: SourceStatus::Stale,
-                refresh_failed: true,
-                message: Some(text("Could not connect to https://marketplace.ragsdale.dev/api/catalog: dns error")),
-                revision: Some(text("rev-42")),
-                checked_at_epoch_seconds: 1_790_000_000,
-                last_success_at_epoch_seconds: Some(1_789_990_000),
-                sources: vec![
-                    ListedSourceState {
-                        name: text("Official"),
-                        description: text("Packages published by the platform team."),
-                        url: text(OFFICIAL_URL),
-                        source_id: Some(text("official")),
-                        already_added: true,
-                    },
-                    ListedSourceState {
-                        name: text("Data team"),
-                        description: text("Helpers for analysts."),
-                        url: text(DATA_URL),
-                        source_id: Some(text("team-data")),
-                        already_added: true,
-                    },
-                    ListedSourceState {
-                        name: text("Legal"),
-                        description: text("Contract review skills."),
-                        url: text("https://marketplace.ragsdale.dev/api/sources/legal/archive"),
-                        source_id: None,
-                        already_added: false,
-                    },
-                ],
-            }],
-            sources: vec![
-                SourceState {
-                    source_id: text("official"),
-                    source_key: text("source-a1b2c3"),
-                    name: text("Official"),
-                    description: text("Packages published by the platform team."),
-                    url: text(OFFICIAL_URL),
-                    repository_key: Some(text("repo-3f2a9c")),
-                    status: SourceStatus::Stale,
-                    refresh_failed: true,
-                    message: Some(format!("Could not connect to {OFFICIAL_URL}: dns error")),
-                    commit: Some(text("9f8e7d6c")),
-                    checked_at_epoch_seconds: 1_790_000_000,
-                    last_success_at_epoch_seconds: Some(1_789_990_000),
-                    catalog_errors: Vec::new(),
-                },
-                SourceState {
-                    source_id: text("team-data"),
-                    source_key: text("source-d4e5f6"),
-                    name: text("Data team"),
-                    description: text("Helpers for analysts."),
-                    url: text(DATA_URL),
-                    repository_key: Some(text("repo-3f2a9c")),
-                    status: SourceStatus::Error,
-                    refresh_failed: true,
-                    message: Some(text("The latest Data team download is not a valid source. Showing the last good copy.")),
-                    commit: Some(text("1a2b3c4d")),
-                    checked_at_epoch_seconds: 1_789_990_000,
-                    last_success_at_epoch_seconds: None,
-                    catalog_errors: vec![CatalogError {
-                        path: text("skills/broken/SKILL.md"),
-                        message: text("missing required field `description`"),
-                    }],
-                },
-            ],
             items,
             bundles: vec![BundleState {
-                id: text("team-data/starter"),
-                namespace: text("team-data"),
+                id: text("data-team/starter"),
+                namespace: text("data-team"),
                 bundle_id: text("starter"),
                 name: text("Data starter kit"),
                 description: text("Everything a new analyst needs."),
-                publisher: text("Data team"),
-                lane: text("team"),
-                members: vec![text("team-data/sql-helper"), text("team-data/chart-style")],
-                updated_at: text("2026-09-20T12:00:00Z"),
+                members: vec![text("data-team/warehouse"), text("data-team/charts")],
+                composition: Composition {
+                    skills: 2,
+                    mcp_servers: 1,
+                },
+                updated_at: Some(text("2026-09-20T12:00:00Z")),
                 restricted: false,
                 shared_with_you: false,
             }],
+            starter_kits: vec![StarterKitState {
+                namespace: text("data-team"),
+                team_name: Some(text("Data Team")),
+                bundle: text("data-team/starter"),
+            }],
+            onboarding_bundle: Some(text("official/onboarding")),
             agent_profiles: vec![
                 profile(
                     TargetId::ClaudeDesktop,
-                    "Claude Desktop",
-                    "claude",
+                    "claude-desktop-2026-12",
                     true,
-                    "C:\\Users\\sam\\.claude\\skills",
-                    true,
+                    "C:\\Users\\sam\\.agents\\skills",
                 ),
-                profile(
-                    TargetId::Pi,
-                    "pi",
-                    "pi",
-                    false,
-                    "~/.agents/skills",
-                    true,
-                ),
+                profile(TargetId::Pi, "pi", false, "~/.agents/skills"),
             ],
-            marketplace_url: Some(text("https://marketplace.ragsdale.dev")),
+            marketplace_url: Some(text("https://marketplace.contoso.internal")),
             download_url: None,
             identity: Some(MarketplaceIdentity {
-                account: text("CORP\\sam"),
+                account: text("CONTOSO\\sam"),
                 namespace: text("sam"),
                 display_name: text("Sam Lee"),
                 admin: false,
                 auth_mode: text("Windows sign-in (Kerberos)"),
-                namespaces: vec![text("sam"), text("team-data")],
+                namespaces: vec![text("sam"), text("data-team")],
                 teams: vec![crate::marketplace::TeamMembership {
-                    namespace: text("team-data"),
-                    display_name: text("Data team"),
+                    namespace: text("data-team"),
+                    display_name: text("Data Team"),
                     owner: true,
                 }],
                 suggestions_waiting: 0,
@@ -733,7 +655,7 @@ mod tests {
                         group: text("server"),
                         title: text("Marketplace server"),
                         status: CheckStatus::Fail,
-                        detail: text("Could not reach marketplace.ragsdale.dev."),
+                        detail: text("Could not reach marketplace.contoso.internal."),
                         remediation: Some(Remediation::Manual {
                             text: text("Check your network connection."),
                         }),
@@ -755,7 +677,7 @@ mod tests {
             notifications: vec![crate::marketplace::Notification {
                 id: 41,
                 kind: text("suggestion.created"),
-                text: text("Dana suggested a change to SQL helper."),
+                text: text("Dana suggested a change to Warehouse."),
                 link: Some(text("/suggestions/12")),
                 read: false,
             }],
@@ -764,7 +686,7 @@ mod tests {
     }
 
     /// The window's contract test parses this file. Regenerate with
-    /// `UPDATE_FIXTURES=1 cargo test --manifest-path src-tauri/Cargo.toml app_state_fixture`,
+    /// `UPDATE_FIXTURES=1 cargo test -p agent-plugins-core app_state_fixture`,
     /// then `pnpm exec prettier --write src/ipc/fixtures/app-state.json`; the
     /// comparison is by value, so Prettier's layout does not matter.
     #[test]
@@ -788,91 +710,27 @@ mod tests {
     }
 
     #[test]
-    fn app_state_json_includes_catalog_fields() {
-        let state = AppState {
-            checked_at_epoch_seconds: 1,
-            connectivity: Connectivity::Offline,
-            sync_in_progress: true,
-            auto_update_report: AutoUpdateReport::default(),
-            catalog_message: None,
-            repositories: Vec::new(),
-            sources: vec![SourceState {
-                source_id: "review".to_string(),
-                source_key: "source-test".to_string(),
-                name: "Review".to_string(),
-                description: "Skills".to_string(),
-                url: "https://nexus.example.com/repository/raw/sources/review-latest.zip"
-                    .to_string(),
-                repository_key: None,
-                status: SourceStatus::Cached,
-                refresh_failed: false,
-                message: None,
-                commit: None,
-                checked_at_epoch_seconds: 1,
-                last_success_at_epoch_seconds: Some(1),
-                catalog_errors: Vec::new(),
-            }],
-            bundles: Vec::new(),
-            items: vec![CatalogItemState {
-                id: "review/python-standards".to_string(),
-                local_id: "python-standards".to_string(),
-                source_id: "review".to_string(),
-                source_key: "source-test".to_string(),
-                source_name: "Review".to_string(),
-                source_url: "https://nexus.example.com/repository/raw/sources/review-latest.zip"
-                    .to_string(),
-                name: "Python standards".to_string(),
-                description: "Python".to_string(),
-                manual_invocation: false,
-                source: "skills/python-standards".to_string(),
-                source_is_directory: true,
-                manifest_version: 2,
-                components: vec![ComponentState {
-                    id: "python-standards".to_string(),
-                    kind: "skill".to_string(),
-                    description: "Python".to_string(),
-                    manual_invocation: false,
-                    status: ItemStatus::Available,
-                    requires_approval: false,
-                    excluded_apps: Vec::new(),
-                }],
-                compatibility: Vec::new(),
-                destination: None,
-                status: ItemStatus::Available,
-                requires_approval: false,
-                risk_details: Vec::new(),
-                connectors: Vec::new(),
-                digest: String::new(),
-                held: false,
-                marketplace: None,
-            }],
-            agent_profiles: Vec::new(),
-            marketplace_url: None,
-            download_url: None,
-            identity: None,
-            preflight: None,
-            notifications: Vec::new(),
-            log_path: None,
-        };
-        let value = serde_json::to_value(&state).expect("json");
-        assert!(value
-            .get("repositories")
-            .and_then(serde_json::Value::as_array)
-            .is_some());
-        assert!(value["catalogMessage"].is_null());
-        assert!(value["sources"][0]["repositoryKey"].is_null());
-        assert!(value["sources"][0].get("locatorKind").is_none());
-        assert!(value["items"][0].get("locatorKind").is_none());
-        assert_eq!(value["items"][0]["components"][0]["status"], "available");
-        assert_eq!(value["items"][0]["components"][0]["description"], "Python");
+    fn app_state_json_is_camel_case_without_sources() {
+        let value = serde_json::to_value(fixture_state()).expect("json");
+        assert!(value.get("sources").is_none());
+        assert!(value.get("repositories").is_none());
+        assert_eq!(value["stateRevision"], 42);
+        assert_eq!(value["items"][1]["kind"], "mixed");
+        assert_eq!(value["items"][1]["pinnedVersion"], "1.4.0");
         assert_eq!(
-            value["items"][0]["components"][0]["manualInvocation"],
+            value["items"][1]["connectors"][0]["environment"][0]["isSet"],
             false
         );
-        assert_eq!(value["items"][0]["status"], "available");
-        assert_eq!(value["connectivity"], "offline");
-        assert_eq!(value["syncInProgress"], true);
-        assert_eq!(value["sources"][0]["lastSuccessAtEpochSeconds"], 1);
-        assert!(value["autoUpdateReport"]["repairedItems"].is_array());
+        assert!(value["items"][1]["connectors"][0]["environment"][0]
+            .get("value")
+            .is_none());
+        assert_eq!(
+            value["items"][4]["deprecated"]["replacedBy"],
+            "official/style"
+        );
+        assert_eq!(value["bundles"][0]["composition"]["mcpServers"], 1);
+        assert_eq!(value["starterKits"][0]["bundle"], "data-team/starter");
+        assert_eq!(value["agentProfiles"][0]["tier1"], true);
+        assert_eq!(value["agentProfiles"][1]["tier1"], false);
     }
 }

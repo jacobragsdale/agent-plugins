@@ -1235,9 +1235,11 @@ fn mcp_json_servers_become_bridge_specs() {
     let remote = McpServer::StreamableHttp {
         url: "https://mcp.contoso.internal/warehouse".to_string(),
         headers: BTreeMap::new(),
+        auth: McpAuth::Negotiate,
+        env_metadata: BTreeMap::new(),
     };
     assert_eq!(
-        BridgeSpec::from_server(&remote, McpAuth::Negotiate).expect("remote"),
+        BridgeSpec::from_server(&remote).expect("remote"),
         BridgeSpec::Remote {
             url: "https://mcp.contoso.internal/warehouse".to_string(),
             headers: BTreeMap::new(),
@@ -1247,8 +1249,10 @@ fn mcp_json_servers_become_bridge_specs() {
     let legacy = McpServer::Sse {
         url: "https://mcp.contoso.internal/sse".to_string(),
         headers: BTreeMap::new(),
+        auth: McpAuth::None,
+        env_metadata: BTreeMap::new(),
     };
-    assert!(BridgeSpec::from_server(&legacy, McpAuth::None).is_err());
+    assert!(BridgeSpec::from_server(&legacy).is_err());
     assert_eq!(
         serde_json::from_value::<McpAuth>(json!("entra")).expect("auth"),
         McpAuth::Entra

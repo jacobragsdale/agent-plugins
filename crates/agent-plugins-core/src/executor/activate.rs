@@ -21,7 +21,7 @@ pub(super) fn commit(
     if let Err(error) = activate(journal) {
         return Err(undo(paths, journal, error));
     }
-    if let Err(error) = ledger::write(&paths.app_data(), ledger_state) {
+    if let Err(error) = ledger::write(paths, ledger_state) {
         return Err(undo(paths, journal, error));
     }
     finish_committed(paths, journal);
@@ -55,7 +55,7 @@ pub(super) fn persist_reset_ledger(
     label: &str,
 ) -> Result<(), String> {
     next.last_transaction_id = Some(transaction_id(label));
-    crate::ledger::write(&paths.app_data(), next)
+    crate::ledger::write(paths, next)
 }
 
 pub(super) fn update_document_digests_from_journal(

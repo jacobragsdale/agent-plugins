@@ -42,29 +42,6 @@ pub struct DownloadedBytes {
     pub validators: ArtifactValidators,
 }
 
-/// True when the remote artifact is the one the cache holds. An ETag decides
-/// on its own; `Last-Modified` decides only when neither side has an ETag.
-pub fn validators_match(stored: &ArtifactValidators, remote: &ArtifactValidators) -> bool {
-    match (&stored.etag, &remote.etag) {
-        (Some(stored_etag), Some(remote_etag)) => stored_etag == remote_etag,
-        (None, None) => stored
-            .last_modified
-            .as_ref()
-            .is_some_and(|stored_modified| remote.last_modified.as_ref() == Some(stored_modified)),
-        _ => false,
-    }
-}
-
-pub fn head_artifact(url: &str) -> Result<ArtifactValidators, String> {
-    let target = fetch_url(url)?;
-    let client = client()?;
-    let response = crate::marketplace::send(&target, || {
-        crate::marketplace::authorize(client.head(&target), &target)
-    })?;
-    let response = require_success(response, "Could not inspect the artifact")?;
-    Ok(validators_from_headers(response.headers()))
-}
-
 /// Downloads the artifact. With `cached` validators the request is
 /// conditional, and `Ok(None)` means the server answered 304 Not Modified.
 pub fn download_artifact(
@@ -124,10 +101,7 @@ pub fn download_artifact(
 
 pub fn extract_source_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
     if looks_like_json(bytes) {
-        return Err(
-            "This artifact is a JSON document, not a source archive. Add it as a source repository."
-                .to_string(),
-        );
+        return Err("This download is a JSON document, not a package archive.".to_string());
     }
     fs::create_dir_all(destination)
         .map_err(|error| format!("Could not create {}: {error}", destination.display()))?;
@@ -138,21 +112,6 @@ pub fn extract_source_archive(bytes: &[u8], destination: &Path) -> Result<(), St
     }
     unwrap_single_directory(destination)?;
     validate_catalog_tree(destination)
-}
-
-pub fn require_repository_json(bytes: &[u8]) -> Result<(), String> {
-    if detect_archive(bytes).is_ok() {
-        return Err(
-            "This artifact is a source archive, not a source-repository catalog. A source repository artifact must be a JSON document."
-                .to_string(),
-        );
-    }
-    if !looks_like_json(bytes) {
-        return Err(
-            "A source repository artifact must be a JSON document at the HTTPS URL.".to_string(),
-        );
-    }
-    Ok(())
 }
 
 fn looks_like_json(bytes: &[u8]) -> bool {
@@ -761,18 +720,17 @@ mod tests {
     }
 
     #[test]
-    fn json_payload_is_rejected_as_a_source_archive() {
+    fn json_payload_is_rejected_as_a_package_archive() {
         let destination = tempfile::tempdir().expect("dest");
         assert!(
             extract_source_archive(br#"{"version":1}"#, destination.path())
                 .expect_err("json")
-                .contains("source repository")
+                .contains("not a package archive")
         );
     }
 
     struct Recorded {
         gets: usize,
-        heads: usize,
     }
 
     fn serve_fixture(
@@ -782,7 +740,7 @@ mod tests {
     ) -> (String, Arc<Mutex<Recorded>>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("addr");
-        let recorded = Arc::new(Mutex::new(Recorded { gets: 0, heads: 0 }));
+        let recorded = Arc::new(Mutex::new(Recorded { gets: 0 }));
         let counts = Arc::clone(&recorded);
         let handle = thread::spawn(move || {
             listener.set_nonblocking(false).expect("blocking");
@@ -811,9 +769,7 @@ mod tests {
                 let method = request.split_whitespace().next().unwrap_or("");
                 {
                     let mut counts = counts.lock().expect("lock");
-                    if method == "HEAD" {
-                        counts.heads += 1;
-                    } else if method == "GET" {
+                    if method == "GET" {
                         counts.gets += 1;
                     }
                 }
@@ -870,30 +826,13 @@ mod tests {
         let (url, counts, _) =
             serve_fixture(body, Some("\"abc\""), Some("Wed, 21 Oct 2015 07:28:00 GMT"));
         let first = download_artifact(&url, None).expect("get").expect("body");
-        let head = head_artifact(&url).expect("head");
-        assert!(validators_match(&first.validators, &head));
+        assert_eq!(first.validators.etag.as_deref(), Some("\"abc\""));
         assert_eq!(
             download_artifact(&url, Some(&first.validators)).expect("conditional"),
             None,
             "a matching If-None-Match is answered with 304"
         );
-        let recorded = counts.lock().expect("lock");
-        assert_eq!(recorded.gets, 2);
-        assert_eq!(recorded.heads, 1);
-    }
-
-    #[test]
-    fn an_etag_alone_decides_a_match() {
-        let etag = |value: &str| ArtifactValidators {
-            etag: Some(value.to_string()),
-            last_modified: None,
-        };
-        assert!(validators_match(&etag("\"a\""), &etag("\"a\"")));
-        assert!(!validators_match(&etag("\"a\""), &etag("\"b\"")));
-        assert!(!validators_match(
-            &ArtifactValidators::default(),
-            &ArtifactValidators::default()
-        ));
+        assert_eq!(counts.lock().expect("lock").gets, 2);
     }
 
     #[test]
@@ -919,8 +858,10 @@ mod tests {
                 );
             }
         });
-        let head = head_artifact(&format!("http://{address}/source.zip")).expect("retried");
-        assert_eq!(head.etag.as_deref(), Some("\"v\""));
+        let downloaded = download_artifact(&format!("http://{address}/source.zip"), None)
+            .expect("retried")
+            .expect("body");
+        assert_eq!(downloaded.validators.etag.as_deref(), Some("\"v\""));
     }
 
     #[test]
@@ -928,7 +869,7 @@ mod tests {
         let closed = TcpListener::bind("127.0.0.1:0").expect("bind");
         let dead = format!("http://{}/gone.zip", closed.local_addr().expect("addr"));
         drop(closed);
-        let error = head_artifact(&dead).expect_err("refused");
+        let error = download_artifact(&dead, None).expect_err("refused");
         assert!(is_connect_failure(&error), "{error}");
         assert!(is_transient(&error));
         assert!(is_gone("Could not download the artifact (HTTP 404): x"));
@@ -968,15 +909,15 @@ mod tests {
                 });
             }
         });
-        head_artifact(&url).expect("first");
-        head_artifact(&url).expect("second");
+        download_artifact(&url, None).expect("first");
+        download_artifact(&url, None).expect("second");
         assert_eq!(
             *connections.lock().expect("lock"),
             1,
             "one pooled connection"
         );
         crate::marketplace::reset_http_clients();
-        head_artifact(&url).expect("after reset");
+        download_artifact(&url, None).expect("after reset");
         assert_eq!(*connections.lock().expect("lock"), 2, "a fresh client");
     }
 

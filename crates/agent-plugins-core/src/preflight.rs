@@ -945,39 +945,6 @@ fn agent_checks(out: &mut Collector, input: &PreflightInput<'_>) {
             false,
         );
     }
-
-    let started = Instant::now();
-    let drifted = input
-        .items
-        .iter()
-        .filter(|item| item.status == ItemStatus::Modified)
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    if drifted.is_empty() {
-        out.push(
-            started,
-            "agents.drift",
-            "Owned files",
-            CheckStatus::Ok,
-            "Every installed file matches its ledger digest.",
-            None,
-            false,
-        );
-    } else {
-        out.push(
-            started,
-            "agents.drift",
-            "Owned files",
-            CheckStatus::Warn,
-            format!(
-                "{} package(s) were modified outside Agent Plugins: {}",
-                drifted.len(),
-                drifted.join(", ")
-            ),
-            action("showDrift"),
-            false,
-        );
-    }
 }
 
 fn dependency_checks(out: &mut Collector, input: &PreflightInput<'_>) {
@@ -993,7 +960,6 @@ fn dependency_checks(out: &mut Collector, input: &PreflightInput<'_>) {
                 ItemStatus::Installed
                     | ItemStatus::UpdateAvailable
                     | ItemStatus::PartiallyInstalled
-                    | ItemStatus::Modified
             )
         })
         .flat_map(|item| item.connectors.iter())
@@ -1208,6 +1174,7 @@ mod tests {
         AgentProfileState {
             target_id,
             display_name: target_id.display_name().to_string(),
+            tier1: target_id.is_tier1(),
             enabled,
             scopes: vec!["user".to_string()],
             dialect_id: target_id.current_dialect(),

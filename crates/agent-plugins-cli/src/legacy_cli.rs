@@ -21,7 +21,7 @@ use serde_json::json;
 use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 21] = [
+const COMMANDS: [&str; 20] = [
     "validate",
     "publish",
     "search",
@@ -32,7 +32,6 @@ const COMMANDS: [&str; 21] = [
     "sync",
     "withdraw",
     "hold",
-    "keep",
     "share",
     "team",
     "review",
@@ -151,7 +150,6 @@ fn dispatch(command: &str, args: &[String]) -> Result<(), String> {
         "sync" => sync(args),
         "withdraw" => withdraw(args),
         "hold" => hold(args),
-        "keep" => keep(args),
         "share" => share(args),
         "team" => team(args),
         "review" => review(args),
@@ -182,18 +180,17 @@ fn usage() -> String {
         "Agent Plugins {}\n\n\
 usage:\n  \
 agent-plugins whoami [--json]\n  \
-agent-plugins validate <path> | <https archive url> [--namespace <ns>] [--package-id <id>]\n  \
+agent-plugins validate <path> [--namespace <ns>] [--package-id <id>]\n  \
 agent-plugins search [words...] [--json]\n  \
 agent-plugins publish <path> --version <major.minor.patch> [--namespace <ns>] [--package-id <id>] [--private | --visibility <inherit|public|private>] [--tags a,b] [--changelog <text> | --changelog-file <path>] [--message <text>] [--dry-run] [--yes]\n  \
 agent-plugins install <ns>/<package> | <ns>/<package>/<skill> | <ns>/<bundle> | <link> [--approve-mcp] [--replace]\n  \
 agent-plugins install --local <path> [--approve-mcp]\n  \
 agent-plugins list [--json]\n  \
 agent-plugins status <ns>/<package> [--json]\n  \
-agent-plugins uninstall <ns>/<package>[/<component>] [--force]\n  \
+agent-plugins uninstall <ns>/<package>[/<component>]\n  \
 agent-plugins sync\n  \
 agent-plugins withdraw <ns>/<package> <version> [--undo]\n  \
 agent-plugins hold <ns>/<package> [--undo]\n  \
-agent-plugins keep <ns>/<package>\n  \
 agent-plugins share <ns>[/<id>] [--public | --private | --inherit] [--add <entry>]... [--remove <entry>]...\n  \
 agent-plugins share <ns>[/<id>] --link [--reset]\n  \
 agent-plugins team [<ns>]\n  \
@@ -216,9 +213,8 @@ its owners as a suggestion. Publish a first version with --private to try it\n\
 yourself before anyone else can see it; --dry-run checks everything and shows\n\
 what would change without publishing.\n\
 <entry> for share is an account, team:<ns>, or group:<name>.\n\
-uninstall --force also removes a copy you edited, after saving it to backups.\n\
-hold stops background updates of a package; keep stops managing it and leaves\n\
-its files as they are.\n\n\
+hold pins a package at its installed version until --undo. Installed copies stay\n\
+as published: a changed copy is saved to backups and put back at the next sync.\n\n\
 exit codes: 0 done, 1 failed, 2 usage, 3 needs --approve-mcp, 4 not found,\n\
 5 the marketplace could not be reached.\n",
         marketplace::CLIENT_VERSION
@@ -343,9 +339,8 @@ fn validate(args: &[String]) -> Result<(), String> {
     let [path] = parsed.positional.as_slice() else {
         return Err(usage());
     };
-    // An archive a source repository lists is checked as the app would fetch it.
     if path.starts_with("https://") {
-        return validate_archive(path);
+        return Err("Validate a package folder on this computer, not an address.".to_string());
     }
     let path = PathBuf::from(path);
     let manifest = std::fs::read(path.join(agent_plugins_core::manifest::SOURCE_MANIFEST_FILE))
@@ -381,24 +376,6 @@ fn validate(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn validate_archive(url: &str) -> Result<(), String> {
-    let report = agent_plugins_core::source::validate_source(url)?;
-    println!(
-        "{}: {} valid install(s), {} catalog error(s)",
-        report.source_id,
-        report.valid_installs,
-        report.errors.len()
-    );
-    for error in &report.errors {
-        println!("{}: {}", error.path, error.message);
-    }
-    if report.errors.is_empty() && report.valid_installs > 0 {
-        Ok(())
-    } else {
-        Err("validation failed".to_string())
-    }
-}
-
 /// Stages one package into `staging` and prints every problem with it, then
 /// the apps that can use each part. Returns whether it would publish.
 fn check_package(
@@ -415,7 +392,7 @@ fn check_package(
     };
     let staged = stage_tree(path, &request, staging)?;
     let root = staged.root.display().to_string();
-    let report = agent_plugins_core::source::validate_source(&root)?;
+    let report = agent_plugins_core::validate_source(&root)?;
     let secrets = scan_for_secrets(&staged.root)?;
     let archive_bytes = zip_tree(&staged.root)?.len() as u64;
     let limits = size_problems(staged.file_count, staged.total_bytes, archive_bytes);
@@ -440,7 +417,7 @@ fn check_package(
     for limit in &limits {
         println!("  too big: {limit}");
     }
-    let catalog = agent_plugins_core::catalog::read_manifest_catalog(&staged.root, "validate")?;
+    let catalog = agent_plugins_core::catalog::read_manifest_catalog(&staged.root)?;
     let apps = tempfile_dir("validate-apps")?;
     for item in catalog.items.values() {
         for component in &item.components {
@@ -481,6 +458,8 @@ fn compatibility(
     let context = agent_plugins_core::adapters::PlanningContext {
         paths: &paths,
         source_root,
+        installation_id: "local/check",
+        mcp_servers: 1,
     };
     TargetId::ALL
         .into_iter()
@@ -554,13 +533,34 @@ fn default_namespace() -> String {
     }
 }
 
+/// The marketplace catalog, fetched (or confirmed unchanged) now.
+fn fetch_catalog() -> Result<agent_plugins_core::delivery::Catalog, String> {
+    let base = agent_plugins_core::locator::marketplace_base_url()
+        .ok_or_else(|| "This build has no marketplace configured.".to_string())?;
+    let paths = agent_plugins_core::paths::SystemPaths::from_system()?;
+    agent_plugins_core::delivery::fetch_catalog(&paths, base)
+}
+
 fn search(args: &[String]) -> Result<(), String> {
     let parsed = parse_args(args, &[], &["--json"])?;
     let query = parsed.positional.join(" ");
-    let index = marketplace::fetch_index()?;
+    let index = fetch_catalog()?;
+    let publisher = |package: &agent_plugins_core::delivery::CatalogPackage| {
+        package
+            .publisher
+            .as_ref()
+            .map(|publisher| {
+                publisher
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| publisher.account.clone())
+            })
+            .unwrap_or_default()
+    };
     let matches = index
         .packages
         .iter()
+        .filter(|package| package.deprecated.is_none())
         .filter(|package| {
             let tags = package.tags.join(" ");
             matches_all_words(
@@ -569,7 +569,7 @@ fn search(args: &[String]) -> Result<(), String> {
                     &package.name,
                     &package.description,
                     &tags,
-                    &package.publisher.display_name,
+                    &publisher(package),
                 ],
                 &query,
             )
@@ -579,15 +579,7 @@ fn search(args: &[String]) -> Result<(), String> {
         .bundles
         .iter()
         .filter(|bundle| {
-            matches_all_words(
-                &[
-                    &bundle.id,
-                    &bundle.name,
-                    &bundle.description,
-                    &bundle.publisher.display_name,
-                ],
-                &query,
-            )
+            matches_all_words(&[&bundle.id, &bundle.name, &bundle.description], &query)
         })
         .collect::<Vec<_>>();
     if parsed.has("--json") {
@@ -614,26 +606,18 @@ fn search(args: &[String]) -> Result<(), String> {
             "{:<id_width$} {:<10} {:<18} {:>8} {:>6}  {}",
             package.id,
             package.version,
-            truncate(&package.publisher.display_name, 18),
+            truncate(&publisher(package), 18),
             package.installs,
-            package.installed_base,
+            package.active_users,
             package.tags.join(",")
         );
         println!("    {}", truncate(&package.description, 100));
     }
     if !bundles.is_empty() {
-        println!(
-            "{:<id_width$} {:<10} {:<18}",
-            "bundle", "packages", "publisher"
-        );
+        println!("{:<id_width$} {:<10}", "bundle", "packages");
     }
     for bundle in bundles {
-        println!(
-            "{:<id_width$} {:<10} {:<18}",
-            bundle.id,
-            bundle.members.len(),
-            truncate(&bundle.publisher.display_name, 18)
-        );
+        println!("{:<id_width$} {:<10}", bundle.id, bundle.members.len());
         println!("    {}", truncate(&bundle.name, 100));
     }
     Ok(())
@@ -796,7 +780,7 @@ fn publish(args: &[String]) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let report = agent_plugins_core::source::validate_source(&staged.root.display().to_string())?;
+    let report = agent_plugins_core::validate_source(&staged.root.display().to_string())?;
     if !report.errors.is_empty() || report.valid_installs == 0 {
         for error in &report.errors {
             eprintln!("{}: {}", error.path, error.message);
@@ -1101,11 +1085,11 @@ fn install(args: &[String]) -> Result<(), String> {
                         ));
                     }
                     let outcome = if replace {
-                        application::replace_item(&state, source_id, local_id, approve_mcp, None, component)
+                        application::replace_item(&state, &id, approve_mcp, None, component)
                             .await
                     } else {
                         // A person's own entry of the same name is only found while writing it.
-                        application::install_item(&state, source_id, local_id, approve_mcp, None, component)
+                        application::install_item(&state, &id, approve_mcp, None, component)
                             .await
                             .map_err(|error| {
                                 if error.contains("already exists and is unmanaged") {
@@ -1147,7 +1131,7 @@ fn install(args: &[String]) -> Result<(), String> {
                 let ids = app
                     .items
                     .iter()
-                    .filter(|item| item.source_id == *source_id)
+                    .filter(|item| item.namespace == *source_id)
                     .map(|item| item.id.clone())
                     .collect::<Vec<_>>();
                 // A mistyped name is no space at all, not an empty one that is all installed.
@@ -1214,105 +1198,58 @@ fn print_report(report: &AutoUpdateReport, app: &AppState) {
     }
 }
 
-/// Where a local test install's source lives: its own source key, named
-/// after the folder, so it never takes a published package's place.
+/// The namespace a folder installed with `install --local` gets, so it
+/// never takes a published package's place.
 const LOCAL_NAMESPACE: &str = "local";
 
 /// Installs a folder on this computer as the `local` space's package, the way
-/// a published one would install, without publishing anything. Background
-/// syncs leave it alone because no configured source lists it; `uninstall
-/// local/<id>` removes it.
+/// a published one would install, without publishing anything. The staged
+/// copy is kept under the cache so repairs and Always in Sync work from it;
+/// `uninstall local/<id>` removes the install.
 fn install_local(path: &Path, approve_mcp: bool) -> Result<(), String> {
     let canonical = path
         .canonicalize()
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    let staging = tempfile_dir("local")?;
-    let installed = install_staged_locally(&canonical, &staging, approve_mcp);
-    let _ = std::fs::remove_dir_all(&staging);
-    installed
-}
-
-fn install_staged_locally(path: &Path, staging: &Path, approve_mcp: bool) -> Result<(), String> {
     agent_plugins_core::prepare_host();
     let paths = agent_plugins_core::paths::SystemPaths::from_system()?;
     agent_plugins_core::agent_profiles::apply_detected_defaults(&paths);
-    let (item, outcome) = install_folder(&paths, path, staging, approve_mcp)?;
-    println!(
-        "installed {} ({}) from {}",
-        item.id,
-        item.name,
-        path.display()
-    );
-    print_outcome(&outcome);
-    println!("  remove it with: agent-plugins uninstall {}", item.id);
-    Ok(())
-}
-
-/// The source a local folder installs from. Its key comes from the folder's
-/// path, so installing the same folder again updates that install.
-fn local_source(path: &Path) -> agent_plugins_core::source::ConfiguredSource {
-    let locator =
-        agent_plugins_core::locator::Locator::display_url(format!("file://{}", path.display()));
-    agent_plugins_core::source::ConfiguredSource {
-        source_key: locator.source_key(),
-        source_id: LOCAL_NAMESPACE.to_string(),
-        name: "This computer".to_string(),
-        description: format!("Installed for testing from {}.", path.display()),
-        locator,
-        repository_key: None,
+    let key = agent_plugins_core::ledger::bytes_digest(canonical.display().to_string().as_bytes());
+    let staging = paths
+        .cache
+        .join("agent-plugins")
+        .join("local-packages")
+        .join(&key[..16]);
+    if staging.exists() {
+        agent_plugins_core::fs_retry::remove_dir_all(&staging)
+            .map_err(|error| format!("Could not replace {}: {error}", staging.display()))?;
     }
-}
-
-fn install_folder(
-    paths: &agent_plugins_core::paths::SystemPaths,
-    path: &Path,
-    staging: &Path,
-    approve_mcp: bool,
-) -> Result<
-    (
-        agent_plugins_core::catalog::CatalogItem,
-        agent_plugins_core::install::OperationOutcome,
-    ),
-    String,
-> {
+    std::fs::create_dir_all(&staging)
+        .map_err(|error| format!("Could not create {}: {error}", staging.display()))?;
     let request = StageRequest {
         namespace: LOCAL_NAMESPACE,
         package_id: None,
         name: None,
         description: None,
     };
-    let staged = stage_tree(path, &request, staging)?;
-    let source = local_source(path);
-    let catalog =
-        agent_plugins_core::catalog::read_manifest_catalog(&staged.root, &source.source_key)?;
-    let item = catalog
-        .items
-        .values()
-        .next()
-        .cloned()
-        .ok_or_else(|| "The folder has no package that can be installed.".to_string())?;
-    let snapshot = agent_plugins_core::source::SourceSnapshot {
-        definition: source.clone(),
-        commit: "local".to_string(),
-        path: staged.root.clone(),
-        catalog,
-    };
-    let outcome = agent_plugins_core::install::install_item_components_approved(
-        paths,
-        &source,
-        &snapshot,
-        &item,
-        approve_mcp,
+    let staged = stage_tree(&canonical, &request, &staging)?;
+    let (id, outcome) = agent_plugins_core::application::install_local_at(
+        &paths,
+        &staged.root,
         None,
+        approve_mcp,
+        false,
     )
     .map_err(|error| {
         if error.contains("Tier 3 approval") {
-            approval_needed(&[item.name.as_str()])
+            approval_needed(&[staged.package_id.as_str()])
         } else {
             error
         }
     })?;
-    Ok((item, outcome))
+    println!("installed {id} from {}", canonical.display());
+    print_outcome(&outcome);
+    println!("  remove it with: agent-plugins uninstall {id}");
+    Ok(())
 }
 
 fn run<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
@@ -1349,14 +1286,9 @@ fn status_word(status: ItemStatus) -> String {
         .unwrap_or_default()
 }
 
-/// The version on this computer, when the marketplace's current one is it.
+/// The version on this computer.
 fn installed_version(item: &agent_plugins_core::app_state::CatalogItemState) -> Option<&str> {
-    matches!(
-        item.status,
-        ItemStatus::Installed | ItemStatus::Modified | ItemStatus::PartiallyInstalled
-    )
-    .then(|| item.marketplace.as_ref().map(|meta| meta.version.as_str()))
-    .flatten()
+    item.installed_version.as_deref()
 }
 
 fn cached_state() -> Result<AppState, String> {
@@ -1391,8 +1323,8 @@ fn list(args: &[String]) -> Result<(), String> {
                         "name": item.name,
                         "status": status_word(item.status),
                         "installedVersion": installed_version(item),
-                        "latestVersion": item.marketplace.as_ref().map(|meta| &meta.version),
-                        "held": item.held,
+                        "latestVersion": item.version,
+                        "pinnedVersion": item.pinned_version,
                     })
                 })
                 .collect(),
@@ -1403,8 +1335,8 @@ fn list(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let status = |item: &agent_plugins_core::app_state::CatalogItemState| {
-        if item.held {
-            format!("{} (held)", status_word(item.status))
+        if let Some(pinned) = &item.pinned_version {
+            format!("{} (pinned {pinned})", status_word(item.status))
         } else {
             status_word(item.status)
         }
@@ -1452,7 +1384,7 @@ fn status(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{id} is not installed."))?;
         return if parsed.has("--json") {
             print_json(
-                &json!({ "id": id, "name": item.name, "local": { "status": status_word(item.status), "installedVersion": null, "held": item.held } }),
+                &json!({ "id": id, "name": item.name, "local": { "status": status_word(item.status), "installedVersion": null, "pinnedVersion": null } }),
             )
         } else {
             println!(
@@ -1511,7 +1443,7 @@ fn status(args: &[String]) -> Result<(), String> {
         "local": local.as_ref().map(|item| json!({
             "status": status_word(item.status),
             "installedVersion": installed_version(item),
-            "held": item.held,
+            "pinnedVersion": item.pinned_version,
         })),
     });
     if parsed.has("--json") {
@@ -1554,7 +1486,10 @@ fn status(args: &[String]) -> Result<(), String> {
         Some(item) => println!(
             "  this computer {}{}",
             status_word(item.status),
-            if item.held { ", updates held" } else { "" }
+            item.pinned_version
+                .as_ref()
+                .map(|pinned| format!(", pinned at {pinned}"))
+                .unwrap_or_default()
         ),
         None => println!("  this computer not installed"),
     }
@@ -1576,7 +1511,7 @@ fn status(args: &[String]) -> Result<(), String> {
 }
 
 fn uninstall(args: &[String]) -> Result<(), String> {
-    let parsed = parse_args(args, &[], &["--force"])?;
+    let parsed = parse_args(args, &[], &[])?;
     let [target] = parsed.positional.as_slice() else {
         return Err(usage());
     };
@@ -1584,18 +1519,9 @@ fn uninstall(args: &[String]) -> Result<(), String> {
     let state = RuntimeState::new();
     let outcome = run(application::uninstall_item(
         &state,
-        namespace,
-        package,
+        &format!("{namespace}/{package}"),
         component,
-        parsed.has("--force"),
-    ))
-    .map_err(|error| {
-        if error.contains(agent_plugins_core::executor::LOCAL_CHANGES) {
-            format!("{error} Run again with --force to remove it anyway; your copy is saved to backups first.")
-        } else {
-            error
-        }
-    })?;
+    ))?;
     println!("uninstalled {target}");
     print_outcome(&outcome);
     Ok(())
@@ -1665,6 +1591,8 @@ fn withdraw(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `hold <ns>/<pkg>` pins the installed version; `--undo` lets it follow the
+/// marketplace again.
 fn hold(args: &[String]) -> Result<(), String> {
     let parsed = parse_args(args, &[], &["--undo"])?;
     let [target] = parsed.positional.as_slice() else {
@@ -1673,29 +1601,27 @@ fn hold(args: &[String]) -> Result<(), String> {
     let (namespace, package, None) = package_parts(target)? else {
         return Err(usage());
     };
-    let held = !parsed.has("--undo");
+    let id = format!("{namespace}/{package}");
     let state = RuntimeState::new();
-    run(application::set_held(&state, namespace, package, held))?;
-    if held {
-        println!("holding {target}: it no longer updates on its own; `agent-plugins install {target}` updates it when you choose");
-    } else {
+    if parsed.has("--undo") {
+        run(application::set_pin(&state, &id, None, false, None))?;
         println!("{target} updates on its own again");
+        return Ok(());
     }
-    Ok(())
-}
-
-fn keep(args: &[String]) -> Result<(), String> {
-    let [target] = args else {
-        return Err(usage());
-    };
-    let (namespace, package, None) = package_parts(target)? else {
-        return Err(usage());
-    };
-    let state = RuntimeState::new();
-    run(application::keep_my_version(&state, namespace, package))?;
-    println!(
-        "Agent Plugins no longer manages {target}; its files stay where they are and are yours now"
-    );
+    let version = cached_state()?
+        .items
+        .into_iter()
+        .find(|item| item.id == id)
+        .and_then(|item| item.installed_version)
+        .ok_or_else(|| format!("{id} is not installed."))?;
+    run(application::set_pin(
+        &state,
+        &id,
+        Some(version.clone()),
+        false,
+        None,
+    ))?;
+    println!("pinned {target} at {version}: it no longer updates on its own; `agent-plugins hold --undo {target}` lets it update again");
     Ok(())
 }
 
@@ -2244,7 +2170,13 @@ struct Bundle {
     members: Vec<String>,
     #[serde(default)]
     hidden_members: u64,
-    publisher: marketplace::IndexPublisher,
+    publisher: BundlePublisher,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundlePublisher {
+    display_name: String,
 }
 
 fn bundle(args: &[String]) -> Result<(), String> {
@@ -2556,7 +2488,7 @@ mod tests {
             id: "notes".to_string(),
             kind: agent_plugins_core::catalog::CatalogComponentKind::Skill,
             source: "skills/notes".to_string(),
-            source_is_directory: true,
+            tags: Vec::new(),
             digest: "digest".to_string(),
             effective_name: "jacob-notes".to_string(),
             description: "Takes notes.".to_string(),
@@ -2564,7 +2496,7 @@ mod tests {
             mcp_server: None,
         };
         let rows = compatibility(&skill, root.path(), root.path());
-        assert_eq!(rows[0].0, "GitHub Copilot");
+        assert_eq!(rows[0].0, "Claude Desktop");
         assert!(rows
             .iter()
             .find(|(app, _)| *app == "Cursor")
@@ -2584,6 +2516,7 @@ mod tests {
                 args: Vec::new(),
                 env: std::collections::BTreeMap::new(),
                 cwd: None,
+                env_metadata: std::collections::BTreeMap::new(),
             }),
             ..skill
         };
@@ -2606,50 +2539,5 @@ mod tests {
             size_problems(10, 51 * 1024 * 1024, 51 * 1024 * 1024).len(),
             2
         );
-    }
-
-    #[test]
-    fn a_local_folder_installs_under_its_own_source_and_comes_off_again() {
-        use agent_plugins_core::agent_profiles::{set_enabled, TargetId};
-        let root = tempfile::tempdir().expect("root");
-        let paths = agent_plugins_core::paths::SystemPaths {
-            home: root.path().join("home"),
-            config: root.path().join("config"),
-            data: root.path().join("data"),
-            local_data: root.path().join("local-data"),
-            cache: root.path().join("cache"),
-        };
-        set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
-        let skill = root.path().join("notes");
-        std::fs::create_dir_all(&skill).expect("skill");
-        std::fs::write(
-            skill.join("SKILL.md"),
-            "---\nname: notes\ndescription: Takes meeting notes.\n---\nBody\n",
-        )
-        .expect("skill");
-        let staging = root.path().join("staging");
-        let (item, _) = install_folder(&paths, &skill, &staging, false).expect("install");
-        assert_eq!(item.id, "local/notes");
-        let installed = paths.home.join(".agents/skills/local-notes/SKILL.md");
-        assert!(installed.is_file());
-        // Installing the same folder again, changed, updates that install.
-        std::fs::write(
-            skill.join("SKILL.md"),
-            "---\nname: notes\ndescription: Takes meeting notes.\n---\nBetter body\n",
-        )
-        .expect("edit");
-        install_folder(&paths, &skill, &root.path().join("again"), false).expect("reinstall");
-        assert!(std::fs::read_to_string(&installed)
-            .expect("skill")
-            .contains("Better body"));
-        agent_plugins_core::install::uninstall_item_components(
-            &paths,
-            &local_source(&skill),
-            &item.id,
-            None,
-            false,
-        )
-        .expect("uninstall");
-        assert!(!installed.exists());
     }
 }

@@ -1,23 +1,20 @@
-//! Application service for source synchronization and file installation.
+//! Application service: the marketplace sync and every change a person asks for.
 
 mod items;
+mod packages;
 mod project;
-mod sources;
+mod reconcile;
 pub mod status;
 mod sync;
 
-use crate::app_state::SourceStatus;
-use crate::source::SourceCandidate;
-use crate::source::{ConfiguredRepository, ConfiguredSource, RepositorySnapshot, SourceSnapshot};
-use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 
 pub use items::{
-    bulk_plan, bulk_run, install_item, keep_my_version, plan_items, plan_source_removal,
-    remove_source, replace_item, reset_app, run_items, save_connector_settings, set_excluded_apps,
-    set_held, set_manual_invocation, uninstall_item, Shown,
+    export_cowork, install_item, install_local, install_local_at, plan_items, replace_item,
+    reset_app, resolve_mcp_server, run_items, save_connector_settings, set_excluded_apps,
+    set_manual_invocation, set_pin, uninstall_item, ResolvedMcpServer, Shown,
 };
-pub use sources::{cancel_prepared_source, confirm_source, prepare_source};
+pub use packages::search;
 pub use sync::{
     load_cached_app_state, pass_record, run_preflight, sync_app_state, sync_in_progress,
 };
@@ -28,7 +25,6 @@ const FOCUS_SYNC_AFTER_SECONDS: u64 = 60;
 pub struct RuntimeState {
     pub(super) operation_lock: Mutex<()>,
     pub(super) sync_lock: Mutex<()>,
-    pub(super) pending_sources: Mutex<BTreeMap<String, SourceCandidate>>,
 }
 
 impl Default for RuntimeState {
@@ -42,27 +38,8 @@ impl RuntimeState {
         Self {
             operation_lock: Mutex::new(()),
             sync_lock: Mutex::new(()),
-            pending_sources: Mutex::new(BTreeMap::new()),
         }
     }
-}
-
-pub(super) struct LoadedSource {
-    pub(super) definition: ConfiguredSource,
-    pub(super) snapshot: Option<SourceSnapshot>,
-    pub(super) status: SourceStatus,
-    pub(super) refresh_failed: bool,
-    pub(super) message: Option<String>,
-    pub(super) last_success_at: Option<u64>,
-}
-
-pub(super) struct LoadedRepository {
-    pub(super) definition: ConfiguredRepository,
-    pub(super) snapshot: Option<RepositorySnapshot>,
-    pub(super) status: SourceStatus,
-    pub(super) refresh_failed: bool,
-    pub(super) message: Option<String>,
-    pub(super) last_success_at: Option<u64>,
 }
 
 /// How `run_blocking` reports a worker that died instead of returning.
@@ -76,6 +53,23 @@ where
     tokio::task::spawn_blocking(task)
         .await
         .map_err(|error| format!("{context} {WORKER_FAILED}: {error}"))?
+}
+
+/// Holds `operation_lock` while `task` runs on a blocking worker. Installs
+/// read and write files that antivirus scans, and `fs_retry` sleeps while a
+/// file is locked; neither may occupy one of the few async workers a small VM
+/// has, which every other command needs.
+pub(super) async fn locked<T, F>(
+    runtime: &RuntimeState,
+    context: &'static str,
+    task: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let _guard = runtime.operation_lock.lock().await;
+    run_blocking(context, task).await
 }
 
 pub use crate::marketplace::epoch_seconds_now as current_epoch_seconds;
