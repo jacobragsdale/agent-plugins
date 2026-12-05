@@ -80,7 +80,7 @@ export class FeedbackRow {
   protected readonly kind = computed(() => feedbackKindLabels[this.item().feedback.kind]);
   protected readonly from = computed(() => {
     const feedback = this.item().feedback;
-    const who = feedback.displayName ?? feedback.account ?? "";
+    const who = feedback.submittedByName === "" ? feedback.submittedBy : feedback.submittedByName;
     return `${who === "" ? "" : `${who}, `}${formatAge(feedback.createdAt)}`;
   });
   protected readonly facts = computed(() =>

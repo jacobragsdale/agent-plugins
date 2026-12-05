@@ -1,15 +1,14 @@
-import { Component, computed, inject, input, model, output, resource } from "@angular/core";
+import { Component, computed, inject, input, model, output } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
 import { MatDialog } from "@angular/material/dialog";
 import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatSelectModule } from "@angular/material/select";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { Approval, FeedbackKind, PackageDetail, PackageStats, PackageVersion, PackageView, Report, ReportKind } from "../api";
+import type { Approval, FeedbackKind, PackageDetail, PackageStats, PackageVersion } from "../api";
 import { Api, ApiError, archiveUrl, coworkExportUrl, versionFiles } from "../api";
 import { formatAge, formatBytes, formatDate } from "../format";
 import { WorksInList } from "../shared/works-in";
-import { Session } from "../session";
 import { AccessBadge } from "../shared/access-badge";
 import { prompt } from "../shared/dialogs";
 import { FileViewer } from "../shared/file-viewer";
@@ -197,15 +196,25 @@ export class OwnerPanel {
     const replacedBy = await prompt(this.dialog, {
       title: `Deprecate ${this.name()}?`,
       message: "It drops out of search, and its page sends people to the replacement. Everyone who has it keeps it, and you can undo this.",
-      confirm: "Deprecate",
+      confirm: "Next",
       field: { label: "Replaced by (optional)", hint: "Its ID, like data-team/warehouse-v2", required: false, single: true }
     });
     if (replacedBy === undefined) {
       return;
     }
 
+    const message = await prompt(this.dialog, {
+      title: "Tell people why?",
+      message: "Its page shows this instead of the standard wording.",
+      confirm: "Deprecate",
+      field: { label: "Message (optional)", hint: "Like: Use warehouse-v2, which reads the new schema.", required: false }
+    });
+    if (message === undefined) {
+      return;
+    }
+
     try {
-      await this.api.setDeprecation(this.ns(), this.pkg(), replacedBy.trim() === "" ? {} : { replacedBy: replacedBy.trim() });
+      await this.api.setDeprecation(this.ns(), this.pkg(), { ...(replacedBy.trim() === "" ? {} : { replacedBy: replacedBy.trim() }), ...(message.trim() === "" ? {} : { message: message.trim() }) });
       this.snackBar.open(`${this.name()} is deprecated.`, undefined, { duration: 5000 });
       this.changed.emit();
     } catch (error) {
@@ -346,7 +355,7 @@ interface VersionRow {
 }
 
 /** A version's MCP approval as a badge; nothing when it needs none. */
-function approvalBadge(approval: Approval | undefined): readonly { readonly label: string; readonly badge: string }[] {
+function approvalBadge(approval: Approval): readonly { readonly label: string; readonly badge: string }[] {
   switch (approval) {
     case "approved":
       return [{ label: "Approved", badge: "badge live" }];
@@ -355,7 +364,6 @@ function approvalBadge(approval: Approval | undefined): readonly { readonly labe
     case "rejected":
       return [{ label: "Not approved", badge: "badge rejected" }];
     case "not-required":
-    case undefined:
       return [];
   }
 }
@@ -420,8 +428,6 @@ export class VersionList {
   public readonly liveVersion = input.required<string | null>();
   public readonly owner = input.required<boolean>();
   public readonly admin = input.required<boolean>();
-  /** Each version's MCP approval, from the V2 detail; empty when the server doesn't say. */
-  public readonly approvals = input.required<ReadonlyMap<string, Approval>>();
   public readonly withdraw = output<PackageVersion>();
   public readonly restore = output<PackageVersion>();
   public readonly purge = output<PackageVersion>();
@@ -431,7 +437,7 @@ export class VersionList {
       const badges = [
         ...(version.purged ? [{ label: "Purged", badge: "badge rejected" }] : version.yanked ? [{ label: "Withdrawn", badge: "badge" }] : []),
         ...(version.version === this.liveVersion() ? [{ label: "Live", badge: "badge live" }] : []),
-        ...approvalBadge(this.approvals().get(version.version))
+        ...approvalBadge(version.approval)
       ];
       const readable = !version.purged && (this.owner() || !version.yanked);
       return { version, badges, when: formatDate(version.publishedAt), archive: readable ? archiveUrl(this.ns(), this.pkg(), version.version) : null };
@@ -445,7 +451,7 @@ export class VersionList {
   template: `
     <div class="tiles">
       <div class="tile">
-        <span class="value">{{ stats().installedBase }}</span>
+        <span class="value">{{ stats().activeUsers }}</span>
         <span class="muted">people using it (30 days)</span>
       </div>
       <div class="tile">
@@ -531,7 +537,7 @@ export class PackageUsage {
   selector: "app-get-it",
   imports: [InstallButton, Icon],
   template: `
-    @if (item().liveVersion !== null && !item().revoked) {
+    @if (item().version !== null && !item().revoked) {
       <app-install-button [target]="item().id" />
       <p class="muted">Adds it to each app below that can use it. The app asks first.</p>
       @if (skills().length > 0) {
@@ -553,7 +559,7 @@ export class PackageUsage {
     @if (hasServer()) {
       <p class="notice">
         This includes an <strong>MCP server</strong>, which lets the assistant use a tool or an online service. The app shows exactly what it runs or connects to and asks you before installing.
-        @if (item().publicReview?.state === "approved") {
+        @if (checked()) {
           <span class="checked"><app-icon name="verified" />Checked by IT.</span>
         } @else {
           <span class="unchecked"><app-icon name="shield" />Not checked by IT: shared by {{ item().publisher.displayName }}.</span>
@@ -577,100 +583,9 @@ export class GetIt {
   /** The skills of a pack, each installable on its own; empty for a single-skill package. */
   public readonly skills = input.required<readonly string[]>();
   public readonly hasServer = input.required<boolean>();
-}
 
-/** Reports and feedback about a package, for its owners: read each, then mark it done with a note. */
-@Component({
-  selector: "app-package-reports",
-  imports: [MatButtonModule, Icon],
-  template: `
-    @if (reports.hasValue()) {
-      @for (report of reports.value(); track report.id) {
-        <article class="card" [class.resolved]="report.resolvedAt !== null">
-          <div class="row">
-            <span [class]="report.kind === 'problem' ? 'badge rejected' : 'badge'">{{ report.kind === "problem" ? "Problem" : "Feedback" }}</span>
-            <span class="muted">{{ report.account }} · {{ age(report.createdAt) }}</span>
-            <span class="spacer"></span>
-            @if (report.resolvedBy; as resolvedBy) {
-              <span class="badge live">Answered by {{ resolvedBy }}</span>
-            } @else if (report.kind === "problem" && !session.isAdmin()) {
-              <span class="muted">The marketplace admins close problem reports.</span>
-            } @else {
-              <button mat-stroked-button type="button" (click)="answer(report)"><app-icon name="check" />Mark done</button>
-            }
-          </div>
-          <p class="reason">{{ report.reason }}</p>
-          @if (report.note; as note) {
-            <p class="muted"><strong>Answer:</strong> {{ note }}</p>
-          }
-        </article>
-      } @empty {
-        <p class="muted">Nobody has reported a problem to the admins.</p>
-      }
-    } @else if (reports.error(); as error) {
-      <p class="problem">{{ message(error) }}</p>
-    }
-  `,
-  styles: `
-    :host {
-      display: grid;
-      gap: 1rem;
-      padding-top: 1rem;
-    }
-    p {
-      margin: 0.75rem 0 0;
-    }
-    .reason {
-      white-space: pre-line;
-    }
-    .resolved {
-      opacity: 0.7;
-    }
-  `
-})
-export class PackageReports {
-  public readonly ns = input.required<string>();
-  public readonly pkg = input.required<string>();
-  public readonly changed = output();
-
-  private readonly api = inject(Api);
-  private readonly dialog = inject(MatDialog);
-  private readonly snackBar = inject(MatSnackBar);
-  protected readonly session = inject(Session);
-
-  protected readonly reports = resource({ params: () => ({ ns: this.ns(), pkg: this.pkg() }), loader: ({ params }) => this.api.packageReports(params.ns, params.pkg) });
-
-  protected age(at: string): string {
-    return formatAge(at);
-  }
-
-  protected message(error: unknown): string {
-    return ApiError.from(error).message;
-  }
-
-  protected answer(report: Report): void {
-    runTask(this.resolve(report));
-  }
-
-  private async resolve(report: Report): Promise<void> {
-    const note = await prompt(this.dialog, {
-      title: "Mark this done?",
-      message: `${report.account} sees that it's done, with your note if you write one.`,
-      confirm: "Mark done",
-      field: { label: "Note (optional)", hint: "What you changed, or why nothing needs to.", required: false }
-    });
-    if (note === undefined) {
-      return;
-    }
-
-    try {
-      await this.api.resolveReport(report.id, note);
-      this.reports.reload();
-      this.changed.emit();
-    } catch (error) {
-      this.snackBar.open(ApiError.from(error).message, "Dismiss");
-    }
-  }
+  /** An admin approved the live version's MCP servers. */
+  protected readonly checked = computed(() => this.item().versions.some((version) => version.version === this.item().version && version.approval === "approved"));
 }
 
 /** How to get it, the facts, and the technical details, in the sidebar. */
@@ -681,22 +596,20 @@ export class PackageSide {
   /** The skills of a pack, each installable on its own; empty for a single-skill package. */
   public readonly skills = input.required<readonly string[]>();
   public readonly canReport = input.required<boolean>();
-  /** A problem goes to the owners and the admins: it's harmful, or contains something private. */
-  public readonly report = output<ReportKind>();
+  /** A problem goes to the admins, and its owners hear of it: it's harmful, or contains something private. */
+  public readonly report = output();
   /** A bug or an idea goes to its publishers' feedback inbox. */
   public readonly feedback = output<FeedbackKind>();
 
   private readonly snackBar = inject(MatSnackBar);
 
-  /** The V2 facts, when the server has them: transports, and what the Cowork export holds. */
-  public readonly view = input.required<PackageView | null>();
-
-  protected readonly hasServer = computed(() => this.version()?.componentKinds.includes("mcpServer") === true);
-  protected readonly transports = computed(() => (this.view()?.mcpServers ?? []).map((server) => server.transport));
-  protected readonly hasSkills = computed(() => this.version()?.componentKinds.includes("skill") === true);
+  // The detail describes the live version, so these do too.
+  protected readonly hasServer = computed(() => this.item().mcpServers.length > 0);
+  protected readonly transports = computed(() => this.item().mcpServers.map((server) => server.transport));
+  protected readonly hasSkills = computed(() => this.item().components.some((component) => component.kind === "skill"));
   protected readonly coworkExport = computed(() => coworkExportUrl("package", this.item().namespace, this.item().packageId));
   protected readonly installCommand = computed(() => `agent-plugins install ${this.item().id}`);
-  protected readonly live = computed(() => this.item().versions.find((version) => version.version === this.item().liveVersion) ?? null);
+  protected readonly live = computed(() => this.item().versions.find((version) => version.version === this.item().version) ?? null);
   protected readonly updated = computed(() => {
     const live = this.live();
     return live === null ? "" : formatAge(live.publishedAt);

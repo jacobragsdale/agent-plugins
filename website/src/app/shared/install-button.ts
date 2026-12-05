@@ -8,7 +8,7 @@ import { runTask } from "./tasks";
 
 /**
  * Installs through the desktop app: the button opens an `agent-plugins://` link, and the app asks
- * before it changes anything. What it offers follows the app's last check-in (`/api/me.app`).
+ * before it changes anything. What it offers follows the app's last check-in (the `app` of `GET /api/v2/me`).
  */
 @Component({
   selector: "app-install-button",

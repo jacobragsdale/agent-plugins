@@ -24,7 +24,7 @@
     <dt>Updated</dt>
     <dd>{{ updated() }}</dd>
     <dt>Using it</dt>
-    <dd>{{ item().installedBase === 1 ? "1 person" : item().installedBase + " people" }}</dd>
+    <dd>{{ item().activeUsers === 1 ? "1 person" : item().activeUsers + " people" }}</dd>
   </dl>
 }
 
@@ -52,6 +52,6 @@
   @if (canReport()) {
     <button mat-button type="button" (click)="feedback.emit('bug')"><app-icon name="edit" />Report a bug</button>
     <button mat-button type="button" (click)="feedback.emit('improvement')"><app-icon name="edit" />Suggest an improvement</button>
-    <button mat-button type="button" class="report" (click)="report.emit('problem')"><app-icon name="flag" />Report it to the admins</button>
+    <button mat-button type="button" class="report" (click)="report.emit()"><app-icon name="flag" />Report it to the admins</button>
   }
 </div>

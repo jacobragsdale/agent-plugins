@@ -4,7 +4,7 @@ import { MatDialog } from "@angular/material/dialog";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { RouterLink } from "@angular/router";
-import type { Bundle, PackageDetail, Report, Space } from "../api";
+import type { Bundle, MyPackage, Report, Space } from "../api";
 import { Api, ApiError } from "../api";
 import { formatAge } from "../format";
 import { Session } from "../session";
@@ -12,11 +12,11 @@ import type { IconName } from "../shared/icon";
 import { Icon } from "../shared/icon";
 import { share, spaceWords } from "../shared/share-dialog";
 import type { PackageStatus } from "../shared/status";
-import { packageStatus } from "../shared/status";
+import { myPackageStatus } from "../shared/status";
 import { runTask } from "../shared/tasks";
 
 interface Row {
-  readonly item: PackageDetail;
+  readonly item: MyPackage;
   readonly status: PackageStatus;
   readonly icon: IconName;
   readonly updated: string;
@@ -63,9 +63,9 @@ function laneLabel(space: Space): string {
         <li>
           <div class="text">
             <a class="name" [routerLink]="['/p', row.item.namespace, row.item.packageId]">{{ row.item.name }}</a>
-            <p class="muted">{{ row.status.tone === "live" ? row.item.description : row.status.detail }}</p>
+            <p class="muted">{{ row.status.detail }}</p>
           </div>
-          <span class="uses muted">{{ row.item.installedBase === 1 ? "1 using it" : row.item.installedBase + " using it" }}</span>
+          <span class="uses muted">{{ row.item.activeUsers === 1 ? "1 using it" : row.item.activeUsers + " using it" }}</span>
           <span [class]="row.status.badge"><app-icon [name]="row.icon" />{{ row.status.label }}</span>
           <span class="when muted">{{ row.updated }}</span>
           <button mat-icon-button type="button" [attr.aria-label]="'Share ' + row.item.name" (click)="sharePackage.emit(row.item)"><app-icon name="share" /></button>
@@ -150,7 +150,7 @@ function laneLabel(space: Space): string {
 export class SpaceSection {
   public readonly group = input.required<Group>();
   public readonly share = output<Space>();
-  public readonly sharePackage = output<PackageDetail>();
+  public readonly sharePackage = output<MyPackage>();
 }
 
 /** What you reported or told owners, and their answers. */
@@ -160,7 +160,7 @@ export class SpaceSection {
   template: `
     @if (reports().length > 0) {
       <section class="stack">
-        <h2>Your reports and feedback</h2>
+        <h2>Your reports to the admins</h2>
         <ul class="list-box">
           @for (report of reports(); track report.id) {
             <li>
@@ -168,7 +168,7 @@ export class SpaceSection {
                 <a [routerLink]="['/p', ...report.packageId.split('/')]"
                   ><code>{{ report.packageId }}</code></a
                 >
-                <span class="muted">{{ report.kind === "problem" ? "Problem" : "Feedback" }} · {{ age(report.createdAt) }}</span>
+                <span class="muted">{{ age(report.createdAt) }}</span>
                 <span class="spacer"></span>
                 <span [class]="report.resolvedAt === null ? 'badge pending' : 'badge live'">{{ report.resolvedAt === null ? "Open" : "Answered" }}</span>
               </div>
@@ -247,13 +247,8 @@ export class LibraryPage {
       rows: packages
         .filter((item) => item.namespace === space.namespace)
         .map((item) => {
-          const status = packageStatus(item);
-          return {
-            item,
-            status,
-            icon: statusIcons[status.tone],
-            updated: formatAge(item.versions.map((version) => version.publishedAt).reduce((newest, at) => (Date.parse(at) > Date.parse(newest) ? at : newest)))
-          };
+          const status = myPackageStatus(item);
+          return { item, status, icon: statusIcons[status.tone], updated: formatAge(item.updatedAt) };
         })
     }));
   });
@@ -262,12 +257,13 @@ export class LibraryPage {
     runTask(this.editSharing(space));
   }
 
-  protected sharePackage(item: PackageDetail): void {
+  protected sharePackage(item: MyPackage): void {
     runTask(this.editPackageSharing(item));
   }
 
-  private async editPackageSharing(item: PackageDetail): Promise<void> {
-    const words = spaceWords(this.session.me(), item.namespace, item.publisher.displayName);
+  private async editPackageSharing(item: MyPackage): Promise<void> {
+    const space = this.mine.hasValue() ? this.mine.value().spaces.find((candidate) => candidate.namespace === item.namespace) : undefined;
+    const words = spaceWords(this.session.me(), item.namespace, space?.displayName ?? item.namespace);
     if (await share(this.dialog, { namespace: item.namespace, id: item.packageId, label: item.name, ...words })) {
       this.snackBar.open("Sharing saved.", undefined, { duration: 4000 });
       this.mine.reload();

@@ -40,8 +40,9 @@ import { trustCopy } from "../trust";
       <p>{{ copy.summary }}</p>
     }
     <p class="muted">
-      Who can see it now: {{ review().audience }} · {{ review().installedBase === 1 ? "1 person uses it" : review().installedBase + " people use it" }}. Approving lets everyone install this version;
-      the version before it stays live until you do. A later version that runs something else comes back here.
+      Who can see it now: {{ review().audience }} · {{ review().installedBase === 1 ? "1 person uses it" : review().installedBase + " people use it" }}. Approving lets everyone install this version{{
+        meanwhile()
+      }}. A later version that runs something else comes back here.
     </p>
     @for (server of review().mcpServers; track server.name) {
       <app-mcp-server-facts [server]="server" />
@@ -87,6 +88,11 @@ export class ReviewCard {
   /** The server's tier, or the most cautious one the version's servers allow. */
   protected readonly trust = computed(() => trustCopy(this.review().trustTier, this.review().mcpServers));
   protected readonly kinds = computed(() => describeKinds(this.review().componentKinds));
+  /** What people get until it's approved. */
+  protected readonly meanwhile = computed(() => {
+    const live = this.review().liveVersion;
+    return live === null ? "" : `; until then they get version ${live}`;
+  });
   protected readonly age = computed(() => formatAge(this.review().publishedAt));
   protected readonly archive = computed(() => archiveUrl(this.review().namespace, this.review().packageId, this.review().version));
   protected readonly files = computed(() => versionFiles(this.review().namespace, this.review().packageId, this.review().version));
@@ -108,7 +114,6 @@ interface ReportRow {
           <a [routerLink]="row.link"
             ><code>{{ row.report.packageId }}</code></a
           >
-          <span [class]="row.report.kind === 'problem' ? 'badge rejected' : 'badge'">{{ row.report.kind === "problem" ? "Problem" : "Feedback" }}</span>
           <span class="muted">from {{ row.report.account }} · {{ row.age }}</span>
           <span class="spacer"></span>
           @if (row.report.resolvedBy; as resolvedBy) {
@@ -181,9 +186,10 @@ export class UsageSummary {
   protected readonly charts = computed(() => {
     const usage = this.summary();
     return [
-      { title: "Most used (people, 30 days)", rows: bars(usage.topPackages.map((row) => [row.id, row.installedBase] as const)) },
+      { title: "Most used (people, 30 days)", rows: bars(usage.topPackages.map((row) => [row.id, row.activeUsers] as const)) },
       { title: "AI assistants", rows: bars(Object.entries(usage.agentMix)) },
       { title: "App versions", rows: bars(Object.entries(usage.clientVersions)) },
+      { title: "Environments", rows: bars(Object.entries(usage.environments)) },
       { title: "Failed setup checks (7 days)", rows: bars(Object.entries(usage.preflightFailures)) }
     ];
   });
@@ -247,6 +253,7 @@ export class McpTelemetry {
             <th>PC</th>
             <th>Version</th>
             <th>App</th>
+            <th>Environment</th>
             <th>Last seen</th>
           </tr>
         </thead>
@@ -254,14 +261,15 @@ export class McpTelemetry {
           @for (row of rows.value(); track $index) {
             <tr>
               <td>{{ row.account }}</td>
-              <td>{{ row.device ?? "—" }}</td>
+              <td>{{ row.device }}</td>
               <td>{{ row.version ?? "—" }}</td>
-              <td>{{ row.clientVersion ?? "—" }}</td>
+              <td>{{ row.clientVersion }}</td>
+              <td>{{ row.environment ?? "—" }}</td>
               <td>{{ age(row.lastSeenAt) }}</td>
             </tr>
           } @empty {
             <tr>
-              <td colspan="5" class="muted">Nobody's PC reports it installed.</td>
+              <td colspan="6" class="muted">Nobody's PC reports it installed.</td>
             </tr>
           }
         </tbody>

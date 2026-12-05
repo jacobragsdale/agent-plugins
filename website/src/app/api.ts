@@ -4,9 +4,9 @@ import type { Observable } from "rxjs";
 import { firstValueFrom } from "rxjs";
 import { z } from "zod";
 
-// Every response is parsed from `unknown` here. The V2 contracts only ever add fields, so objects keep the
-// fields the portal reads and drop the rest: a server that adds a field never breaks a page, while a
-// missing or mistyped field still fails at this boundary.
+// Every response is parsed from `unknown` here, against the shapes in server/openapi.json. The V2 API only
+// ever adds fields, so objects keep the fields the portal reads and drop the rest: a server that adds a
+// field never breaks a page, while a missing or mistyped field still fails at this boundary.
 
 const timestamp = z.iso.datetime({ offset: true });
 const stringList = z.array(z.string()).readonly();
@@ -29,7 +29,7 @@ export const healthSchema = z
 export type Health = z.infer<typeof healthSchema>;
 
 /** The desktop app's latest heartbeat: its version and the packages installed on that PC. */
-export const appSchema = z.object({ version: z.string(), os: z.string(), lastSeenAt: timestamp, installed: stringList }).readonly();
+export const appSchema = z.object({ version: z.string(), os: z.string(), environment: z.string().nullable(), lastSeenAt: timestamp, installed: stringList }).readonly();
 export type AppInfo = z.infer<typeof appSchema>;
 
 /** A V2 team role: owners run the team, publishers publish and answer feedback, members install what it keeps private. */
@@ -44,11 +44,9 @@ export const meSchema = z
     namespaces: stringList,
     admin: z.boolean(),
     groups: stringList,
-    /** `role` is V2's; without it, `owner` tells an owner from a member. */
-    teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), owner: z.boolean(), role: teamRoleV2Schema.optional() }).readonly()).readonly(),
+    teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), role: teamRoleV2Schema }).readonly()).readonly(),
+    /** Open problem reports on packages in the caller's namespaces. */
     reportsWaiting: z.number().int(),
-    /** Open feedback on packages the caller publishes. */
-    feedbackWaiting: z.number().int().optional(),
     unreadNotifications: z.number().int(),
     app: appSchema.nullable()
   })
@@ -75,11 +73,11 @@ export const mcpFactsSchema = z
   .object({
     name: z.string(),
     transport: transportSchema,
-    url: z.string().nullish(),
-    command: z.string().nullish(),
+    url: z.string().nullable(),
+    command: z.string().nullable(),
     args: stringList,
-    auth: mcpAuthSchema.nullish(),
-    runtime: runtimeSchema.nullish(),
+    auth: mcpAuthSchema.nullable(),
+    runtime: runtimeSchema.nullable(),
     headerNames: stringList,
     env: z.array(mcpEnvSchema).readonly()
   })
@@ -91,14 +89,14 @@ export type PackageKind = z.infer<typeof packageKindSchema>;
 
 /** Where a Git-managed package comes from; the portal links to the folder and doesn't edit it. */
 export const provenanceSchema = z
-  .object({ sourceRepoUrl: z.string(), sourceBranch: z.string().nullish(), sourcePath: z.string().nullish(), sourceCommit: z.string().nullish(), managedByGit: z.boolean() })
+  .object({ sourceRepoUrl: z.string().nullable(), sourceBranch: z.string().nullable(), sourcePath: z.string().nullable(), sourceCommit: z.string().nullable(), managedByGit: z.boolean() })
   .readonly();
 export type Provenance = z.infer<typeof provenanceSchema>;
 
-export const deprecationSchema = z.object({ replacedBy: z.string().nullish(), message: z.string().nullish() }).readonly();
+export const deprecationSchema = z.object({ replacedBy: z.string().nullable(), message: z.string().nullable() }).readonly();
 export type Deprecation = z.infer<typeof deprecationSchema>;
 
-export const componentSchema = z.object({ kind: z.enum(["skill", "mcp"]), name: z.string(), description: z.string().nullish(), transport: transportSchema.nullish() }).readonly();
+export const componentSchema = z.object({ kind: z.enum(["skill", "mcp"]), name: z.string(), description: z.string().nullable(), transport: transportSchema.nullable() }).readonly();
 export type PackageComponent = z.infer<typeof componentSchema>;
 
 /** One package in `GET /api/v2/catalog`: a Skill, an MCP Server, or both, at its live approved version. */
@@ -115,12 +113,12 @@ const catalogPackageShape = z.object({
   tags: stringList,
   publisher: publisherSchema,
   /** The team that owns the namespace; null for official and personal namespaces. */
-  teamName: z.string().nullish(),
+  teamName: z.string().nullable(),
   components: z.array(componentSchema).readonly(),
   mcpServers: z.array(mcpFactsSchema).readonly(),
-  trustTier: trustTierSchema.nullish(),
-  provenance: provenanceSchema.nullish(),
-  deprecated: deprecationSchema.nullish(),
+  trustTier: trustTierSchema.nullable(),
+  provenance: provenanceSchema.nullable(),
+  deprecated: deprecationSchema.nullable(),
   installs: z.number().int(),
   activeUsers: z.number().int(),
   publishedAt: timestamp,
@@ -134,28 +132,71 @@ export type CatalogPackage = z.infer<typeof catalogPackageSchema>;
 export const approvalSchema = z.enum(["approved", "pending", "rejected", "not-required"]);
 export type Approval = z.infer<typeof approvalSchema>;
 
-export const detailVersionSchema = z.object({ version: z.string(), publishedAt: timestamp, approval: approvalSchema, yanked: z.boolean(), archiveDigest: z.string() }).readonly();
-export type DetailVersion = z.infer<typeof detailVersionSchema>;
-
-/** `GET /api/v2/packages/{ns}/{pkg}`: the catalog entry, every version with its approval, feedback counts, and the first skill's SKILL.md. */
-export const packageViewSchema = catalogPackageShape
-  .extend({ versions: z.array(detailVersionSchema).readonly(), feedback: z.object({ open: z.number().int(), resolved: z.number().int() }).readonly(), readme: z.string().nullish() })
+export const versionSchema = z
+  .object({
+    version: z.string(),
+    publishedAt: timestamp,
+    approval: approvalSchema,
+    yanked: z.boolean(),
+    /** An admin deleted its files for good; it stays listed so its number isn't reused. */
+    purged: z.boolean(),
+    archiveDigest: z.string(),
+    sizeBytes: z.number().int(),
+    publishedBy: z.string(),
+    changelog: z.string().nullable(),
+    trustTier: trustTierSchema.nullable(),
+    /** Why an admin declined its MCP servers. */
+    reviewNote: z.string().nullable(),
+    provenance: provenanceSchema.nullable()
+  })
   .readonly();
-export type PackageView = z.infer<typeof packageViewSchema>;
+export type PackageVersion = z.infer<typeof versionSchema>;
+
+/**
+ * `GET /api/v2/packages/{ns}/{pkg}`: the catalog entry (at the live version, if any), every version with its
+ * approval, feedback counts, the first skill's SKILL.md, and what its owners manage.
+ */
+export const packageSchema = catalogPackageShape
+  .extend({
+    /** The live version; null while every version is withdrawn or waiting. */
+    version: z.string().nullable(),
+    archiveDigest: z.string().nullable(),
+    archiveUrl: z.string().nullable(),
+    publishedAt: timestamp.nullable(),
+    versions: z.array(versionSchema).readonly(),
+    feedback: z.object({ open: z.number().int(), resolved: z.number().int() }).readonly(),
+    readme: z.string().nullable(),
+    lane: laneSchema,
+    owned: z.boolean(),
+    managedByGit: z.boolean(),
+    visibility: visibilitySchema,
+    effective: effectiveSchema,
+    revoked: z.boolean(),
+    /** An admin pulled it, so only an admin can restore it. */
+    revokedByAdmin: z.boolean(),
+    createdAt: timestamp
+  })
+  .readonly();
+export type PackageDetail = z.infer<typeof packageSchema>;
 
 export const feedbackKindSchema = z.enum(["bug", "improvement"]);
 export type FeedbackKind = z.infer<typeof feedbackKindSchema>;
 export const feedbackStatusSchema = z.enum(["open", "resolved"]);
 export type FeedbackStatus = z.infer<typeof feedbackStatusSchema>;
 
-/** What the CLI attaches to feedback: never code, paths, or secrets. */
+/** What the CLI attaches to feedback: never code, paths, or secrets. A field of an unexpected type reads as absent. */
+const contextText = z.string().nullish().catch(null);
 export const feedbackContextSchema = z
   .object({
-    version: z.string().nullish(),
-    app: z.string().nullish(),
-    os: z.string().nullish(),
-    clientVersion: z.string().nullish(),
-    mcpTest: z.object({ ok: z.boolean(), errorKind: z.string().nullish(), httpStatus: z.number().int().nullish(), missingRuntime: z.string().nullish() }).readonly().nullish()
+    version: contextText,
+    app: contextText,
+    os: contextText,
+    clientVersion: contextText,
+    mcpTest: z
+      .object({ ok: z.boolean(), errorKind: contextText, httpStatus: z.number().int().nullish().catch(null), missingRuntime: contextText })
+      .readonly()
+      .nullish()
+      .catch(null)
   })
   .readonly();
 export type FeedbackContext = z.infer<typeof feedbackContextSchema>;
@@ -163,17 +204,17 @@ export type FeedbackContext = z.infer<typeof feedbackContextSchema>;
 export const feedbackSchema = z
   .object({
     id: z.number().int(),
+    /** `ns/pkg`. */
+    packageId: z.string(),
     kind: feedbackKindSchema,
     text: z.string(),
+    context: feedbackContextSchema,
     status: feedbackStatusSchema,
-    context: feedbackContextSchema.nullish(),
-    /** `ns/pkg`, where the server says. */
-    packageId: z.string().nullish(),
-    account: z.string().nullish(),
-    displayName: z.string().nullish(),
+    submittedBy: z.string(),
+    submittedByName: z.string(),
     createdAt: timestamp,
-    resolvedAt: timestamp.nullish(),
-    resolvedBy: z.string().nullish()
+    resolvedAt: timestamp.nullable(),
+    resolvedBy: z.string().nullable()
   })
   .readonly();
 export type Feedback = z.infer<typeof feedbackSchema>;
@@ -184,23 +225,35 @@ export type TokenScope = z.infer<typeof tokenScopeSchema>;
 /** A team's CI token as listed: never the secret. */
 export const tokenSchema = z
   .object({
-    id: z.union([z.string(), z.number().int()]).transform(String),
-    name: z.string().nullish(),
+    id: z.number().int(),
+    name: z.string(),
     prefix: z.string(),
     scope: tokenScopeSchema,
-    namespace: z.string().nullish(),
-    bundle: z.string().nullish(),
-    createdBy: z.string().nullish(),
-    createdAt: timestamp.nullish(),
-    expiresAt: timestamp.nullish(),
-    lastUsedAt: timestamp.nullish(),
-    revokedAt: timestamp.nullish()
+    namespace: z.string(),
+    /** A read token limited to one bundle, as `ns/id`. */
+    bundle: z.string().nullable(),
+    createdBy: z.string(),
+    createdAt: timestamp,
+    expiresAt: timestamp.nullable(),
+    revokedAt: timestamp.nullable(),
+    lastUsedAt: timestamp.nullable()
   })
   .readonly();
 export type Token = z.infer<typeof tokenSchema>;
 
 /** A token just created: the only time its secret is shown. */
-export const createdTokenSchema = z.object({ id: z.union([z.string(), z.number().int()]).transform(String), token: z.string(), prefix: z.string() }).readonly();
+export const createdTokenSchema = z
+  .object({
+    id: z.number().int(),
+    token: z.string(),
+    name: z.string(),
+    prefix: z.string(),
+    scope: tokenScopeSchema,
+    namespace: z.string(),
+    bundle: z.string().nullable(),
+    expiresAt: timestamp.nullable()
+  })
+  .readonly();
 export type CreatedToken = z.infer<typeof createdTokenSchema>;
 
 export const accessCheckSchema = z.object({ warnings: z.array(z.object({ member: z.string(), reason: z.string() }).readonly()).readonly() }).readonly();
@@ -210,7 +263,7 @@ export type AccessCheck = z.infer<typeof accessCheckSchema>;
 export const compositionSchema = z.object({ skills: z.number().int(), mcpServers: z.number().int() }).readonly();
 export type Composition = z.infer<typeof compositionSchema>;
 
-export const catalogBundleSchema = z
+const catalogBundleSchema = z
   .object({
     id: z.string(),
     namespace: z.string(),
@@ -219,13 +272,11 @@ export const catalogBundleSchema = z
     description: z.string(),
     members: stringList,
     composition: compositionSchema,
-    teamName: z.string().nullish(),
     restricted: z.boolean(),
     sharedWithYou: z.boolean(),
     updatedAt: timestamp
   })
   .readonly();
-export type CatalogBundle = z.infer<typeof catalogBundleSchema>;
 
 export const starterKitSchema = z.object({ namespace: z.string(), teamName: z.string(), bundle: z.string() }).readonly();
 export type StarterKit = z.infer<typeof starterKitSchema>;
@@ -238,60 +289,24 @@ export const catalogSchema = z
     /** Bundles pinned by the caller's teams, recommended at the top for members. */
     starterKits: z.array(starterKitSchema).readonly(),
     /** The `official` bundle offered to people who are just starting. */
-    onboardingBundle: z.string().nullish(),
+    onboardingBundle: z.string().nullable(),
     revoked: stringList
   })
-  .readonly();
+  .readonly()
+  // The server names a bundle's team only through its packages and starter kits, so the portal joins them here.
+  .transform((catalog) => {
+    const teams = new Map<string, string>([
+      ...catalog.packages.flatMap((item) => (item.teamName === null ? [] : [[item.namespace, item.teamName] as const])),
+      ...catalog.starterKits.map((kit) => [kit.namespace, kit.teamName] as const)
+    ]);
+    return { ...catalog, bundles: catalog.bundles.map((bundle) => ({ ...bundle, teamName: teams.get(bundle.namespace) ?? null })) };
+  });
 export type Catalog = z.infer<typeof catalogSchema>;
+/** A bundle in the catalog, with the name of the team that owns its namespace (null for official and personal ones). */
+export type CatalogBundle = Catalog["bundles"][number];
 
-export const versionSchema = z
-  .object({
-    version: z.string(),
-    archiveDigest: z.string(),
-    sizeBytes: z.number().int(),
-    publishedBy: z.string(),
-    publishedAt: timestamp,
-    changelog: z.string().nullable(),
-    yanked: z.boolean(),
-    /** An admin deleted its files for good; it stays listed so its number isn't reused. */
-    purged: z.boolean(),
-    componentKinds: stringList
-  })
-  .readonly();
-export type PackageVersion = z.infer<typeof versionSchema>;
-
-export const packageSchema = z
-  .object({
-    id: z.string(),
-    namespace: z.string(),
-    packageId: z.string(),
-    name: z.string(),
-    description: z.string(),
-    tags: stringList,
-    liveVersion: z.string().nullable(),
-    versions: z.array(versionSchema).readonly(),
-    owned: z.boolean(),
-    visibility: visibilitySchema,
-    effective: effectiveSchema,
-    sharedWithYou: z.boolean(),
-    revoked: z.boolean(),
-    /** An admin pulled it, so only an admin can restore it. */
-    revokedByAdmin: z.boolean(),
-    createdAt: timestamp,
-    publisher: publisherSchema,
-    lane: laneSchema,
-    installs: z.number().int(),
-    installedBase: z.number().int(),
-    /** Only for a package with an MCP server: whether an admin let everyone see it. */
-    publicReview: z
-      .object({ state: z.enum(["approved", "declined", "waiting"]), note: z.string().nullable() })
-      .readonly()
-      .nullish()
-  })
-  .readonly();
-export type PackageDetail = z.infer<typeof packageSchema>;
-
-export const spaceSchema = z.object({ namespace: z.string(), displayName: z.string(), lane: laneSchema, visibility: effectiveSchema, role: z.enum(["owner", "member"]) }).readonly();
+/** A namespace the caller publishes to; `role` is owner for their own, the teams they own, and `official` for admins. */
+export const spaceSchema = z.object({ namespace: z.string(), displayName: z.string(), lane: laneSchema, visibility: visibilitySchema, role: z.enum(["owner", "member"]) }).readonly();
 export type Space = z.infer<typeof spaceSchema>;
 
 export const bundleSchema = z
@@ -309,19 +324,38 @@ export const bundleSchema = z
     updatedBy: z.string(),
     owned: z.boolean(),
     visibility: visibilitySchema,
-    effective: effectiveSchema
+    effective: effectiveSchema,
+    /** Its audience may install the items its own team keeps private. */
+    grantTeamItems: z.boolean()
   })
   .readonly();
 export type Bundle = z.infer<typeof bundleSchema>;
 
-export const mineSchema = z.object({ spaces: z.array(spaceSchema).readonly(), packages: z.array(packageSchema).readonly(), bundles: z.array(bundleSchema).readonly() }).readonly();
+/** A package on the caller's dashboard: its newest version and whether that version waits for review. */
+export const myPackageSchema = z
+  .object({
+    id: z.string(),
+    namespace: z.string(),
+    packageId: z.string(),
+    name: z.string(),
+    liveVersion: z.string().nullable(),
+    approval: approvalSchema.nullable(),
+    revoked: z.boolean(),
+    managedByGit: z.boolean(),
+    deprecated: z.boolean(),
+    visibility: visibilitySchema,
+    effective: effectiveSchema,
+    installs: z.number().int(),
+    activeUsers: z.number().int(),
+    updatedAt: timestamp
+  })
+  .readonly();
+export type MyPackage = z.infer<typeof myPackageSchema>;
+
+export const mineSchema = z.object({ spaces: z.array(spaceSchema).readonly(), packages: z.array(myPackageSchema).readonly(), bundles: z.array(bundleSchema).readonly() }).readonly();
 export type Mine = z.infer<typeof mineSchema>;
 
-export const fileStatusSchema = z.enum(["added", "changed", "removed", "unchanged"]);
-export type FileStatus = z.infer<typeof fileStatusSchema>;
-
-/** A file of a version; `status` marks how it differs from the live version where the server says. */
-export const packageFileSchema = z.object({ path: z.string(), size: z.number().int(), status: fileStatusSchema.optional() }).readonly();
+export const packageFileSchema = z.object({ path: z.string(), size: z.number().int() }).readonly();
 export type PackageFile = z.infer<typeof packageFileSchema>;
 const fileListSchema = z.array(packageFileSchema).readonly();
 
@@ -337,6 +371,8 @@ export const publishedSchema = z
     publishedAt: timestamp,
     componentKinds: stringList,
     tags: stringList,
+    approval: approvalSchema,
+    trustTier: trustTierSchema.nullable(),
     waitingForPublicReview: z.boolean(),
     warnings: stringList
   })
@@ -349,6 +385,9 @@ export const dryRunSchema = z
     version: z.string(),
     componentKinds: stringList,
     sizeBytes: z.number().int(),
+    tags: stringList,
+    approval: approvalSchema,
+    trustTier: trustTierSchema.nullable(),
     warnings: stringList,
     files: z.array(z.object({ path: z.string(), status: z.enum(["new", "changed", "removed", "same"]) }).readonly()).readonly()
   })
@@ -359,7 +398,7 @@ export const statsSchema = z
   .object({
     id: z.string(),
     installs: z.number().int(),
-    installedBase: z.number().int(),
+    activeUsers: z.number().int(),
     installsByDay: z.array(z.object({ day: z.iso.date(), count: z.number().int() }).readonly()).readonly(),
     agentMix: counts
   })
@@ -384,31 +423,28 @@ export interface ShareUpdate {
   readonly groups: readonly string[];
 }
 
+/** The caller's role in a team; an admin who isn't a member reads `admin`. */
 export const teamRoleSchema = z.enum(["owner", "publisher", "member", "admin"]);
-export const teamSummarySchema = z.object({ namespace: z.string(), displayName: z.string(), visibility: effectiveSchema, role: teamRoleSchema, memberCount: z.number().int() }).readonly();
+export const teamSummarySchema = z.object({ namespace: z.string(), displayName: z.string(), visibility: visibilitySchema, role: teamRoleSchema, memberCount: z.number().int() }).readonly();
 export type TeamSummary = z.infer<typeof teamSummarySchema>;
 
-/** A member with a V2 role; a server that only says `owner` gets owner or member. */
-export const memberSchema = z
-  .object({ account: z.string(), displayName: z.string(), owner: z.boolean().optional(), role: teamRoleV2Schema.optional(), joinedAt: timestamp })
-  .transform(({ owner, role, ...member }) => ({ ...member, role: role ?? (owner === true ? "owner" : "member") }))
-  .readonly();
+export const memberSchema = z.object({ account: z.string(), displayName: z.string(), role: teamRoleV2Schema, joinedAt: timestamp }).readonly();
 export type Member = z.infer<typeof memberSchema>;
 
 /** An AD or Entra group whose members all get a role on the team. */
-export const groupBindingSchema = z.object({ group: z.string(), role: teamRoleV2Schema }).readonly();
+export const groupBindingSchema = z.object({ group: z.string(), role: teamRoleV2Schema, addedBy: z.string(), addedAt: timestamp }).readonly();
 export type GroupBinding = z.infer<typeof groupBindingSchema>;
 
 export const teamSchema = z
   .object({
     namespace: z.string(),
     displayName: z.string(),
-    visibility: effectiveSchema,
+    visibility: visibilitySchema,
     role: teamRoleSchema,
     members: z.array(memberSchema).readonly(),
-    groups: z.array(groupBindingSchema).readonly().default([]),
+    groups: z.array(groupBindingSchema).readonly(),
     /** The bundle members see first, as `ns/id`. */
-    starterKit: z.string().nullish()
+    starterKit: z.string().nullable()
   })
   .readonly();
 export type Team = z.infer<typeof teamSchema>;
@@ -424,13 +460,14 @@ export const publicReviewSchema = z
     packageId: z.string(),
     name: z.string(),
     version: z.string(),
+    /** The approved version people get meanwhile, if any. */
+    liveVersion: z.string().nullable(),
     publishedBy: z.string(),
     publishedAt: timestamp,
     changelog: z.string().nullable(),
     componentKinds: stringList,
     mcpServers: z.array(mcpFactsSchema).readonly(),
-    /** Worked out by the server from the version's servers; the portal assumes the most cautious tier without it. */
-    trustTier: trustTierSchema.nullish(),
+    trustTier: trustTierSchema.nullable(),
     /** Who can see it now, in words: "Everyone", or "Private: 3 people, 1 team". */
     audience: z.string(),
     installedBase: z.number().int()
@@ -439,16 +476,12 @@ export const publicReviewSchema = z
 export type PublicReview = z.infer<typeof publicReviewSchema>;
 const reviewListSchema = z.array(publicReviewSchema).readonly();
 
-export const reportKindSchema = z.enum(["problem", "feedback"]);
-export type ReportKind = z.infer<typeof reportKindSchema>;
-
-/** A problem or a piece of feedback about a package; owners and admins answer it with an optional note. */
+/** A problem with a package (harmful, misleading, or leaking something) for the admins; they answer it with an optional note. */
 export const reportSchema = z
   .object({
     id: z.number().int(),
     account: z.string(),
     packageId: z.string(),
-    kind: reportKindSchema,
     reason: z.string(),
     createdAt: timestamp,
     resolvedAt: timestamp.nullable(),
@@ -466,7 +499,9 @@ export const summarySchema = z
     packages: z.number().int(),
     clientVersions: counts,
     agentMix: counts,
-    topPackages: z.array(z.object({ id: z.string(), installedBase: z.number().int() }).readonly()).readonly(),
+    /** Active PCs by environment: windows-vdi, wsl, linux-container, and so on. */
+    environments: counts,
+    topPackages: z.array(z.object({ id: z.string(), activeUsers: z.number().int() }).readonly()).readonly(),
     preflightFailures: counts,
     openReports: z.number().int()
   })
@@ -479,7 +514,7 @@ const notificationsSchema = z.object({ items: z.array(notificationSchema).readon
 
 /** Who has a package installed, per PC, from the desktop apps' last check-ins. */
 export const installRowSchema = z
-  .object({ account: z.string(), device: z.string().nullable(), version: z.string().nullable(), clientVersion: z.string().nullable(), lastSeenAt: timestamp })
+  .object({ account: z.string(), device: z.string(), version: z.string().nullable(), clientVersion: z.string(), environment: z.string().nullable(), lastSeenAt: timestamp })
   .readonly();
 export type InstallRow = z.infer<typeof installRowSchema>;
 
@@ -541,7 +576,7 @@ function filePath(path: string): string {
   return path.split("/").map(segment).join("/");
 }
 
-/** The V2 API; the V1 routes the portal still uses (health, me, publish uploads, sharing, teams) stay under `/api`. */
+/** Every authenticated route; only `/api/health` and `/metrics` sit outside it. */
 const v2 = "/api/v2";
 
 /** A Claude Cowork plugin zip (`.claude-plugin/plugin.json`, `skills/`, `.mcp.json`) of a package or a bundle. */
@@ -549,16 +584,16 @@ export function coworkExportUrl(kind: "package" | "bundle", ns: string, id: stri
   return `${v2}/${kind === "package" ? "packages" : "bundles"}/${segment(ns)}/${segment(id)}/export/cowork`;
 }
 
-function v2PackageUrl(ns: string, packageId: string): string {
-  return `${v2}/packages/${segment(ns)}/${segment(packageId)}`;
-}
-
-function v2TeamUrl(ns: string): string {
+function teamUrl(ns: string): string {
   return `${v2}/teams/${segment(ns)}`;
 }
 
+function bundleUrl(ns: string, bundleId: string): string {
+  return `${v2}/bundles/${segment(ns)}/${segment(bundleId)}`;
+}
+
 export function packageUrl(ns: string, packageId: string): string {
-  return `/api/packages/${segment(ns)}/${segment(packageId)}`;
+  return `${v2}/packages/${segment(ns)}/${segment(packageId)}`;
 }
 
 /** The version's zip; the server names the download. */
@@ -576,10 +611,10 @@ export function fileUrl(files: string, path: string): string {
 }
 
 export function installsUrl(ns: string, packageId: string): string {
-  return `/api/admin/packages/${segment(ns)}/${segment(packageId)}/installs`;
+  return `${v2}/admin/packages/${segment(ns)}/${segment(packageId)}/installs`;
 }
 
-export const auditCsvUrl = "/api/admin/audit?format=csv&limit=10000";
+export const auditCsvUrl = `${v2}/admin/audit?format=csv&limit=10000`;
 
 /** What a publish sends: an archive, or files with their paths, plus the version fields. */
 export interface PublishForm {
@@ -642,7 +677,7 @@ export class Api {
   }
 
   public me(): Promise<Me> {
-    return this.get("/api/me", meSchema);
+    return this.get(`${v2}/me`, meSchema);
   }
 
   /** Every Skill, MCP Server, and Bundle the caller can see; one copy per page load, dropped by a change made here. */
@@ -658,34 +693,29 @@ export class Api {
     this.catalogCache = null;
   }
 
-  /** Management details for the people who run the package: status, sharing, every version's files. */
+  /** Everything about one package: its facts, every version with its approval, feedback counts, and what its owners manage. */
   public package(ns: string, packageId: string): Promise<PackageDetail> {
     return this.get(packageUrl(ns, packageId), packageSchema);
   }
 
-  /** What anyone who can see the package reads: its facts, versions with approval, and feedback counts. */
-  public packageView(ns: string, packageId: string): Promise<PackageView> {
-    return this.get(v2PackageUrl(ns, packageId), packageViewSchema);
-  }
-
   /** Hides it from search and points people at `replacedBy`; `null` undoes it. */
   public setDeprecation(ns: string, packageId: string, deprecation: { readonly replacedBy?: string; readonly message?: string } | null): Promise<void> {
-    const url = `${v2PackageUrl(ns, packageId)}/deprecation`;
+    const url = `${packageUrl(ns, packageId)}/deprecation`;
     return this.change(() => (deprecation === null ? this.http.delete(url) : this.http.put(url, deprecation)));
   }
 
   /** Lets the portal publish it again; the next CI run from its repository no longer owns it. */
   public detachGit(ns: string, packageId: string): Promise<void> {
-    return this.change(() => this.http.post(`${v2PackageUrl(ns, packageId)}/detach-git`, null));
+    return this.change(() => this.http.post(`${packageUrl(ns, packageId)}/detach-git`, null));
   }
 
   /** Publishers and owners get every item; anyone else their own. */
   public feedback(ns: string, packageId: string): Promise<readonly Feedback[]> {
-    return this.get(`${v2PackageUrl(ns, packageId)}/feedback`, z.array(feedbackSchema).readonly());
+    return this.get(`${packageUrl(ns, packageId)}/feedback`, z.array(feedbackSchema).readonly());
   }
 
   public async sendFeedback(ns: string, packageId: string, kind: FeedbackKind, text: string, context: FeedbackContext): Promise<number> {
-    const created = await this.send(() => firstValueFrom(this.http.post<unknown>(`${v2PackageUrl(ns, packageId)}/feedback`, { kind, text, context })), z.object({ id: z.number().int() }));
+    const created = await this.send(() => firstValueFrom(this.http.post<unknown>(`${packageUrl(ns, packageId)}/feedback`, { kind, text, context })), z.object({ id: z.number().int() }));
     return created.id;
   }
 
@@ -696,7 +726,7 @@ export class Api {
   }
 
   public mine(): Promise<Mine> {
-    return this.get("/api/mine", mineSchema);
+    return this.get(`${v2}/mine`, mineSchema);
   }
 
   /** `files` is `versionFiles(…)`. */
@@ -715,15 +745,15 @@ export class Api {
   }
 
   public stats(ns: string, packageId: string): Promise<PackageStats> {
-    return this.get(`/api/stats/packages/${segment(ns)}/${segment(packageId)}`, statsSchema);
+    return this.get(`${v2}/stats/packages/${segment(ns)}/${segment(packageId)}`, statsSchema);
   }
 
   public share(ns: string, id?: string): Promise<Share> {
-    return this.get(`/api/access/${target(ns, id)}`, shareSchema);
+    return this.get(`${v2}/access/${target(ns, id)}`, shareSchema);
   }
 
   public async setShare(ns: string, id: string | undefined, update: ShareUpdate): Promise<Share> {
-    const saved = await this.send(() => firstValueFrom(this.http.put<unknown>(`/api/access/${target(ns, id)}`, update)), shareSchema);
+    const saved = await this.send(() => firstValueFrom(this.http.put<unknown>(`${v2}/access/${target(ns, id)}`, update)), shareSchema);
     this.forgetCatalog();
     return saved;
   }
@@ -766,60 +796,56 @@ export class Api {
 
   /** Admins only: deletes a version's files for good; its number stays used. */
   public purgeVersion(ns: string, packageId: string, version: string): Promise<void> {
-    return this.change(() => this.http.delete(`/api/admin/packages/${segment(ns)}/${segment(packageId)}/versions/${segment(version)}`));
+    return this.change(() => this.http.delete(`${v2}/admin/packages/${segment(ns)}/${segment(packageId)}/versions/${segment(version)}`));
   }
 
-  /** A problem reaches the owners and the admins; feedback reaches the owners. */
-  public report(ns: string, packageId: string, reason: string, kind: ReportKind): Promise<void> {
+  /** A problem goes to the admins, and its owners hear of it. */
+  public report(ns: string, packageId: string, reason: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.post(`${packageUrl(ns, packageId)}/reports`, { reason, kind }));
+      await firstValueFrom(this.http.post(`${packageUrl(ns, packageId)}/reports`, { reason }));
     });
-  }
-
-  /** Reports and feedback on a package, for its owners and admins. */
-  public packageReports(ns: string, packageId: string): Promise<readonly Report[]> {
-    return this.get(`${packageUrl(ns, packageId)}/reports`, reportListSchema);
   }
 
   /** What the caller reported, and what became of it. */
   public myReports(): Promise<readonly Report[]> {
-    return this.get("/api/reports/mine", reportListSchema);
+    return this.get(`${v2}/reports/mine`, reportListSchema);
   }
 
+  /** Admins only. */
   public resolveReport(id: number, note: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.post(`/api/reports/${String(id)}/resolve`, note.length > 0 ? { note } : {}));
+      await firstValueFrom(this.http.post(`${v2}/admin/reports/${String(id)}/resolve`, note.length > 0 ? { note } : {}));
     });
   }
 
   /** Newest first, one page; `before` pages back from an id already shown. */
   public async notifications(before?: number): Promise<readonly Notification[]> {
-    return (await this.get(before === undefined ? "/api/notifications" : `/api/notifications?before=${String(before)}`, notificationsSchema)).items;
+    return (await this.get(before === undefined ? `${v2}/notifications` : `${v2}/notifications?before=${String(before)}`, notificationsSchema)).items;
   }
 
   /** Marks the notifications with ids from `from` to `upTo` read, the ones a page showed. */
   public markNotificationsRead(from: number, upTo: number): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.post("/api/notifications/read", { from, upTo }));
+      await firstValueFrom(this.http.post(`${v2}/notifications/read`, { from, upTo }));
     });
   }
 
   public teams(): Promise<readonly TeamSummary[]> {
-    return this.get("/api/teams", z.array(teamSummarySchema).readonly());
+    return this.get(`${v2}/teams`, z.array(teamSummarySchema).readonly());
   }
 
   public team(ns: string): Promise<Team> {
-    return this.get(this.teamUrl(ns), teamSchema);
+    return this.get(teamUrl(ns), teamSchema);
   }
 
   public async createTeam(namespace: string, displayName: string, visibility: "public" | "private"): Promise<Team> {
-    const result = await this.send(() => firstValueFrom(this.http.post<unknown>("/api/teams", { namespace, displayName, visibility })), teamSchema);
+    const result = await this.send(() => firstValueFrom(this.http.post<unknown>(`${v2}/teams`, { namespace, displayName, visibility })), teamSchema);
     this.forgetCatalog();
     return result;
   }
 
   public async renameTeam(ns: string, displayName: string): Promise<Team> {
-    const result = await this.send(() => firstValueFrom(this.http.put<unknown>(this.teamUrl(ns), { displayName })), teamSchema);
+    const result = await this.send(() => firstValueFrom(this.http.put<unknown>(teamUrl(ns), { displayName })), teamSchema);
     this.forgetCatalog();
     return result;
   }
@@ -827,28 +853,28 @@ export class Api {
   /** Removes a member; with your own account, leaves the team. */
   public removeMember(ns: string, account: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.delete(`${this.teamUrl(ns)}/members`, { params: { account } }));
+      await firstValueFrom(this.http.delete(`${teamUrl(ns)}/members`, { params: { account } }));
       this.forgetCatalog();
     });
   }
 
   /** Adds a member, or changes their role. */
   public setMemberRole(ns: string, account: string, role: TeamRole): Promise<void> {
-    return this.change(() => this.http.put(`${v2TeamUrl(ns)}/members`, { account, role }));
+    return this.change(() => this.http.put(`${teamUrl(ns)}/members`, { account, role }));
   }
 
   /** Gives every member of an AD or Entra group a role on the team. */
   public bindGroup(ns: string, group: string, role: TeamRole): Promise<void> {
-    return this.change(() => this.http.put(`${v2TeamUrl(ns)}/groups`, { group, role }));
+    return this.change(() => this.http.put(`${teamUrl(ns)}/groups`, { group, role }));
   }
 
   public unbindGroup(ns: string, group: string): Promise<void> {
-    return this.change(() => this.http.delete(`${v2TeamUrl(ns)}/groups/${segment(group)}`));
+    return this.change(() => this.http.delete(`${teamUrl(ns)}/groups/${segment(group)}`));
   }
 
   /** The bundle the team's members see first; `null` clears it. */
   public setStarterKit(ns: string, bundle: string | null): Promise<void> {
-    return this.change(() => this.http.put(`${v2TeamUrl(ns)}/starter-kit`, { bundle }));
+    return this.change(() => this.http.put(`${teamUrl(ns)}/starter-kit`, { bundle }));
   }
 
   public tokens(ns: string): Promise<readonly Token[]> {
@@ -860,22 +886,22 @@ export class Api {
     return this.send(() => firstValueFrom(this.http.post<unknown>(`${v2}/tokens`, request)), createdTokenSchema);
   }
 
-  public revokeToken(id: string): Promise<void> {
+  public revokeToken(id: number): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.delete(`${v2}/tokens/${segment(id)}`));
+      await firstValueFrom(this.http.delete(`${v2}/tokens/${String(id)}`));
     });
   }
 
   public deleteTeam(ns: string): Promise<void> {
-    return this.change(() => this.http.delete(this.teamUrl(ns)));
+    return this.change(() => this.http.delete(teamUrl(ns)));
   }
 
   public directory(query: string): Promise<Directory> {
-    return this.send(() => firstValueFrom(this.http.get<unknown>("/api/directory", { params: { q: query } })), directorySchema);
+    return this.send(() => firstValueFrom(this.http.get<unknown>(`${v2}/directory`, { params: { q: query } })), directorySchema);
   }
 
   public bundle(ns: string, bundleId: string): Promise<Bundle> {
-    return this.get(this.bundleUrl(ns, bundleId), bundleSchema);
+    return this.get(bundleUrl(ns, bundleId), bundleSchema);
   }
 
   /** `grantTeamItems` lets the bundle's audience install the items its own team keeps private. */
@@ -884,40 +910,40 @@ export class Api {
     bundleId: string,
     bundle: { readonly name: string; readonly description: string; readonly members: readonly string[]; readonly grantTeamItems: boolean }
   ): Promise<void> {
-    await this.request(() => firstValueFrom(this.http.put<unknown>(`${v2}/bundles/${segment(ns)}/${segment(bundleId)}`, bundle)));
+    await this.request(() => firstValueFrom(this.http.put<unknown>(bundleUrl(ns, bundleId), bundle)));
     this.forgetCatalog();
   }
 
   /** Members the bundle's audience couldn't install, such as another team's private items, before saving. */
   public bundleAccessCheck(ns: string, bundleId: string, members: readonly string[]): Promise<AccessCheck> {
-    return this.send(() => firstValueFrom(this.http.get<unknown>(`${v2}/bundles/${segment(ns)}/${segment(bundleId)}/access-check`, { params: { with: members.join(",") } })), accessCheckSchema);
+    return this.send(() => firstValueFrom(this.http.get<unknown>(`${bundleUrl(ns, bundleId)}/access-check`, { params: { with: members.join(",") } })), accessCheckSchema);
   }
 
   public deleteBundle(ns: string, bundleId: string): Promise<void> {
-    return this.change(() => this.http.delete(this.bundleUrl(ns, bundleId)));
+    return this.change(() => this.http.delete(bundleUrl(ns, bundleId)));
   }
 
   public reviews(): Promise<readonly PublicReview[]> {
-    return this.get("/api/admin/reviews", reviewListSchema);
+    return this.get(`${v2}/admin/reviews`, reviewListSchema);
   }
 
   /** `version` is the one the admin looked at; an approval of anything else answers 409. */
   public review(ns: string, packageId: string, decision: "approve" | "decline", note: string, version: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.post(`/api/admin/reviews/${segment(ns)}/${segment(packageId)}`, { decision, note, version }));
+      await firstValueFrom(this.http.post(`${v2}/admin/reviews/${segment(ns)}/${segment(packageId)}`, { decision, note, version }));
       this.forgetCatalog();
     });
   }
 
   public reports(): Promise<readonly Report[]> {
-    return this.get("/api/admin/reports", reportListSchema);
+    return this.get(`${v2}/admin/reports`, reportListSchema);
   }
 
   public summary(): Promise<Summary> {
-    return this.get("/api/admin/summary", summarySchema);
+    return this.get(`${v2}/admin/summary`, summarySchema);
   }
 
-  /** The server's Prometheus metrics, as text. */
+  /** The server's Prometheus metrics, as text; 401 when the server keeps them behind its scrape token. */
   public metrics(): Promise<string> {
     return this.request(() => firstValueFrom(this.http.get("/metrics", { responseType: "text" })));
   }
@@ -930,39 +956,31 @@ export class Api {
   /** Newest first; `before` pages back from an entry's id. */
   public audit(before?: number): Promise<readonly AuditEntry[]> {
     return this.send(
-      () => firstValueFrom(this.http.get<unknown>("/api/admin/audit", { params: before === undefined ? { limit: 100 } : { before, limit: 100 } })),
+      () => firstValueFrom(this.http.get<unknown>(`${v2}/admin/audit`, { params: before === undefined ? { limit: 100 } : { before, limit: 100 } })),
       z.array(auditEntrySchema).readonly()
     );
   }
 
   public blocks(): Promise<readonly Block[]> {
-    return this.get("/api/admin/blocks", z.array(blockSchema).readonly());
+    return this.get(`${v2}/admin/blocks`, z.array(blockSchema).readonly());
   }
 
   /** Stops an account publishing and sharing, and hides its space; `reason: null` lifts it. */
   public setBlocked(account: string, reason: string | null): Promise<void> {
-    const url = `/api/admin/blocks/${segment(account)}`;
+    const url = `${v2}/admin/blocks/${segment(account)}`;
     return this.change(() => (reason === null ? this.http.delete(url) : this.http.put(url, reason.length > 0 ? { reason } : {})));
   }
 
   /** Hands a personal space to another account. */
   public transferSpace(ns: string, account: string): Promise<void> {
     return this.request(async () => {
-      await firstValueFrom(this.http.put(`/api/admin/namespaces/${segment(ns)}/owner`, { account }));
+      await firstValueFrom(this.http.put(`${v2}/admin/namespaces/${segment(ns)}/owner`, { account }));
       this.forgetCatalog();
     });
   }
 
   private yankUrl(ns: string, packageId: string, version: string): string {
     return `${packageUrl(ns, packageId)}/versions/${segment(version)}/yank`;
-  }
-
-  private teamUrl(ns: string): string {
-    return `/api/teams/${segment(ns)}`;
-  }
-
-  private bundleUrl(ns: string, bundleId: string): string {
-    return `/api/bundles/${segment(ns)}/${segment(bundleId)}`;
   }
 
   private get<T>(url: string, schema: z.ZodType<T>): Promise<T> {

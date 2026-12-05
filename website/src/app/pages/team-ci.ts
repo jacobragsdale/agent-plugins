@@ -290,15 +290,10 @@ export class TeamCiPage {
 
   protected readonly rows = computed<readonly TokenRow[]>(() =>
     (this.tokens.hasValue() ? this.tokens.value() : []).map((token) => {
-      const used = token.lastUsedAt === null || token.lastUsedAt === undefined ? "never used" : `used ${formatAge(token.lastUsedAt)}`;
-      const ends =
-        token.revokedAt !== null && token.revokedAt !== undefined
-          ? `revoked ${formatDate(token.revokedAt)}`
-          : token.expiresAt === null || token.expiresAt === undefined
-            ? "doesn't expire"
-            : `expires ${formatDate(token.expiresAt)}`;
-      const scope = token.scope === "publish" ? "publish" : token.bundle === null || token.bundle === undefined ? "read" : `read ${token.bundle}`;
-      return { token, revoked: (token.revokedAt ?? null) !== null, title: token.name ?? token.prefix, detail: [`${token.prefix}…`, scope, used, ends].join(" · ") };
+      const used = token.lastUsedAt === null ? "never used" : `used ${formatAge(token.lastUsedAt)}`;
+      const ends = token.revokedAt !== null ? `revoked ${formatDate(token.revokedAt)}` : token.expiresAt === null ? "doesn't expire" : `expires ${formatDate(token.expiresAt)}`;
+      const scope = token.scope === "publish" ? "publish" : token.bundle === null ? "read" : `read ${token.bundle}`;
+      return { token, revoked: token.revokedAt !== null, title: token.name === "" ? token.prefix : token.name, detail: [`${token.prefix}…`, scope, used, ends].join(" · ") };
     })
   );
 
@@ -316,7 +311,7 @@ export class TeamCiPage {
 
   private async confirmRevoke(token: Token): Promise<void> {
     const confirmed = await prompt(this.dialog, {
-      title: `Revoke ${token.name ?? token.prefix}?`,
+      title: `Revoke ${token.name === "" ? token.prefix : token.name}?`,
       message: "Pipelines that use it fail from their next run. Create a new token and update their secret first if they should keep working.",
       confirm: "Revoke",
       danger: true

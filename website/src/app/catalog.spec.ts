@@ -305,5 +305,6 @@ describe("repoFolderUrl", () => {
 
   it("falls back to the repository", () => {
     expect(repoFolderUrl({ sourceRepoUrl: "https://git.contoso.internal/data/skills/", sourceBranch: null, sourcePath: null })).toBe("https://git.contoso.internal/data/skills");
+    expect(repoFolderUrl({ sourceRepoUrl: null, sourceBranch: "main", sourcePath: "skills/x" })).toBeNull();
   });
 });

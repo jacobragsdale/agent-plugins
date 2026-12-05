@@ -3,7 +3,7 @@ import { MatButtonModule } from "@angular/material/button";
 import { MatDialog } from "@angular/material/dialog";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { RouterLink } from "@angular/router";
-import type { Deprecation, PackageView, Provenance } from "../api";
+import type { Deprecation, PackageDetail, Provenance } from "../api";
 import { Api, ApiError } from "../api";
 import { repoFolderUrl } from "../catalog";
 import { trustCopy } from "../trust";
@@ -13,17 +13,15 @@ import type { InboxItem } from "../shared/feedback-inbox";
 import { FeedbackInbox } from "../shared/feedback-inbox";
 import { McpServerFacts } from "../shared/mcp-server-facts";
 import { runTask } from "../shared/tasks";
-import { PackageReports } from "./package-parts";
 
-/** Feedback from the people who use it and, for its owners, problem reports that also went to the admins. */
+/** Bugs and ideas from the people who use it. Problem reports go to the admins, who answer them; owners hear of each one. */
 @Component({
   selector: "app-package-feedback",
-  imports: [FeedbackInbox, PackageReports],
+  imports: [FeedbackInbox],
   template: `
     <app-feedback-inbox [items]="items()" [canResolve]="owner()" (changed)="changed.emit()" />
     @if (owner()) {
-      <h2>Reports to the admins</h2>
-      <app-package-reports [ns]="ns()" [pkg]="pkg()" (changed)="changed.emit()" />
+      <p class="muted">Reports of harmful or leaking content go to the marketplace admins. You get a notification for each, and the admins answer them.</p>
     }
   `,
   styles: `
@@ -32,14 +30,12 @@ import { PackageReports } from "./package-parts";
       gap: 1rem;
       padding-top: 1rem;
     }
-    h2 {
-      margin: 1rem 0 0;
+    p {
+      margin: 0;
     }
   `
 })
 export class PackageFeedback {
-  public readonly ns = input.required<string>();
-  public readonly pkg = input.required<string>();
   public readonly items = input.required<readonly InboxItem[]>();
   public readonly owner = input.required<boolean>();
   public readonly changed = output();
@@ -113,7 +109,11 @@ export class DeprecationNotice {
   imports: [MatButtonModule, Icon],
   template: `
     <span class="badge team"><app-icon name="code" />Managed in Git</span>
-    <a [href]="folder()" target="_blank" rel="noopener">{{ where() }}</a>
+    @if (folder(); as href) {
+      <a [href]="href" target="_blank" rel="noopener">{{ where() }}</a>
+    } @else {
+      <span class="muted">{{ where() }}</span>
+    }
     @if (owner()) {
       <span class="spacer"></span>
       <button mat-button type="button" (click)="detach()">Detach from Git</button>
@@ -197,11 +197,10 @@ export class GitProvenance {
   `
 })
 export class McpSection {
-  /** Null while the V2 detail loads, or when the server doesn't have it. */
-  public readonly view = input.required<PackageView | null>();
+  public readonly item = input.required<PackageDetail>();
 
-  protected readonly servers = computed(() => this.view()?.mcpServers ?? []);
-  protected readonly trust = computed(() => trustCopy(this.view()?.trustTier, this.servers()));
+  protected readonly servers = computed(() => this.item().mcpServers);
+  protected readonly trust = computed(() => trustCopy(this.item().trustTier, this.servers()));
 }
 
 /** Above the tabs: a deprecation and where it went, and the repository a Git-managed package comes from. */
@@ -209,10 +208,10 @@ export class McpSection {
   selector: "app-package-notices",
   imports: [DeprecationNotice, GitProvenance],
   template: `
-    @if (view()?.deprecated; as deprecated) {
+    @if (item().deprecated; as deprecated) {
       <app-deprecation-notice [ns]="ns()" [pkg]="pkg()" [deprecated]="deprecated" [owner]="owner()" (changed)="changed.emit()" />
     }
-    @if (view()?.provenance; as provenance) {
+    @if (item().provenance; as provenance) {
       <app-git-provenance [ns]="ns()" [pkg]="pkg()" [name]="name()" [provenance]="provenance" [owner]="owner() && provenance.managedByGit" (changed)="changed.emit()" />
     }
   `,
@@ -227,7 +226,7 @@ export class PackageNotices {
   public readonly ns = input.required<string>();
   public readonly pkg = input.required<string>();
   public readonly name = input.required<string>();
-  public readonly view = input.required<PackageView | null>();
+  public readonly item = input.required<PackageDetail>();
   public readonly owner = input.required<boolean>();
   public readonly changed = output();
 }

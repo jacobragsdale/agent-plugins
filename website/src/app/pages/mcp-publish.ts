@@ -152,16 +152,6 @@ export class McpPublishPage {
     },
     loader: ({ params }) => this.api.package(params.ns, params.pkg)
   });
-  /** Whether it's managed in Git, which the portal doesn't publish over. */
-  private readonly view = resource({
-    params: () => {
-      const ns = this.ns();
-      const pkg = this.pkg();
-      return ns !== undefined && pkg !== undefined ? { ns, pkg } : undefined;
-    },
-    loader: ({ params }) => this.api.packageView(params.ns, params.pkg)
-  });
-
   private readonly existingDetail = computed(() => (this.existing.hasValue() ? this.existing.value() : undefined));
   private readonly mineValue = computed(() => (this.mine.hasValue() ? this.mine.value() : undefined));
 
@@ -169,7 +159,7 @@ export class McpPublishPage {
   private readonly live = resource({
     params: () => {
       const detail = this.existingDetail();
-      const version = detail?.liveVersion ?? null;
+      const version = detail?.version ?? null;
       return detail !== undefined && version !== null ? { files: versionFiles(detail.namespace, detail.packageId, version) } : undefined;
     },
     loader: async ({ params }): Promise<LiveDocument | null> => {
@@ -211,7 +201,7 @@ export class McpPublishPage {
       return "Only its team's publishers publish new versions. Send them feedback from its page instead.";
     }
 
-    if (this.view.hasValue() && this.view.value().provenance?.managedByGit === true) {
+    if (this.existingDetail()?.managedByGit === true) {
       return "It's published from a Git repository, so changes go there. An owner can detach it from Git on its page to edit it here.";
     }
 

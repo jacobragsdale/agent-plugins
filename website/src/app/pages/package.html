@@ -5,7 +5,7 @@
     @let item = detail.value();
     <app-package-header [item]="item" [kinds]="kinds()" />
 
-    <app-package-notices [ns]="ns()" [pkg]="pkg()" [name]="item.name" [view]="viewValue()" [owner]="owner()" (changed)="reload()" />
+    <app-package-notices [ns]="ns()" [pkg]="pkg()" [name]="item.name" [item]="item" [owner]="owner()" (changed)="reload()" />
 
     @if (ownerStatus(); as status) {
       <app-owner-panel
@@ -29,7 +29,7 @@
     <div class="columns">
       <mat-tab-group mat-stretch-tabs="false" animationDuration="0ms" class="main">
         <mat-tab label="What it does">
-          <app-mcp-section [view]="viewValue()" />
+          <app-mcp-section [item]="item" />
           <app-version-files [ns]="ns()" [pkg]="pkg()" [versions]="versions()" [owner]="owner()" [(shown)]="shown" />
         </mat-tab>
         <mat-tab label="Versions">
@@ -37,10 +37,9 @@
             [ns]="ns()"
             [pkg]="pkg()"
             [versions]="versions()"
-            [liveVersion]="item.liveVersion"
+            [liveVersion]="item.version"
             [owner]="owner()"
             [admin]="session.isAdmin()"
-            [approvals]="approvals()"
             (withdraw)="withdraw($event)"
             (restore)="restore($event)"
             (purge)="purge($event)"
@@ -48,7 +47,7 @@
         </mat-tab>
         @if (showFeedback()) {
           <mat-tab [label]="feedbackLabel()">
-            <app-package-feedback [ns]="ns()" [pkg]="pkg()" [items]="inbox()" [owner]="owner()" (changed)="feedback.reload(); session.refreshMe()" />
+            <app-package-feedback [items]="inbox()" [owner]="owner()" (changed)="feedback.reload(); session.refreshMe()" />
           </mat-tab>
         }
         @if (usage(); as stats) {
@@ -58,7 +57,7 @@
         }
       </mat-tab-group>
 
-      <app-package-side [item]="item" [view]="viewValue()" [version]="shownVersion()" [skills]="packSkills()" [canReport]="canReport()" (report)="report($event)" (feedback)="giveFeedback($event)" />
+      <app-package-side [item]="item" [version]="shownVersion()" [skills]="packSkills()" [canReport]="canReport()" (report)="report()" (feedback)="giveFeedback($event)" />
     </div>
   } @else if (loadProblem(); as problem) {
     <div class="card">

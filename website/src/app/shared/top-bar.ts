@@ -93,7 +93,7 @@ export class Account {
           <a routerLink="/library" routerLinkActive="active" ariaCurrentWhenActive="page">
             My Library
             @if (waiting() > 0) {
-              <span class="count">{{ waiting() }}<span class="visually-hidden"> feedback and reports waiting for you</span></span>
+              <span class="count">{{ waiting() }}<span class="visually-hidden"> problem reports on what you publish</span></span>
             }
           </a>
         }
@@ -118,9 +118,6 @@ export class Account {
 export class TopBar {
   protected readonly session = inject(Session);
 
-  /** Open reports and feedback on what the caller publishes. */
-  protected readonly waiting = computed(() => {
-    const me = this.session.me();
-    return me === null ? 0 : me.reportsWaiting + (me.feedbackWaiting ?? 0);
-  });
+  /** Open problem reports on what the caller publishes. */
+  protected readonly waiting = computed(() => this.session.me()?.reportsWaiting ?? 0);
 }

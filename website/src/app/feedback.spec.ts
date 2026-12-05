@@ -4,17 +4,32 @@ import { contextFacts, feedbackMarkdown, openCount, sortFeedback } from "./feedb
 
 const bug: Feedback = feedbackSchema.parse({
   id: 7,
+  packageId: "data-team/warehouse",
   kind: "bug",
   text: "Fails to connect | after the update\n\nIt says 401.",
   status: "open",
   context: { version: "1.2.0", app: "claude-desktop", os: "windows", clientVersion: "2.0.0", mcpTest: { ok: false, errorKind: "auth_401", httpStatus: 401, missingRuntime: null } },
-  account: "CONTOSO\\jdoe",
-  displayName: "Jane Doe",
+  submittedBy: "CONTOSO\\jdoe",
+  submittedByName: "Jane Doe",
   createdAt: "2026-12-01T09:30:00Z",
+  resolvedAt: null,
+  resolvedBy: null,
   unknownField: true
 });
 
-const idea: Feedback = feedbackSchema.parse({ id: 8, kind: "improvement", text: "Add a tool for views.", status: "resolved", createdAt: "2026-12-03T09:30:00Z" });
+const idea: Feedback = feedbackSchema.parse({
+  id: 8,
+  packageId: "data-team/warehouse",
+  kind: "improvement",
+  text: "Add a tool for views.",
+  context: {},
+  status: "resolved",
+  submittedBy: "CONTOSO\\asmith",
+  submittedByName: "",
+  createdAt: "2026-12-03T09:30:00Z",
+  resolvedAt: "2026-12-04T09:30:00Z",
+  resolvedBy: "CONTOSO\\jdoe"
+});
 const newer: Feedback = { ...bug, id: 9, createdAt: "2026-12-04T09:30:00Z" };
 
 describe("feedbackMarkdown", () => {
@@ -43,12 +58,12 @@ describe("feedbackMarkdown", () => {
     );
   });
 
-  it("leaves out what it doesn't know and shortens long titles", () => {
+  it("leaves out what it doesn't know, names an account without a display name, and shortens long titles", () => {
     const long = { ...idea, text: "x".repeat(100) };
     const text = feedbackMarkdown(long, "data-team/warehouse");
     expect(text.split("\n")[0]).toBe(`## Improvement: ${"x".repeat(71)}…`);
     expect(text).not.toContain("| --- |");
-    expect(text).not.toContain(" from ");
+    expect(text).toContain(" from CONTOSO\\asmith");
   });
 });
 
@@ -60,6 +75,6 @@ describe("the inbox", () => {
 
   it("describes a passing test and an empty context", () => {
     expect(contextFacts({ mcpTest: { ok: true } })).toEqual([{ label: "MCP test", value: "passed" }]);
-    expect(contextFacts(null)).toEqual([]);
+    expect(contextFacts({})).toEqual([]);
   });
 });

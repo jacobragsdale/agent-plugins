@@ -9,14 +9,6 @@ import { Markdown, withoutFrontmatter } from "./markdown";
 
 const previewLimit = 1024 * 1024;
 
-/** How a file differs from the live version, where the server marks it; unchanged files carry no badge. */
-const changes: Readonly<Record<NonNullable<PackageFile["status"]>, { readonly label: string; readonly badge: string } | null>> = {
-  added: { label: "New", badge: "badge live" },
-  changed: { label: "Changed", badge: "badge pending" },
-  removed: { label: "Removed", badge: "badge rejected" },
-  unchanged: null
-};
-
 /** One folder level of a file list: its files, then each subfolder, which renders this component again. */
 @Component({
   selector: "app-file-branch",
@@ -28,9 +20,7 @@ const changes: Readonly<Record<NonNullable<PackageFile["status"]>, { readonly la
           <button type="button" [class.selected]="file.item.path === selected()" [attr.aria-current]="file.item.path === selected()" (click)="picked.emit(file.item)">
             <app-icon [name]="file.name.endsWith('.md') ? 'description' : 'code'" />
             <span class="path">{{ file.name }}</span>
-            @if (changes[file.item.status ?? "unchanged"]; as change) {
-              <span [class]="change.badge">{{ change.label }}</span>
-            }
+
             <span class="size">{{ size(file.item) }}</span>
           </button>
         </li>
@@ -92,7 +82,6 @@ const changes: Readonly<Record<NonNullable<PackageFile["status"]>, { readonly la
   `
 })
 export class FileBranch {
-  protected readonly changes = changes;
   public readonly node = input.required<FileTree<PackageFile>>();
   public readonly selected = input<string>();
   public readonly picked = output<PackageFile>();
@@ -122,9 +111,7 @@ export class FileBranch {
         <section class="preview" aria-label="Preview">
           <p class="visually-hidden" aria-live="polite">{{ selected()?.path }}</p>
           @if (selected(); as file) {
-            @if (file.status === "removed") {
-              <p class="muted">This file is removed in this version.</p>
-            } @else if (file.size > previewLimit) {
+            @if (file.size > previewLimit) {
               <p class="muted">This file is too large to preview. <a [href]="download(file)" download>Download it</a>.</p>
             } @else if (content.isLoading()) {
               <mat-progress-bar mode="indeterminate" aria-label="Loading file" />
@@ -205,7 +192,7 @@ export class FileViewer {
   protected readonly content = resource({
     params: () => {
       const file = this.selected();
-      return file === undefined || file.size > previewLimit || file.status === "removed" ? undefined : { source: this.source(), path: file.path };
+      return file === undefined || file.size > previewLimit ? undefined : { source: this.source(), path: file.path };
     },
     loader: ({ params }) => this.api.fileText(params.source, params.path)
   });

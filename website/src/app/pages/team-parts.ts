@@ -182,7 +182,7 @@ export class TeamGroups {
   public readonly groups = input.required<readonly GroupBinding[]>();
   public readonly manage = input.required<boolean>();
   public readonly busy = input.required<boolean>();
-  public readonly bind = output<GroupBinding>();
+  public readonly bind = output<Pick<GroupBinding, "group" | "role">>();
   public readonly unbind = output<string>();
 
   protected readonly roles = roles;

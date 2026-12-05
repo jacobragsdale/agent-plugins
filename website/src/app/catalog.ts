@@ -133,7 +133,7 @@ export function searchPackages(packages: readonly CatalogPackage[], section: Sec
     .filter(
       (item) =>
         inSection(item, section) &&
-        (query.deprecated || item.deprecated === null || item.deprecated === undefined) &&
+        (query.deprecated || item.deprecated === null) &&
         (query.transport === null || transportsOf(item).includes(query.transport)) &&
         (query.tag === null || item.tags.includes(query.tag)) &&
         (query.team === null || item.namespace === query.team) &&
@@ -267,7 +267,11 @@ export function recommended(catalog: {
  * The folder a Git-managed package is published from, in the repository's own web view: GitHub and Gitea
  * use `/tree/<branch>/<path>`, GitLab `/-/tree/...`, Azure DevOps `?path=&version=GB<branch>`.
  */
-export function repoFolderUrl(provenance: Pick<Provenance, "sourceRepoUrl" | "sourceBranch" | "sourcePath">): string {
+export function repoFolderUrl(provenance: Pick<Provenance, "sourceRepoUrl" | "sourceBranch" | "sourcePath">): string | null {
+  if (provenance.sourceRepoUrl === null || provenance.sourceRepoUrl === "") {
+    return null;
+  }
+
   const repo = provenance.sourceRepoUrl.replace(/\.git$/u, "").replace(/\/+$/u, "");
   const branch = provenance.sourceBranch ?? "";
   const path = (provenance.sourcePath ?? "").replace(/^\/+|\/+$/gu, "");

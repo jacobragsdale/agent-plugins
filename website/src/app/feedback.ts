@@ -24,11 +24,7 @@ export function appName(app: string): string {
 }
 
 /** What the CLI attached, as label and value pairs, leaving out what it didn't say. */
-export function contextFacts(context: FeedbackContext | null | undefined): { readonly label: string; readonly value: string }[] {
-  if (context === null || context === undefined) {
-    return [];
-  }
-
+export function contextFacts(context: FeedbackContext): { readonly label: string; readonly value: string }[] {
   const test = context.mcpTest ?? null;
   const testResult =
     test === null
@@ -82,14 +78,14 @@ export function feedbackMarkdown(item: Feedback, packageId: string, pageUrl: str
   const firstLine = item.text.trim().split(/\r?\n/u)[0] ?? "";
   const title = firstLine.length > 72 ? `${firstLine.slice(0, 71)}…` : firstLine;
   const facts = contextFacts(item.context);
-  const from = item.displayName ?? item.account ?? null;
+  const from = item.submittedByName === "" ? item.submittedBy : item.submittedByName;
   const lines = [
     `## ${feedbackKindLabels[item.kind]}: ${title}`,
     "",
     quote(item.text),
     "",
     `- Package: \`${packageId}\``,
-    `- Feedback #${String(item.id)}, ${item.createdAt.slice(0, 10)}${from === null ? "" : ` from ${from}`}`,
+    `- Feedback #${String(item.id)}, ${item.createdAt.slice(0, 10)} from ${from}`,
     ...(pageUrl === null ? [] : [`- ${pageUrl}`]),
     ...(facts.length === 0 ? [] : ["", "| | |", "| --- | --- |", ...facts.map((fact) => `| ${fact.label} | ${cell(fact.value)} |`)])
   ];

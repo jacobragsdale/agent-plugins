@@ -164,7 +164,7 @@ export class TeamPage {
     runTask(this.act(() => this.api.setMemberRole(this.ns(), change.member.account, change.role), `${change.member.displayName} is a ${roleLabels[change.role].toLowerCase()} now.`));
   }
 
-  protected bind(binding: GroupBinding): void {
+  protected bind(binding: Pick<GroupBinding, "group" | "role">): void {
     runTask(this.act(() => this.api.bindGroup(this.ns(), binding.group, binding.role), `Everyone in ${binding.group} is a ${roleLabels[binding.role].toLowerCase()} now.`));
   }
 

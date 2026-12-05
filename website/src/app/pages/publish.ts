@@ -113,7 +113,7 @@ export class PublishPage {
   private readonly liveSkill = resource({
     params: () => {
       const detail = this.existingDetail();
-      const live = detail?.liveVersion ?? null;
+      const live = detail?.version ?? null;
       return this.edit() === "true" && detail !== undefined && live !== null ? { files: versionFiles(detail.namespace, detail.packageId, live) } : undefined;
     },
     loader: async ({ params }) => {
@@ -125,7 +125,7 @@ export class PublishPage {
   private readonly liveFiles = resource({
     params: () => {
       const detail = this.existingDetail();
-      const live = detail?.liveVersion ?? null;
+      const live = detail?.version ?? null;
       return this.mode() === "upload" && detail !== undefined && live !== null ? { files: versionFiles(detail.namespace, detail.packageId, live) } : undefined;
     },
     loader: ({ params }) => this.api.files(params.files)

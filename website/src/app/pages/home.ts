@@ -150,7 +150,7 @@ export class HomePage {
 
   /** The catalog needs a signed-in caller; without one the page simply has nothing to show. */
   private readonly catalog = resource({ loader: () => this.api.catalog() });
-  private readonly live = computed(() => (this.catalog.hasValue() ? this.catalog.value().packages.filter((item) => item.deprecated === null || item.deprecated === undefined) : []));
+  private readonly live = computed(() => (this.catalog.hasValue() ? this.catalog.value().packages.filter((item) => item.deprecated === null) : []));
   /** The caller's teams' starter kits, then the onboarding bundle: "Recommended for your team — Install all". */
   protected readonly kits = computed(() => (this.catalog.hasValue() ? recommended(this.catalog.value()) : []));
   /** Packages someone shared with the caller by name, a team, or a group; newest first. */

@@ -57,7 +57,7 @@ export function trustCopy(tier: TrustTier | null | undefined, servers: readonly 
     return null;
   }
 
-  const urls = [...new Set(servers.flatMap((server) => (server.transport === "stdio" || server.url === null || server.url === undefined ? [] : [server.url])))];
+  const urls = [...new Set(servers.flatMap((server) => (server.transport === "stdio" || server.url === null ? [] : [server.url])))];
   const commands = servers.filter((server) => server.transport === "stdio").map(command);
   switch (resolved) {
     case "internal-remote":
