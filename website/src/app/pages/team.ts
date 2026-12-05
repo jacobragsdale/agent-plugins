@@ -1,94 +1,72 @@
-import { Component, computed, inject, input, output, resource, signal } from "@angular/core";
+import { Component, computed, inject, input, resource, signal } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
 import { MatDialog } from "@angular/material/dialog";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { Member, Team } from "../api";
+import type { GroupBinding, Member, Team } from "../api";
 import { Api, ApiError } from "../api";
 import { Session } from "../session";
 import { prompt } from "../shared/dialogs";
+import type { InboxItem } from "../shared/feedback-inbox";
+import { FeedbackInbox } from "../shared/feedback-inbox";
 import { Icon } from "../shared/icon";
 import type { Picked } from "../shared/people-picker";
-import { PeoplePicker } from "../shared/people-picker";
 import { share } from "../shared/share-dialog";
 import { runTask } from "../shared/tasks";
+import type { RoleChange } from "./team-parts";
+import { roleLabels, TeamGroups, TeamMembers, TeamStarterKit } from "./team-parts";
 
-/** Who is on the team; owners add people, make owners, and remove them. */
+/** At most this many of the team's packages are asked for feedback, newest first. */
+const feedbackPackages = 40;
+
+/** Feedback on every package the team publishes, for its publishers. */
 @Component({
-  selector: "app-team-members",
-  imports: [MatButtonModule, Icon, PeoplePicker],
+  selector: "app-team-feedback",
+  imports: [FeedbackInbox],
   template: `
-    <h2>Members ({{ team().members.length }})</h2>
-    @if (manage()) {
-      <app-people-picker label="Add people" (picked)="add.emit($event)" />
-    }
-    <ul>
-      @for (member of team().members; track member.account) {
-        <li>
-          <app-icon name="person" />
-          <span class="grow">
-            {{ member.displayName }} <span class="muted">{{ member.account }}</span>
-            @if (member.role === "owner") {
-              <span class="badge team">Owner</span>
-            }
-          </span>
-          @if (isYou(member)) {
-            @if (!(member.role === "owner" && lastOwner())) {
-              <button mat-button type="button" [disabled]="busy()" (click)="leave.emit()">Leave team</button>
-            }
-          } @else if (manage()) {
-            <button mat-button type="button" [disabled]="busy()" (click)="setOwner.emit(member)">{{ member.role === "owner" ? "Remove as owner" : "Make owner" }}</button>
-            <button mat-button type="button" class="danger" [disabled]="busy()" (click)="remove.emit(member)">Remove</button>
-          }
-        </li>
-      }
-    </ul>
+    <h2>Feedback</h2>
+    <app-feedback-inbox [items]="items()" [canResolve]="true" [showPackage]="true" (changed)="changed()" />
   `,
   styles: `
-    ul {
-      list-style: none;
+    h2 {
       margin: 0;
-      padding: 0;
-    }
-    li {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.5rem 0;
-      border-bottom: var(--border);
-    }
-    .grow {
-      flex: 1 1 16rem;
     }
   `,
   host: { class: "card stack" }
 })
-export class TeamMembers {
-  public readonly team = input.required<Team>();
-  public readonly busy = input.required<boolean>();
-  /** The signed-in account, whose row offers Leave instead. */
-  public readonly you = input.required<string>();
-  public readonly add = output<Picked>();
-  /** Flips the member's owner flag. */
-  public readonly setOwner = output<Member>();
-  public readonly remove = output<Member>();
-  public readonly leave = output();
+export class TeamFeedback {
+  public readonly ns = input.required<string>();
 
-  protected readonly manage = computed(() => this.team().role !== "member");
-  /** A team keeps at least one owner, so the only one can't leave until they make someone else an owner. */
-  protected readonly lastOwner = computed(() => this.team().members.filter((member) => member.role === "owner").length === 1);
+  private readonly api = inject(Api);
+  private readonly session = inject(Session);
 
-  protected isYou(member: Member): boolean {
-    return member.account.toLowerCase() === this.you().toLowerCase();
+  private readonly inbox = resource({
+    params: () => ({ ns: this.ns() }),
+    loader: async ({ params }): Promise<readonly InboxItem[]> => {
+      const catalog = await this.api.catalog();
+      const packages = catalog.packages
+        .filter((item) => item.namespace === params.ns)
+        .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+        .slice(0, feedbackPackages);
+      // A package whose feedback won't load leaves the others readable.
+      const lists = await Promise.all(packages.map(async (item) => this.api.feedback(item.namespace, item.packageId).catch(() => [])));
+      return packages.flatMap((item, index) => (lists[index] ?? []).map((feedback) => ({ feedback, packageId: item.id, packageName: item.name, gitManaged: item.provenance?.managedByGit === true })));
+    }
+  });
+
+  protected readonly items = computed(() => (this.inbox.hasValue() ? this.inbox.value() : []));
+
+  protected changed(): void {
+    this.inbox.reload();
+    runTask(this.session.refreshMe());
   }
 }
 
-/** One team: who is on it and who can see its skills. */
+/** One team: its members and their roles, directory groups, starter kit, feedback, and CI. */
 @Component({
   selector: "app-team",
-  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, TeamMembers],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, TeamMembers, TeamGroups, TeamStarterKit, TeamFeedback],
   template: `
     <div class="page stack narrow">
       <a class="back" routerLink="/teams"><app-icon name="arrowBack" />Teams</a>
@@ -97,33 +75,32 @@ export class TeamMembers {
         <div class="page-head">
           <div>
             <h1>{{ current.displayName }}</h1>
-            <p class="meta">{{ current.namespace }} · {{ current.visibility === "private" ? "Private" : "Everyone can see its skills" }} · {{ roles[current.role] }}</p>
+            <p class="meta">{{ current.namespace }} · {{ current.visibility === "private" ? "Private" : "Everyone can see what it publishes" }} · {{ yourRole() }}</p>
           </div>
-          <a mat-button routerLink="/skills" [queryParams]="{ team: current.namespace }">See its skills</a>
-          <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Publish a skill here</a>
+          <a mat-button routerLink="/skills" [queryParams]="{ team: current.namespace }">Its skills</a>
+          <a mat-button routerLink="/mcp" [queryParams]="{ team: current.namespace }">Its MCP servers</a>
+          @if (canPublish()) {
+            <a mat-stroked-button [routerLink]="['/teams', current.namespace, 'ci']"><app-icon name="code" />CI settings</a>
+          }
         </div>
 
-        <app-team-members
-          [team]="current"
-          [busy]="busy()"
-          [you]="you()"
-          (add)="add($event)"
-          (setOwner)="setOwner($event, $event.role !== 'owner')"
-          (remove)="remove($event)"
-          (leave)="leave(current)"
-        />
+        <app-team-starter-kit [bundles]="teamBundles()" [current]="current.starterKit ?? null" [manage]="canManage()" [busy]="busy()" (changed)="setStarterKit($event)" />
+        <app-team-members [team]="current" [busy]="busy()" [you]="you()" (add)="add($event)" (setRole)="setRole($event)" (remove)="remove($event)" (leave)="leave(current)" />
+        <app-team-groups [groups]="current.groups" [manage]="canManage()" [busy]="busy()" (bind)="bind($event)" (unbind)="unbind($event)" />
+        @if (canPublish()) {
+          <app-team-feedback [ns]="current.namespace" />
+        }
         @if (canManage()) {
           <section class="card stack">
             <h2>Settings</h2>
             <div class="row">
-              <button mat-stroked-button type="button" [disabled]="busy()" (click)="shareSpace(current)"><app-icon name="share" />Who can see its skills</button>
+              <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Publish a skill here</a>
+              <button mat-stroked-button type="button" [disabled]="busy()" (click)="shareSpace(current)"><app-icon name="share" />Who can see what it publishes</button>
               <button mat-stroked-button type="button" [disabled]="busy()" (click)="rename(current)"><app-icon name="edit" />Rename</button>
               <span class="spacer"></span>
               <button mat-button type="button" class="danger" [disabled]="busy()" (click)="remove(null)"><app-icon name="delete" />Delete team</button>
             </div>
-            <p class="muted">
-              {{ session.isAdmin() ? "As an admin you can delete it with its skills: they are removed from every PC first." : "A team can be deleted once it has no skills or bundles left." }}
-            </p>
+            <p class="muted">{{ deleteNote() }}</p>
           </section>
         }
       } @else if (team.error(); as error) {
@@ -152,10 +129,22 @@ export class TeamPage {
   private readonly router = inject(Router);
 
   protected readonly team = resource({ params: () => ({ ns: this.ns() }), loader: ({ params }) => this.api.team(params.ns) });
+  protected readonly catalog = resource({ loader: () => this.api.catalog() });
   protected readonly busy = signal(false);
-  protected readonly canManage = computed(() => this.team.hasValue() && this.team.value().role !== "member");
+  private readonly role = computed(() => (this.team.hasValue() ? this.team.value().role : "member"));
+  protected readonly canManage = computed(() => this.role() === "owner" || this.role() === "admin");
+  protected readonly canPublish = computed(() => this.role() !== "member");
+  protected readonly yourRole = computed(() => {
+    const role = this.role();
+    return role === "admin" ? "You're an admin" : `You're ${role === "owner" ? "an" : "a"} ${roleLabels[role].toLowerCase()}`;
+  });
+  protected readonly teamBundles = computed(() => (this.catalog.hasValue() ? this.catalog.value().bundles.filter((bundle) => bundle.namespace === this.ns()) : []));
   protected readonly you = computed(() => this.session.me()?.account ?? "");
-  protected readonly roles = { owner: "You're an owner", publisher: "You're a publisher", member: "You're a member", admin: "You're an admin" } as const;
+  protected readonly deleteNote = computed(() =>
+    this.session.isAdmin()
+      ? "As an admin you can delete it with everything it publishes: that is removed from every PC first."
+      : "A team can be deleted once it publishes nothing and has no bundles left."
+  );
 
   protected status(error: unknown): number {
     return ApiError.from(error).status;
@@ -167,14 +156,24 @@ export class TeamPage {
 
   protected add(picked: Picked): void {
     if (picked.kind === "user") {
-      runTask(this.act(async () => this.api.setMemberRole(this.ns(), picked.account, "member"), `${picked.displayName} is on the team.`));
+      runTask(this.act(() => this.api.setMemberRole(this.ns(), picked.account, "member"), `${picked.displayName} is on the team.`));
     }
   }
 
-  protected setOwner(member: Member, owner: boolean): void {
-    runTask(
-      this.act(async () => this.api.setMemberRole(this.ns(), member.account, owner ? "owner" : "member"), owner ? `${member.displayName} is an owner now.` : `${member.displayName} is a member now.`)
-    );
+  protected setRole(change: RoleChange): void {
+    runTask(this.act(() => this.api.setMemberRole(this.ns(), change.member.account, change.role), `${change.member.displayName} is a ${roleLabels[change.role].toLowerCase()} now.`));
+  }
+
+  protected bind(binding: GroupBinding): void {
+    runTask(this.act(() => this.api.bindGroup(this.ns(), binding.group, binding.role), `Everyone in ${binding.group} is a ${roleLabels[binding.role].toLowerCase()} now.`));
+  }
+
+  protected unbind(group: string): void {
+    runTask(this.act(() => this.api.unbindGroup(this.ns(), group), `${group} no longer gives a role here.`));
+  }
+
+  protected setStarterKit(bundle: string | null): void {
+    runTask(this.act(() => this.api.setStarterKit(this.ns(), bundle), bundle === null ? "No starter kit." : "Members see the starter kit first now."));
   }
 
   /** Removes a member, or with null deletes the whole team. */
@@ -197,7 +196,7 @@ export class TeamPage {
   private async confirmRemove(member: Member): Promise<void> {
     const confirmed = await prompt(this.dialog, {
       title: `Remove ${member.displayName}?`,
-      message: "They can no longer publish here. If the team's skills are private, they stop seeing them too.",
+      message: "They can no longer publish here. If the team keeps things private, they stop seeing them too, unless a directory group still includes them.",
       confirm: "Remove",
       danger: true
     });
@@ -228,7 +227,7 @@ export class TeamPage {
     const confirmed = await prompt(this.dialog, {
       title: "Delete this team?",
       message: this.session.isAdmin()
-        ? "Its skills are removed from every PC, and its members and settings are deleted. This can't be undone."
+        ? "Everything it publishes is removed from every PC, and its members and settings are deleted. This can't be undone."
         : "Its members and settings are removed. This can't be undone.",
       confirm: "Delete",
       danger: true
@@ -241,7 +240,7 @@ export class TeamPage {
 
   private async openShare(team: Team): Promise<void> {
     if (await share(this.dialog, { namespace: team.namespace, label: `everything in ${team.displayName}`, spaceName: team.displayName, owners: `members of ${team.displayName}` })) {
-      this.snackBar.open("Saved. A skill's own setting still wins over the team's.", undefined, { duration: 5000 });
+      this.snackBar.open("Saved. A package's own setting still wins over the team's.", undefined, { duration: 5000 });
       this.team.reload();
     }
   }
@@ -249,7 +248,7 @@ export class TeamPage {
   private async askName(team: Team): Promise<void> {
     const name = await prompt(this.dialog, {
       title: "Rename the team",
-      message: "The new name shows everywhere the team's skills do. Its short name stays the same.",
+      message: "The new name shows everywhere the team's packages do. Its namespace stays the same.",
       confirm: "Rename",
       field: { label: "Team name", hint: "Up to 120 characters", required: true, single: true, value: team.displayName }
     });

@@ -30,6 +30,7 @@ export const routes: Routes = [
   { path: "bundles/new", title: "New bundle · Agent Plugins", loadComponent: () => import("./pages/bundle-edit").then((page) => page.BundleEditPage) },
   { path: "teams", title: "Teams · Agent Plugins", loadComponent: () => import("./pages/teams").then((page) => page.TeamsPage) },
   { path: "teams/:ns", title: "Team · Agent Plugins", loadComponent: () => import("./pages/team").then((page) => page.TeamPage) },
+  { path: "teams/:ns/ci", title: "CI settings · Agent Plugins", loadComponent: () => import("./pages/team-ci").then((page) => page.TeamCiPage) },
   { path: "publish", title: "Publish a skill · Agent Plugins", data: { mode: "new" }, canDeactivate: [confirmLeave], loadComponent: () => import("./pages/publish").then((page) => page.PublishPage) },
   { path: "publish/mcp", title: "Publish an MCP server · Agent Plugins", canDeactivate: [confirmLeave], loadComponent: () => import("./pages/mcp-publish").then((page) => page.McpPublishPage) },
   { path: "notifications", title: "Notifications · Agent Plugins", loadComponent: () => import("./pages/notifications").then((page) => page.NotificationsPage) },

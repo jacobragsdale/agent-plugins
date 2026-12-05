@@ -1,5 +1,6 @@
 import { Component, computed, effect, inject, input, linkedSignal, model, resource, signal } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
+import { MatCheckboxModule } from "@angular/material/checkbox";
 import { MatDialog } from "@angular/material/dialog";
 import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
@@ -7,7 +8,7 @@ import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatRadioModule } from "@angular/material/radio";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
-import type { CatalogPackage } from "../api";
+import type { AccessWarning, CatalogPackage } from "../api";
 import { Api, ApiError } from "../api";
 import { idPattern, slugify } from "../format";
 import { Session } from "../session";
@@ -87,12 +88,12 @@ export class BundleIdentity {
   }
 }
 
-/** The bundle's skills, and a search over every skill the person can see to add more. */
+/** The bundle's items, and a search over every skill and MCP server the person can see to add more. */
 @Component({
   selector: "app-bundle-members",
   imports: [MatButtonModule, MatFormFieldModule, MatInputModule, Icon],
   template: `
-    <h2>Skills in this bundle ({{ members().length }})</h2>
+    <h2>In this bundle ({{ members().length }})</h2>
     <ul>
       @for (member of chosen(); track member.id) {
         <li>
@@ -102,11 +103,11 @@ export class BundleIdentity {
           <button mat-icon-button type="button" [attr.aria-label]="'Remove ' + member.name" (click)="remove(member.id)"><app-icon name="close" /></button>
         </li>
       } @empty {
-        <li class="muted">Add at least one skill below.</li>
+        <li class="muted">Add at least one skill or MCP server below.</li>
       }
     </ul>
     <mat-form-field appearance="outline" subscriptSizing="dynamic">
-      <mat-label>Find skills to add</mat-label>
+      <mat-label>Find skills and MCP servers to add</mat-label>
       <app-icon matPrefix name="search" class="prefix" />
       <input matInput type="search" placeholder="Meeting notes, code review…" [value]="query()" (input)="query.set(text($event))" />
     </mat-form-field>
@@ -119,7 +120,7 @@ export class BundleIdentity {
           <button mat-button type="button" [disabled]="members().length >= maxMembers" (click)="add(item.id)"><app-icon name="add" />Add</button>
         </li>
       } @empty {
-        <li class="muted">{{ query().trim().length > 0 ? "Nothing matches." : "Type to search every skill you can see." }}</li>
+        <li class="muted">{{ query().trim().length > 0 ? "Nothing matches." : "Type to search every skill and MCP server you can see." }}</li>
       }
     </ul>
   `,
@@ -183,15 +184,48 @@ export class BundleMembers {
   }
 }
 
-/** Makes or changes a bundle: a name, a space, and skills that already exist (anyone's). */
+/** Private items people who get the bundle couldn't install, and the option to let them. */
+@Component({
+  selector: "app-bundle-access",
+  imports: [MatCheckboxModule],
+  template: `
+    @if (warnings().length > 0) {
+      <div class="notice stack" role="status">
+        <strong>Not everyone who sees this bundle can install all of it.</strong>
+        <ul>
+          @for (warning of warnings(); track warning.member) {
+            <li>
+              <code>{{ warning.member }}</code
+              >: {{ warning.reason }}
+            </li>
+          }
+        </ul>
+        <mat-checkbox [checked]="grant()" (change)="grant.set($event.checked)">Grant access to included team items</mat-checkbox>
+        <p class="muted">Lets everyone who can see the bundle install your team's private items in it. Another team's items stay theirs to share.</p>
+      </div>
+    }
+  `,
+  styles: `
+    ul,
+    p {
+      margin: 0;
+    }
+  `
+})
+export class BundleAccess {
+  public readonly warnings = input.required<readonly AccessWarning[]>();
+  public readonly grant = model.required<boolean>();
+}
+
+/** Makes or changes a bundle: a name, a namespace, and skills and MCP servers that already exist (anyone's). */
 @Component({
   selector: "app-bundle-edit",
-  imports: [RouterLink, MatButtonModule, MatFormFieldModule, MatInputModule, MatProgressBarModule, Icon, BundleIdentity, BundleMembers],
+  imports: [RouterLink, MatButtonModule, MatFormFieldModule, MatInputModule, MatProgressBarModule, Icon, BundleIdentity, BundleMembers, BundleAccess],
   template: `
     <div class="page stack narrow">
       <header>
         <h1>{{ editing() ? "Edit bundle" : "New bundle" }}</h1>
-        <p class="lead">Group skills, yours or anyone's, so people can install them together.</p>
+        <p class="lead">Group skills and MCP servers, yours or anyone's, so people can install them together.</p>
       </header>
 
       @if (ready()) {
@@ -209,6 +243,7 @@ export class BundleMembers {
           </section>
 
           <app-bundle-members class="card stack" [packages]="packages()" [(members)]="members" />
+          <app-bundle-access [warnings]="warnings()" [(grant)]="grantTeamItems" />
 
           @if (problem(); as failure) {
             <p class="problem" role="alert">{{ failure }}</p>
@@ -261,6 +296,15 @@ export class BundleEditPage {
   protected readonly bundleId = linkedSignal(() => this.id() ?? slugify(this.name()));
   protected readonly saving = signal(false);
   protected readonly problem = signal<string | null>(null);
+  /** Let the bundle's audience install the items its own team keeps private. */
+  protected readonly grantTeamItems = signal(false);
+
+  /** Members the bundle's audience couldn't install, checked by the server as the list changes. */
+  protected readonly access = resource({
+    params: () => (this.members().length > 0 && this.space() !== "" && idPattern.test(this.bundleId()) ? { ns: this.space(), id: this.bundleId(), members: this.members() } : undefined),
+    loader: ({ params }) => this.api.bundleAccessCheck(params.ns, params.id, params.members)
+  });
+  protected readonly warnings = computed<readonly AccessWarning[]>(() => (this.access.hasValue() ? this.access.value().warnings : []));
 
   protected readonly ready = computed(() => this.mine.hasValue() && this.catalog.hasValue() && (!this.editing() || this.existing.hasValue()));
   protected readonly loadProblem = computed(() => {
@@ -313,7 +357,7 @@ export class BundleEditPage {
     try {
       const ns = this.space();
       const id = this.bundleId();
-      await this.api.saveBundle(ns, id, { name: this.name().trim(), description: this.description().trim(), members: this.members(), grantTeamItems: false });
+      await this.api.saveBundle(ns, id, { name: this.name().trim(), description: this.description().trim(), members: this.members(), grantTeamItems: this.grantTeamItems() });
       this.snackBar.open("Bundle saved.", undefined, { duration: 4000 });
       await this.router.navigate(["/b", ns, id]);
     } catch (error) {
@@ -324,7 +368,12 @@ export class BundleEditPage {
   }
 
   private async confirmDelete(): Promise<void> {
-    const confirmed = await prompt(this.dialog, { title: "Delete this bundle?", message: "The skills in it stay where they are, and nobody's installs change.", confirm: "Delete", danger: true });
+    const confirmed = await prompt(this.dialog, {
+      title: "Delete this bundle?",
+      message: "The skills and MCP servers in it stay where they are, and nobody's installs change.",
+      confirm: "Delete",
+      danger: true
+    });
     const ns = this.ns();
     const id = this.id();
     if (confirmed === undefined || ns === undefined || id === undefined) {
