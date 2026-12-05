@@ -41,9 +41,6 @@
 }
 
 <div class="row actions">
-  @if (canSuggest()) {
-    <a mat-button [routerLink]="['/p', item().namespace, item().packageId, 'suggest']"><app-icon name="edit" />Suggest a change</a>
-  }
   @if (canReport()) {
     <button mat-button type="button" (click)="report.emit('feedback')"><app-icon name="edit" />Tell the owners</button>
     <button mat-button type="button" class="report" (click)="report.emit('problem')"><app-icon name="flag" />Report a problem</button>

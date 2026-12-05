@@ -83,8 +83,8 @@ export class Account {
         @if (session.me(); as me) {
           <a routerLink="/mine" routerLinkActive="active" ariaCurrentWhenActive="page">
             My skills
-            @if (me.suggestionsWaiting + me.reportsWaiting > 0) {
-              <span class="count">{{ me.suggestionsWaiting + me.reportsWaiting }}<span class="visually-hidden"> suggestions and reports waiting for you</span></span>
+            @if (me.reportsWaiting > 0) {
+              <span class="count">{{ me.reportsWaiting }}<span class="visually-hidden"> reports waiting for you</span></span>
             }
           </a>
           <a routerLink="/teams" routerLinkActive="active" ariaCurrentWhenActive="page">Teams</a>

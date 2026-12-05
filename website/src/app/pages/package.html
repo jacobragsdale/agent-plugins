@@ -1,8 +1,6 @@
 <div class="page stack">
   <a class="back" routerLink="/browse"><app-icon name="arrowBack" />All skills</a>
 
-  <app-shared-banner [by]="shared()" what="this" />
-
   @if (detail.hasValue()) {
     @let item = detail.value();
     <app-package-header [item]="item" [kinds]="kinds()" />
@@ -41,16 +39,6 @@
             (purge)="purge($event)"
           />
         </mat-tab>
-        @if (owner() || suggestionRows().length > 0) {
-          <mat-tab [label]="waiting() > 0 ? 'Suggestions (' + waiting() + ')' : 'Suggestions'">
-            <div class="tab">
-              <p class="muted">
-                {{ owner() ? "Changes other people suggested. Open one to read it, then publish it or say why not." : "Changes you suggested, and what the owners decided." }}
-              </p>
-              <app-suggestion-list [suggestions]="suggestionRows()" empty="Nobody has suggested a change yet." />
-            </div>
-          </mat-tab>
-        }
         @if (owner()) {
           <mat-tab label="Reports">
             <app-package-reports [ns]="ns()" [pkg]="pkg()" (changed)="session.refreshMe()" />
@@ -63,7 +51,7 @@
         }
       </mat-tab-group>
 
-      <app-package-side [item]="item" [version]="shownVersion()" [skills]="packSkills()" [canReport]="canReport()" [canSuggest]="canSuggest()" (report)="report($event)" />
+      <app-package-side [item]="item" [version]="shownVersion()" [skills]="packSkills()" [canReport]="canReport()" (report)="report($event)" />
     </div>
   } @else if (loadProblem(); as problem) {
     <div class="card">

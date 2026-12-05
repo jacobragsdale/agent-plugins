@@ -9,7 +9,7 @@ import { Markdown, withoutFrontmatter } from "./markdown";
 
 const previewLimit = 1024 * 1024;
 
-/** How a suggested file differs from the live version; unchanged files carry no badge. */
+/** How a file differs from the live version, where the server marks it; unchanged files carry no badge. */
 const changes: Readonly<Record<NonNullable<PackageFile["status"]>, { readonly label: string; readonly badge: string } | null>> = {
   added: { label: "New", badge: "badge live" },
   changed: { label: "Changed", badge: "badge pending" },
@@ -102,7 +102,7 @@ export class FileBranch {
   }
 }
 
-/** Lists a version's (or a suggestion's) files and previews the selected one: Markdown rendered, anything else as text. */
+/** Lists a version's files and previews the selected one: Markdown rendered, anything else as text. */
 @Component({
   selector: "app-file-viewer",
   imports: [MatProgressBarModule, Icon, Markdown, FileBranch],
@@ -123,7 +123,7 @@ export class FileBranch {
           <p class="visually-hidden" aria-live="polite">{{ selected()?.path }}</p>
           @if (selected(); as file) {
             @if (file.status === "removed") {
-              <p class="muted">This file is removed in this suggestion.</p>
+              <p class="muted">This file is removed in this version.</p>
             } @else if (file.size > previewLimit) {
               <p class="muted">This file is too large to preview. <a [href]="download(file)" download>Download it</a>.</p>
             } @else if (content.isLoading()) {
@@ -186,7 +186,7 @@ export class FileBranch {
   `
 })
 export class FileViewer {
-  /** `versionFiles(…)` or `suggestionFiles(…)`. */
+  /** `versionFiles(…)`. */
   public readonly source = input.required<string>();
 
   protected readonly previewLimit = previewLimit;

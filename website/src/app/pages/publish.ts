@@ -7,7 +7,7 @@ import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { Router, RouterLink } from "@angular/router";
 import type { PublishForm, Visibility } from "../api";
-import { Api, ApiError, archiveUrl, versionFiles } from "../api";
+import { Api, ApiError, versionFiles } from "../api";
 import type { Bump } from "../format";
 import { filesWritingDrops, idPattern, nextVersion, packageIdFor, parseSkillMd, skillMd, slugify } from "../format";
 import { Session } from "../session";
@@ -16,12 +16,11 @@ import { runTask } from "../shared/tasks";
 import type { Picked } from "./publish-parts";
 import { describeUpload, FileChanges, pickedArchive, Problem, PublishTarget, SkillEditor, UploadPicker, VersionFields } from "./publish-parts";
 
-type Mode = "new" | "upload" | "suggest";
+type Mode = "new" | "upload";
 
 const headings: Readonly<Record<Mode, readonly [string, string]>> = {
   new: ["Share a skill", "Write it here, or upload a skill folder or zip. You choose who can install it."],
-  upload: ["New version", "The files you upload replace the current version when you publish."],
-  suggest: ["Suggest a change", "Upload your improved files. The owners decide whether to publish them."]
+  upload: ["New version", "The files you upload replace the current version when you publish."]
 };
 
 type Source = "write" | "upload";
@@ -82,8 +81,6 @@ export class PublishPage {
   protected readonly idOverride = signal<string | null>(null);
   protected readonly bump = signal<Bump>("patch");
   protected readonly changelog = signal("");
-  /** Why a suggestion is worth publishing, for the owners. */
-  protected readonly message = signal("");
   protected readonly tags = signal("");
   protected readonly picked = signal<readonly Picked[]>([]);
   protected readonly uploadTitle = signal("");
@@ -98,7 +95,6 @@ export class PublishPage {
       label: `${space.lane === "personal" ? "My space" : space.displayName} · ${space.visibility === "private" ? "private" : "everyone can see it"}`
     }))
   );
-  protected readonly suggesting = computed(() => this.mode() === "suggest");
 
   // A failed load keeps its error in the resource and shows it through the problem notice;
   // reading value() from an errored resource throws, so everything else reads these.
@@ -113,12 +109,6 @@ export class PublishPage {
 
   protected readonly lead = computed(() => headings[this.mode()][1]);
   protected readonly packageId = computed(() => this.pkg() ?? this.idOverride() ?? packageIdFor(this.title(), this.space()));
-  /** Where the suggester can get the files they are improving. */
-  protected readonly currentFiles = computed(() => {
-    const live = this.existingDetail()?.liveVersion;
-    return live === null || live === undefined ? null : archiveUrl(this.space(), this.packageId(), live);
-  });
-
   /** The live SKILL.md, read once to fill in the editor for a new version. */
   private readonly liveSkill = resource({
     params: () => {
@@ -218,12 +208,12 @@ export class PublishPage {
       return "Sending…";
     }
 
-    return this.suggesting() ? "Send suggestion" : `Publish version ${this.version()}`;
+    return `Publish version ${this.version()}`;
   });
 
   /** What the editor still needs, so a disabled Publish says why. */
   protected readonly missing = computed(() => {
-    if (this.source() !== "write" || this.suggesting()) {
+    if (this.source() !== "write") {
       return [];
     }
 
@@ -249,8 +239,7 @@ export class PublishPage {
       this.files().length > 0 &&
       this.writeDrops().length === 0 &&
       describeUpload(this.files())?.usable === true &&
-      (this.mode() === "new" ? this.uploadTitle().trim().length > 0 : this.existing.hasValue()) &&
-      (!this.suggesting() || this.message().trim().length > 0)
+      (this.mode() === "new" ? this.uploadTitle().trim().length > 0 : this.existing.hasValue())
   );
 
   constructor() {
@@ -292,26 +281,12 @@ export class PublishPage {
     }
   }
 
-  protected setMessage(event: Event): void {
-    if (event.target instanceof HTMLTextAreaElement) {
-      this.message.set(event.target.value);
-    }
-  }
-
   private async send(): Promise<void> {
     this.submitting.set(true);
     this.problem.set(null);
     try {
       const ns = this.space();
       const packageId = this.packageId();
-      if (this.suggesting()) {
-        const suggestion = await this.api.suggest(ns, packageId, this.message().trim(), this.form());
-        this.snackBar.open("Sent. The owners will take a look.", undefined, { duration: 6000 });
-        this.edited.set(false);
-        await this.router.navigate(["/suggestions", suggestion.id]);
-        return;
-      }
-
       const published = await this.api.publish(ns, packageId, this.form());
       const message = published.waitingForPublicReview
         ? `Published version ${published.version}. You and the people you share it with can use it now; everyone else sees it once an admin checks its MCP server.`

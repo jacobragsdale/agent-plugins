@@ -22,7 +22,7 @@ function text(event: Event): string {
   template: `
     <form class="card stack create" (submit)="create($event)">
       <h2>Create a team</h2>
-      <p class="muted">Everyone on a team can publish skills to its space. Send the invite link to bring colleagues in.</p>
+      <p class="muted">A team publishes skills and MCP servers together. Add colleagues by name, or bind a Windows group, once it exists.</p>
       <mat-form-field appearance="outline">
         <mat-label>Team name</mat-label>
         <input matInput maxlength="120" required placeholder="Data Engineering" [value]="displayName()" (input)="displayName.set(text($event))" />
@@ -112,7 +112,7 @@ export class CreateTeam {
   }
 }
 
-/** Your teams, and a new one: anyone can start a team and invite people with a link. */
+/** Your teams, and a new one: anyone can start a team and add people to it. */
 @Component({
   selector: "app-teams",
   imports: [RouterLink, MatProgressBarModule, Icon, CreateTeam],

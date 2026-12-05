@@ -13,17 +13,15 @@ import { InstallButton } from "../shared/install-button";
 import { LaneBadge } from "../shared/lane-badge";
 import { PackageCard } from "../shared/package-card";
 import { share, spaceWords } from "../shared/share-dialog";
-import { SharedBanner } from "../shared/shared-banner";
 import { runTask } from "../shared/tasks";
 
 /** A bundle: skills someone grouped so they install together, each still installable on its own. */
 @Component({
   selector: "app-bundle",
-  imports: [RouterLink, MatButtonModule, MatProgressBarModule, AccessBadge, Icon, InstallButton, LaneBadge, PackageCard, SharedBanner],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, AccessBadge, Icon, InstallButton, LaneBadge, PackageCard],
   template: `
     <div class="page stack">
       <a class="back" routerLink="/browse"><app-icon name="arrowBack" />All skills</a>
-      <app-shared-banner [by]="shared()" what="this bundle" />
       @if (bundle.hasValue()) {
         @let current = bundle.value();
         <header class="stack tight">
@@ -76,8 +74,6 @@ import { runTask } from "../shared/tasks";
 export class BundlePage {
   public readonly ns = input.required<string>();
   public readonly id = input.required<string>();
-  /** Who shared it, when the page was opened from a share link. */
-  public readonly shared = input<string>();
 
   private readonly api = inject(Api);
   private readonly session = inject(Session);

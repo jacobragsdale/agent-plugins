@@ -392,7 +392,7 @@ export class AuditLog {
   template: `
     <section class="stack">
       <h2>Blocked accounts</h2>
-      <p class="muted">A blocked account can't publish, suggest, share, create teams, or join through links, and its space is hidden from everyone but admins.</p>
+      <p class="muted">A blocked account can't publish, share, send feedback, or create teams, and its space is hidden from everyone but admins.</p>
       <form class="row" (submit)="block($event)">
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
           <mat-label>Account</mat-label>

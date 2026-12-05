@@ -15,15 +15,13 @@ import { Session } from "../session";
 import { BundleGrid } from "../shared/bundle-card";
 import { Icon } from "../shared/icon";
 import { PackageCard } from "../shared/package-card";
-import { SharedBanner } from "../shared/shared-banner";
 import { runTask } from "../shared/tasks";
 
-/** What narrowed the list: someone shared a space, or a team page asked for its skills. */
+/** What narrowed the list: a team page asked for its skills. */
 @Component({
   selector: "app-browse-scope",
-  imports: [RouterLink, SharedBanner],
+  imports: [RouterLink],
   template: `
-    <app-shared-banner [by]="shared()" what="these skills" />
     @if (space() !== undefined) {
       <p class="notice row">
         Showing {{ spaceName() }} only.
@@ -43,7 +41,6 @@ import { runTask } from "../shared/tasks";
   `
 })
 export class BrowseScope {
-  public readonly shared = input.required<string | undefined>();
   public readonly space = input.required<string | undefined>();
   public readonly spaceName = input.required<string | undefined>();
 }
@@ -135,7 +132,7 @@ export class BrowseResults {
         <a mat-button routerLink="/bundles/new"><app-icon name="layers" />New bundle</a>
       </div>
 
-      <app-browse-scope [shared]="shared()" [space]="space()" [spaceName]="spaceName()" />
+      <app-browse-scope [space]="space()" [spaceName]="spaceName()" />
 
       <div class="filters">
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="search">
@@ -217,8 +214,6 @@ export class BrowseResults {
 export class BrowsePage {
   /** One space's skills, when a link or a team page asked for them. */
   public readonly space = input<string>();
-  /** Who shared the space, when the page was opened from a share link. */
-  public readonly shared = input<string>();
   // The filters live in the query string, so Back and shared links keep them.
   public readonly q = input<string>();
   public readonly lane = input<string>();

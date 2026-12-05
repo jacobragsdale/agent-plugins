@@ -11,7 +11,7 @@ import { runTask } from "../shared/tasks";
 /** A full page means there may be older ones; the server answers 50 at a time. */
 const PAGE = 50;
 
-/** What happened to your skills, suggestions, reports, and teams, newest first; what the page shows is marked read. */
+/** What happened to your skills, MCP servers, feedback, reports, and teams, newest first; what the page shows is marked read. */
 @Component({
   selector: "app-notifications",
   imports: [RouterLink, MatButtonModule, MatProgressBarModule],
@@ -30,7 +30,7 @@ const PAGE = 50;
               <span class="muted when">{{ item.age }}</span>
             </li>
           } @empty {
-            <li class="muted">Nothing yet. Suggestions, answers to your reports, and news about your skills show up here.</li>
+            <li class="muted">Nothing yet. Feedback, answers to your reports, and news about your skills and MCP servers show up here.</li>
           }
         </ul>
         @if (olderError(); as error) {

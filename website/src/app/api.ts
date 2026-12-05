@@ -4,8 +4,9 @@ import type { Observable } from "rxjs";
 import { firstValueFrom } from "rxjs";
 import { z } from "zod";
 
-// Every response is parsed from `unknown` here; the portal and the API ship in one image, so an
-// unexpected field is a bug worth failing on (strict objects).
+// Every response is parsed from `unknown` here. The V2 contracts only ever add fields, so objects keep the
+// fields the portal reads and drop the rest: a server that adds a field never breaks a page, while a
+// missing or mistyped field still fails at this boundary.
 
 const timestamp = z.iso.datetime({ offset: true });
 const stringList = z.array(z.string()).readonly();
@@ -19,7 +20,7 @@ export const visibilitySchema = z.enum(["inherit", "public", "private"]);
 export type Visibility = z.infer<typeof visibilitySchema>;
 export const effectiveSchema = z.enum(["public", "private"]);
 
-const publisherSchema = z.strictObject({ account: z.string(), displayName: z.string() }).readonly();
+const publisherSchema = z.object({ account: z.string(), displayName: z.string() }).readonly();
 
 // Health is the first call every page makes, so a field a newer server adds must not break sign-in.
 export const healthSchema = z
@@ -28,7 +29,7 @@ export const healthSchema = z
 export type Health = z.infer<typeof healthSchema>;
 
 /** The desktop app's latest heartbeat: its version and the packages installed on that PC. */
-export const appSchema = z.strictObject({ version: z.string(), os: z.string(), lastSeenAt: timestamp, installed: stringList }).readonly();
+export const appSchema = z.object({ version: z.string(), os: z.string(), lastSeenAt: timestamp, installed: stringList }).readonly();
 export type AppInfo = z.infer<typeof appSchema>;
 
 export const meSchema = z
@@ -39,8 +40,7 @@ export const meSchema = z
     namespaces: stringList,
     admin: z.boolean(),
     groups: stringList,
-    teams: z.array(z.strictObject({ namespace: z.string(), displayName: z.string(), owner: z.boolean() }).readonly()).readonly(),
-    suggestionsWaiting: z.number().int(),
+    teams: z.array(z.object({ namespace: z.string(), displayName: z.string(), owner: z.boolean() }).readonly()).readonly(),
     reportsWaiting: z.number().int(),
     unreadNotifications: z.number().int(),
     app: appSchema.nullable()
@@ -92,7 +92,7 @@ export const indexBundleSchema = z
   .readonly();
 export type IndexBundle = z.infer<typeof indexBundleSchema>;
 
-export const indexSchema = z.strictObject({ generatedAt: timestamp, packages: z.array(indexPackageSchema).readonly(), bundles: z.array(indexBundleSchema).readonly(), revoked: stringList }).readonly();
+export const indexSchema = z.object({ generatedAt: timestamp, packages: z.array(indexPackageSchema).readonly(), bundles: z.array(indexBundleSchema).readonly(), revoked: stringList }).readonly();
 export type Index = z.infer<typeof indexSchema>;
 
 export const versionSchema = z
@@ -149,7 +149,7 @@ export const packageSchema = z
   .readonly();
 export type PackageDetail = z.infer<typeof packageSchema>;
 
-export const spaceSchema = z.strictObject({ namespace: z.string(), displayName: z.string(), lane: laneSchema, visibility: effectiveSchema, role: z.enum(["owner", "member"]) }).readonly();
+export const spaceSchema = z.object({ namespace: z.string(), displayName: z.string(), lane: laneSchema, visibility: effectiveSchema, role: z.enum(["owner", "member"]) }).readonly();
 export type Space = z.infer<typeof spaceSchema>;
 
 export const bundleSchema = z
@@ -172,49 +172,14 @@ export const bundleSchema = z
   .readonly();
 export type Bundle = z.infer<typeof bundleSchema>;
 
-export const suggestionStateSchema = z.enum(["pending", "accepted", "declined", "withdrawn"]);
-export type SuggestionState = z.infer<typeof suggestionStateSchema>;
-
-export const suggestionSchema = z
-  .strictObject({
-    id: z.number().int(),
-    target: z.string(),
-    namespace: z.string(),
-    packageId: z.string(),
-    name: z.string(),
-    baseVersion: z.string().nullable(),
-    liveVersion: z.string().nullable(),
-    message: z.string(),
-    suggestedBy: z.string(),
-    suggestedByName: z.string(),
-    suggestedAt: timestamp,
-    state: suggestionStateSchema,
-    decidedBy: z.string().nullable(),
-    decidedAt: timestamp.nullable(),
-    note: z.string().nullable(),
-    acceptedVersion: z.string().nullable(),
-    sizeBytes: z.number().int(),
-    componentKinds: stringList
-  })
-  .readonly();
-export type Suggestion = z.infer<typeof suggestionSchema>;
-const suggestionListSchema = z.array(suggestionSchema).readonly();
-
-export const mineSchema = z
-  .strictObject({
-    spaces: z.array(spaceSchema).readonly(),
-    packages: z.array(packageSchema).readonly(),
-    bundles: z.array(bundleSchema).readonly(),
-    suggestions: z.strictObject({ waiting: suggestionListSchema, yours: suggestionListSchema }).readonly()
-  })
-  .readonly();
+export const mineSchema = z.strictObject({ spaces: z.array(spaceSchema).readonly(), packages: z.array(packageSchema).readonly(), bundles: z.array(bundleSchema).readonly() }).readonly();
 export type Mine = z.infer<typeof mineSchema>;
 
 export const fileStatusSchema = z.enum(["added", "changed", "removed", "unchanged"]);
 export type FileStatus = z.infer<typeof fileStatusSchema>;
 
-/** A file of a version, or of a suggestion with how it differs from the live version. */
-export const packageFileSchema = z.strictObject({ path: z.string(), size: z.number().int(), status: fileStatusSchema.optional() }).readonly();
+/** A file of a version; `status` marks how it differs from the live version where the server says. */
+export const packageFileSchema = z.object({ path: z.string(), size: z.number().int(), status: fileStatusSchema.optional() }).readonly();
 export type PackageFile = z.infer<typeof packageFileSchema>;
 const fileListSchema = z.array(packageFileSchema).readonly();
 
@@ -243,7 +208,7 @@ export const dryRunSchema = z
     componentKinds: stringList,
     sizeBytes: z.number().int(),
     warnings: stringList,
-    files: z.array(z.strictObject({ path: z.string(), status: z.enum(["new", "changed", "removed", "same"]) }).readonly()).readonly()
+    files: z.array(z.object({ path: z.string(), status: z.enum(["new", "changed", "removed", "same"]) }).readonly()).readonly()
   })
   .readonly();
 export type DryRun = z.infer<typeof dryRunSchema>;
@@ -253,15 +218,15 @@ export const statsSchema = z
     id: z.string(),
     installs: z.number().int(),
     installedBase: z.number().int(),
-    installsByDay: z.array(z.strictObject({ day: z.iso.date(), count: z.number().int() }).readonly()).readonly(),
+    installsByDay: z.array(z.object({ day: z.iso.date(), count: z.number().int() }).readonly()).readonly(),
     agentMix: counts
   })
   .readonly();
 export type PackageStats = z.infer<typeof statsSchema>;
 
-const personSchema = z.strictObject({ account: z.string(), displayName: z.string() }).readonly();
+const personSchema = z.object({ account: z.string(), displayName: z.string() }).readonly();
 export type Person = z.infer<typeof personSchema>;
-const teamNameSchema = z.strictObject({ namespace: z.string(), displayName: z.string() }).readonly();
+const teamNameSchema = z.object({ namespace: z.string(), displayName: z.string() }).readonly();
 export type TeamName = z.infer<typeof teamNameSchema>;
 
 export const shareSchema = z
@@ -271,8 +236,7 @@ export const shareSchema = z
     effective: effectiveSchema,
     users: z.array(personSchema).readonly(),
     teams: z.array(teamNameSchema).readonly(),
-    groups: stringList,
-    link: z.string().nullable()
+    groups: stringList
   })
   .readonly();
 export type Share = z.infer<typeof shareSchema>;
@@ -285,31 +249,18 @@ export interface ShareUpdate {
   readonly groups: readonly string[];
 }
 
-const linkSchema = z.strictObject({ link: z.string() }).readonly();
-
 export const teamRoleSchema = z.enum(["owner", "member", "admin"]);
-export const teamSummarySchema = z.strictObject({ namespace: z.string(), displayName: z.string(), visibility: effectiveSchema, role: teamRoleSchema, memberCount: z.number().int() }).readonly();
+export const teamSummarySchema = z.object({ namespace: z.string(), displayName: z.string(), visibility: effectiveSchema, role: teamRoleSchema, memberCount: z.number().int() }).readonly();
 export type TeamSummary = z.infer<typeof teamSummarySchema>;
 
-export const memberSchema = z.strictObject({ account: z.string(), displayName: z.string(), owner: z.boolean(), joinedAt: timestamp }).readonly();
+export const memberSchema = z.object({ account: z.string(), displayName: z.string(), owner: z.boolean(), joinedAt: timestamp }).readonly();
 export type Member = z.infer<typeof memberSchema>;
 
-export const teamSchema = z
-  .strictObject({ namespace: z.string(), displayName: z.string(), visibility: effectiveSchema, role: teamRoleSchema, members: z.array(memberSchema).readonly(), invite: z.string().nullable() })
-  .readonly();
+export const teamSchema = z.strictObject({ namespace: z.string(), displayName: z.string(), visibility: effectiveSchema, role: teamRoleSchema, members: z.array(memberSchema).readonly() }).readonly();
 export type Team = z.infer<typeof teamSchema>;
 
-export const directorySchema = z.strictObject({ people: z.array(personSchema).readonly(), teams: z.array(teamNameSchema).readonly() }).readonly();
+export const directorySchema = z.object({ people: z.array(personSchema).readonly(), teams: z.array(teamNameSchema).readonly() }).readonly();
 export type Directory = z.infer<typeof directorySchema>;
-
-export const linkPreviewSchema = z
-  .strictObject({ kind: z.enum(["invite", "share"]), targetKind: z.enum(["team", "space", "package", "bundle"]), target: z.string(), name: z.string(), by: z.string() })
-  .readonly();
-export type LinkPreview = z.infer<typeof linkPreviewSchema>;
-export const linkResultSchema = z
-  .strictObject({ kind: z.enum(["invite", "share"]), targetKind: z.enum(["team", "space", "package", "bundle"]), target: z.string(), name: z.string(), by: z.string(), changed: z.boolean() })
-  .readonly();
-export type LinkResult = z.infer<typeof linkResultSchema>;
 
 /** A package with an MCP server that everyone could see, waiting for an admin first. */
 export const publicReviewSchema = z
@@ -354,21 +305,21 @@ const reportListSchema = z.array(reportSchema).readonly();
 
 export const summarySchema = z
   .strictObject({
-    activeUsers: z.strictObject({ day: z.number().int(), week: z.number().int(), month: z.number().int() }).readonly(),
+    activeUsers: z.object({ day: z.number().int(), week: z.number().int(), month: z.number().int() }).readonly(),
     publishers: z.number().int(),
     packages: z.number().int(),
     clientVersions: counts,
     agentMix: counts,
-    topPackages: z.array(z.strictObject({ id: z.string(), installedBase: z.number().int() }).readonly()).readonly(),
+    topPackages: z.array(z.object({ id: z.string(), installedBase: z.number().int() }).readonly()).readonly(),
     preflightFailures: counts,
     openReports: z.number().int()
   })
   .readonly();
 export type Summary = z.infer<typeof summarySchema>;
 
-export const notificationSchema = z.strictObject({ id: z.number().int(), kind: z.string(), text: z.string(), link: z.string().nullable(), createdAt: timestamp, read: z.boolean() }).readonly();
+export const notificationSchema = z.object({ id: z.number().int(), kind: z.string(), text: z.string(), link: z.string().nullable(), createdAt: timestamp, read: z.boolean() }).readonly();
 export type Notification = z.infer<typeof notificationSchema>;
-const notificationsSchema = z.strictObject({ items: z.array(notificationSchema).readonly() }).readonly();
+const notificationsSchema = z.object({ items: z.array(notificationSchema).readonly() }).readonly();
 
 /** Who has a package installed, per PC, from the desktop apps' last check-ins. */
 export const installRowSchema = z
@@ -376,10 +327,10 @@ export const installRowSchema = z
   .readonly();
 export type InstallRow = z.infer<typeof installRowSchema>;
 
-export const auditEntrySchema = z.strictObject({ id: z.number().int(), at: timestamp, actor: z.string(), action: z.string(), target: z.string(), detail: z.string().nullable() }).readonly();
+export const auditEntrySchema = z.object({ id: z.number().int(), at: timestamp, actor: z.string(), action: z.string(), target: z.string(), detail: z.string().nullable() }).readonly();
 export type AuditEntry = z.infer<typeof auditEntrySchema>;
 
-export const blockSchema = z.strictObject({ account: z.string(), blockedBy: z.string(), blockedAt: timestamp, reason: z.string().nullable() }).readonly();
+export const blockSchema = z.object({ account: z.string(), blockedBy: z.string(), blockedAt: timestamp, reason: z.string().nullable() }).readonly();
 export type Block = z.infer<typeof blockSchema>;
 
 /** RFC 9457 lets a problem carry extension members, so only the fields the portal reads are checked. */
@@ -388,7 +339,7 @@ const problemSchema = z
     title: z.string(),
     detail: z.string().optional(),
     errors: z
-      .array(z.strictObject({ path: z.string(), message: z.string() }).readonly())
+      .array(z.object({ path: z.string(), message: z.string() }).readonly())
       .readonly()
       .optional()
   })
@@ -448,11 +399,6 @@ export function versionFiles(ns: string, packageId: string, version: string): st
   return `${packageUrl(ns, packageId)}/versions/${segment(version)}/files`;
 }
 
-/** Where a suggestion's files are listed, each marked against the live version. */
-export function suggestionFiles(id: number): string {
-  return `/api/suggestions/${String(id)}/files`;
-}
-
 export function fileUrl(files: string, path: string): string {
   return `${files}/${filePath(path)}`;
 }
@@ -476,7 +422,7 @@ export interface PublishForm {
   readonly visibility?: Visibility;
 }
 
-/** The upload part of a publish or a suggestion. */
+/** The upload part of a publish. */
 function uploadBody(form: Pick<PublishForm, "files" | "archive">): FormData {
   const body = new FormData();
   if (form.archive !== undefined) {
@@ -548,7 +494,7 @@ export class Api {
     return this.get("/api/mine", mineSchema);
   }
 
-  /** `files` is `versionFiles(…)` or `suggestionFiles(…)`. */
+  /** `files` is `versionFiles(…)`. */
   public files(files: string): Promise<readonly PackageFile[]> {
     return this.get(files, fileListSchema);
   }
@@ -575,11 +521,6 @@ export class Api {
     const saved = await this.send(() => firstValueFrom(this.http.put<unknown>(`/api/access/${target(ns, id)}`, update)), shareSchema);
     this.forgetIndex();
     return saved;
-  }
-
-  /** The share link, created on first use; `reset` replaces it so the old one stops working. */
-  public async shareLink(ns: string, id: string | undefined, reset: boolean): Promise<string> {
-    return (await this.send(() => firstValueFrom(this.http.post<unknown>(`/api/access/${target(ns, id)}/link`, { reset })), linkSchema)).link;
   }
 
   public async publish(ns: string, packageId: string, form: PublishForm): Promise<Published> {
@@ -658,33 +599,6 @@ export class Api {
     });
   }
 
-  public suggest(ns: string, packageId: string, message: string, form: Pick<PublishForm, "files" | "archive">): Promise<Suggestion> {
-    const body = uploadBody(form);
-    body.set("message", message);
-    return this.send(() => firstValueFrom(this.http.post<unknown>(`${packageUrl(ns, packageId)}/suggestions`, body)), suggestionSchema);
-  }
-
-  /** Owners get every suggestion for the package; anyone else gets their own. */
-  public suggestions(ns: string, packageId: string): Promise<readonly Suggestion[]> {
-    return this.get(`${packageUrl(ns, packageId)}/suggestions`, suggestionListSchema);
-  }
-
-  public suggestion(id: number): Promise<Suggestion> {
-    return this.get(`/api/suggestions/${String(id)}`, suggestionSchema);
-  }
-
-  public async decideSuggestion(id: number, decision: { readonly decision: "accept"; readonly version: string } | { readonly decision: "decline"; readonly note: string }): Promise<Suggestion> {
-    const suggestion = await this.send(() => firstValueFrom(this.http.post<unknown>(`/api/suggestions/${String(id)}`, decision)), suggestionSchema);
-    this.forgetIndex();
-    return suggestion;
-  }
-
-  public withdrawSuggestion(id: number): Promise<void> {
-    return this.request(async () => {
-      await firstValueFrom(this.http.delete(`/api/suggestions/${String(id)}`));
-    });
-  }
-
   public teams(): Promise<readonly TeamSummary[]> {
     return this.get("/api/teams", z.array(teamSummarySchema).readonly());
   }
@@ -720,26 +634,12 @@ export class Api {
     });
   }
 
-  public async teamInvite(ns: string, reset: boolean): Promise<string> {
-    return (await this.send(() => firstValueFrom(this.http.post<unknown>(`${this.teamUrl(ns)}/invite`, { reset })), z.strictObject({ invite: z.string() }))).invite;
-  }
-
   public deleteTeam(ns: string): Promise<void> {
     return this.change(() => this.http.delete(this.teamUrl(ns)));
   }
 
   public directory(query: string): Promise<Directory> {
     return this.send(() => firstValueFrom(this.http.get<unknown>("/api/directory", { params: { q: query } })), directorySchema);
-  }
-
-  public linkPreview(code: string): Promise<LinkPreview> {
-    return this.get(`/api/links/${segment(code)}`, linkPreviewSchema);
-  }
-
-  public async redeemLink(code: string): Promise<LinkResult> {
-    const result = await this.send(() => firstValueFrom(this.http.post<unknown>(`/api/links/${segment(code)}`, null)), linkResultSchema);
-    this.forgetIndex();
-    return result;
   }
 
   public bundle(ns: string, bundleId: string): Promise<Bundle> {
@@ -793,7 +693,7 @@ export class Api {
     return this.get("/api/admin/blocks", z.array(blockSchema).readonly());
   }
 
-  /** Stops an account publishing, suggesting, and sharing, and hides its space; `reason: null` lifts it. */
+  /** Stops an account publishing and sharing, and hides its space; `reason: null` lifts it. */
   public setBlocked(account: string, reason: string | null): Promise<void> {
     const url = `/api/admin/blocks/${segment(account)}`;
     return this.change(() => (reason === null ? this.http.delete(url) : this.http.put(url, reason.length > 0 ? { reason } : {})));

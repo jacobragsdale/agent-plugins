@@ -15,9 +15,7 @@ import { prompt } from "../shared/dialogs";
 import { Icon } from "../shared/icon";
 import { describeKinds } from "../shared/package-card";
 import { spaceWords } from "../shared/share-dialog";
-import { SharedBanner } from "../shared/shared-banner";
 import { packageStatus } from "../shared/status";
-import { SuggestionList } from "../shared/suggestion-list";
 import { runTask } from "../shared/tasks";
 import { OwnerPanel, PackageHeader, PackageReports, PackageSide, PackageUsage, VersionFiles, VersionList } from "./package-parts";
 
@@ -26,30 +24,13 @@ const manifestSchema = z.object({ packages: z.array(z.object({ components: z.arr
 
 @Component({
   selector: "app-package",
-  imports: [
-    RouterLink,
-    MatButtonModule,
-    MatProgressBarModule,
-    MatTabsModule,
-    Icon,
-    PackageHeader,
-    OwnerPanel,
-    VersionFiles,
-    VersionList,
-    PackageUsage,
-    PackageReports,
-    PackageSide,
-    SuggestionList,
-    SharedBanner
-  ],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, MatTabsModule, Icon, PackageHeader, OwnerPanel, VersionFiles, VersionList, PackageUsage, PackageReports, PackageSide],
   templateUrl: "./package.html",
   styleUrl: "./package.scss"
 })
 export class PackagePage {
   public readonly ns = input.required<string>();
   public readonly pkg = input.required<string>();
-  /** Who shared it, when the page was opened from a share link. */
-  public readonly shared = input<string>();
 
   protected readonly session = inject(Session);
   private readonly api = inject(Api);
@@ -71,19 +52,9 @@ export class PackagePage {
 
   protected readonly live = computed(() => this.detail.hasValue() && this.detail.value().liveVersion !== null && !this.detail.value().revoked);
   protected readonly canReport = computed(() => this.session.me() !== null && !this.owner());
-  protected readonly canSuggest = computed(() => this.canReport() && this.live());
   // Reading value() from a resource that failed to load throws, so a missing package reads this.
   private readonly detailValue = computed(() => (this.detail.hasValue() ? this.detail.value() : undefined));
   protected readonly space = computed(() => spaceWords(this.session.me(), this.ns(), this.detailValue()?.publisher.displayName ?? this.ns()));
-
-  /** Owners see every suggestion; anyone else sees their own, so the tab shows only when there is something. */
-  protected readonly suggestions = resource({
-    params: () => (this.session.me() !== null && this.detail.hasValue() ? { ns: this.ns(), pkg: this.pkg() } : undefined),
-    loader: ({ params }) => this.api.suggestions(params.ns, params.pkg)
-  });
-
-  protected readonly suggestionRows = computed(() => (this.suggestions.hasValue() ? this.suggestions.value() : []));
-  protected readonly waiting = computed(() => this.suggestionRows().filter((suggestion) => suggestion.state === "pending").length);
 
   /** A pack's skills, read from the live version's manifest, so each can be installed on its own. */
   protected readonly skills = resource({
@@ -168,7 +139,7 @@ export class PackagePage {
     const confirmed = await prompt(this.dialog, {
       title: `Purge version ${version.version}?`,
       message:
-        "Its files are deleted for good, from storage and from every suggestion based on it, and its number can't be used again. PCs that have it keep their copy until the next version reaches them; remove the package from every PC as well if the files must go everywhere.",
+        "Its files are deleted for good, from storage, and its number can't be used again. PCs that have it keep their copy until the next version reaches them; remove the package from every PC as well if the files must go everywhere.",
       confirm: "Purge",
       danger: true
     });

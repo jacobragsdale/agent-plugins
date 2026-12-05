@@ -1,19 +1,18 @@
-import { Component, computed, inject, input, model, output, signal } from "@angular/core";
+import { Component, computed, inject, input, model, signal } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
-import { MAT_DIALOG_DATA, MatDialog, MatDialogModule, MatDialogRef } from "@angular/material/dialog";
+import type { MatDialog } from "@angular/material/dialog";
+import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from "@angular/material/dialog";
 import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
 import { MatRadioModule } from "@angular/material/radio";
-import { MatSnackBar } from "@angular/material/snack-bar";
 import { firstValueFrom } from "rxjs";
 import type { Me, Person, TeamName, Visibility } from "../api";
 import { Api, ApiError } from "../api";
 import { Session } from "../session";
-import { prompt } from "./dialogs";
 import { Icon } from "./icon";
 import type { Picked } from "./people-picker";
 import { PeoplePicker } from "./people-picker";
-import { copyText, runTask } from "./tasks";
+import { runTask } from "./tasks";
 
 export interface ShareData {
   readonly namespace: string;
@@ -132,44 +131,10 @@ export class ShareList {
   }
 }
 
-/** The link that shares it: shown once it exists, copied on request, replaceable. */
-@Component({
-  selector: "app-share-link",
-  imports: [MatButtonModule, Icon],
-  template: `
-    @if (link(); as url) {
-      <p>
-        <code class="link">{{ url }}</code>
-      </p>
-    }
-    <div class="row">
-      <button mat-stroked-button type="button" [disabled]="busy()" (click)="copyLink.emit()"><app-icon name="link" />Copy link</button>
-      @if (link() !== null) {
-        <button mat-button type="button" [disabled]="busy()" (click)="resetLink.emit()">Reset link</button>
-      }
-    </div>
-    <p class="muted">Anyone at the company who opens the link can see and install it, and is added to the list above.</p>
-  `,
-  styles: `
-    p {
-      margin: 0.5rem 0 0;
-    }
-    .link {
-      overflow-wrap: anywhere;
-    }
-  `
-})
-export class ShareLink {
-  public readonly link = input.required<string | null>();
-  public readonly busy = input.required<boolean>();
-  public readonly copyLink = output();
-  public readonly resetLink = output();
-}
-
-/** General access (same as the space, private, or public), who else can see it, and a link that shares it. */
+/** General access (same as the team, private, or public) and who else can see it. Nothing is shared by link: a link to its page asks for access. */
 @Component({
   selector: "app-share-dialog",
-  imports: [MatDialogModule, MatButtonModule, MatRadioModule, ShareList, ShareLink],
+  imports: [MatDialogModule, MatButtonModule, MatRadioModule, ShareList],
   template: `
     <h2 mat-dialog-title>Share {{ data.label }}</h2>
     <mat-dialog-content>
@@ -186,9 +151,6 @@ export class ShareLink {
 
         <h3>People and teams</h3>
         <app-share-list [visibility]="visibility()" [adGroups]="adGroups()" [(users)]="users" [(teams)]="teams" [(groups)]="groups" />
-
-        <h3>Share link</h3>
-        <app-share-link [link]="link()" [busy]="linkBusy()" (copyLink)="copyLink()" (resetLink)="resetLink()" />
       } @else if (error() === null) {
         <p class="muted">Loading…</p>
       }
@@ -223,8 +185,6 @@ export class ShareDialog {
   protected readonly users = signal<readonly Person[]>([]);
   protected readonly teams = signal<readonly TeamName[]>([]);
   protected readonly groups = signal("");
-  protected readonly link = signal<string | null>(null);
-  protected readonly linkBusy = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly saving = signal(false);
   protected readonly adGroups = computed(() => this.session.health()?.adGroups === true || lines(this.groups()).length > 0);
@@ -247,8 +207,6 @@ export class ShareDialog {
   private readonly api = inject(Api);
   private readonly session = inject(Session);
   private readonly dialog = inject<MatDialogRef<ShareDialog, boolean>>(MatDialogRef);
-  private readonly dialogs = inject(MatDialog);
-  private readonly snackBar = inject(MatSnackBar);
 
   constructor() {
     runTask(this.load());
@@ -260,42 +218,8 @@ export class ShareDialog {
     }
   }
 
-  protected copyLink(): void {
-    runTask(this.fetchLink(false));
-  }
-
-  protected resetLink(): void {
-    runTask(this.confirmReset());
-  }
-
   protected save(): void {
     runTask(this.store());
-  }
-
-  private async confirmReset(): Promise<void> {
-    const confirmed = await prompt(this.dialogs, {
-      title: "Reset the share link?",
-      message: "The old link stops working. People who already opened it keep access; remove them from the list if they shouldn't.",
-      confirm: "Reset",
-      danger: true
-    });
-    if (confirmed !== undefined) {
-      await this.fetchLink(true);
-    }
-  }
-
-  private async fetchLink(reset: boolean): Promise<void> {
-    this.linkBusy.set(true);
-    this.error.set(null);
-    try {
-      const link = await this.api.shareLink(this.data.namespace, this.data.id, reset);
-      this.link.set(link);
-      await copyText(this.snackBar, link, reset ? "New link copied. The old one no longer works." : "Link copied.");
-    } catch (error) {
-      this.error.set(ApiError.from(error).message);
-    } finally {
-      this.linkBusy.set(false);
-    }
   }
 
   private async store(): Promise<void> {
@@ -324,7 +248,6 @@ export class ShareDialog {
       this.users.set(share.users);
       this.teams.set(share.teams);
       this.groups.set(share.groups.join("\n"));
-      this.link.set(share.link);
       this.loaded.set(true);
     } catch (error) {
       this.error.set(ApiError.from(error).message);

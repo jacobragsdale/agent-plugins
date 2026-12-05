@@ -4,7 +4,7 @@ import { MatDialog } from "@angular/material/dialog";
 import { MatProgressBarModule } from "@angular/material/progress-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { RouterLink } from "@angular/router";
-import type { Bundle, PackageDetail, Report, Space, Suggestion } from "../api";
+import type { Bundle, PackageDetail, Report, Space } from "../api";
 import { Api, ApiError } from "../api";
 import { formatAge } from "../format";
 import { Session } from "../session";
@@ -13,7 +13,6 @@ import { Icon } from "../shared/icon";
 import { share, spaceWords } from "../shared/share-dialog";
 import type { PackageStatus } from "../shared/status";
 import { packageStatus } from "../shared/status";
-import { SuggestionList } from "../shared/suggestion-list";
 import { runTask } from "../shared/tasks";
 
 interface Row {
@@ -32,8 +31,6 @@ interface Group {
 
 const statusIcons: Readonly<Record<PackageStatus["tone"], IconName>> = { live: "check", pending: "schedule", rejected: "flag" };
 
-const noSuggestions = { waiting: [], yours: [] } as const;
-
 function laneLabel(space: Space): string {
   switch (space.lane) {
     case "official":
@@ -43,42 +40,6 @@ function laneLabel(space: Space): string {
     case "personal":
       return "Personal";
   }
-}
-
-/** Suggestions waiting for your answer, then your own; nothing when there are none. */
-@Component({
-  selector: "app-mine-suggestions",
-  imports: [SuggestionList],
-  template: `
-    @if (waiting().length > 0) {
-      <section class="card stack">
-        <h2>
-          Suggestions waiting for you <span class="count">{{ waiting().length }}</span>
-        </h2>
-        <app-suggestion-list [suggestions]="waiting()" [showPackage]="true" />
-      </section>
-    }
-    @if (yours().length > 0) {
-      <section class="stack">
-        <h2>Your suggestions</h2>
-        <app-suggestion-list [suggestions]="yours()" [showPackage]="true" />
-      </section>
-    }
-  `,
-  styles: `
-    :host {
-      display: grid;
-      gap: 1rem;
-    }
-    .count {
-      color: var(--muted);
-      font-weight: 400;
-    }
-  `
-})
-export class MineSuggestions {
-  public readonly waiting = input.required<readonly Suggestion[]>();
-  public readonly yours = input.required<readonly Suggestion[]>();
 }
 
 /** One space: its packages with their status, and its bundles. */
@@ -238,7 +199,7 @@ export class MyReports {
 
 @Component({
   selector: "app-mine",
-  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, MineSuggestions, SpaceSection, MyReports],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, SpaceSection, MyReports],
   template: `
     <div class="page stack">
       <div class="page-head">
@@ -256,7 +217,6 @@ export class MyReports {
       } @else if (mine.isLoading()) {
         <mat-progress-bar mode="indeterminate" aria-label="Loading your skills" />
       } @else {
-        <app-mine-suggestions [waiting]="waiting()" [yours]="yours()" />
         @for (group of groups(); track group.space.namespace) {
           <app-space-section [group]="group" (share)="shareSpace($event)" (sharePackage)="sharePackage($event)" />
         }
@@ -297,10 +257,6 @@ export class MinePage {
         })
     }));
   });
-
-  private readonly suggestions = computed(() => (this.mine.hasValue() ? this.mine.value().suggestions : noSuggestions));
-  protected readonly waiting = computed(() => this.suggestions().waiting);
-  protected readonly yours = computed(() => this.suggestions().yours.filter((suggestion) => suggestion.state !== "withdrawn"));
 
   protected shareSpace(space: Space): void {
     runTask(this.editSharing(space));

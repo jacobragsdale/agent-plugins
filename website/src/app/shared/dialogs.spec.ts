@@ -5,7 +5,7 @@ import { Api } from "../api";
 import { ShareDialog } from "./share-dialog";
 
 function view(target: string, overrides: Partial<Share>): Share {
-  return { target, visibility: "private", effective: "private", users: [], teams: [], groups: [], link: null, ...overrides };
+  return { target, visibility: "private", effective: "private", users: [], teams: [], groups: [], ...overrides };
 }
 
 describe("ShareDialog", () => {

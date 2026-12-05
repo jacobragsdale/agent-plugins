@@ -667,14 +667,13 @@ export class PackageReports {
 }
 
 /** How to get it, the facts, and the technical details, in the sidebar. */
-@Component({ selector: "app-package-side", imports: [RouterLink, MatButtonModule, Icon, GetIt, WorksInList], templateUrl: "./package-side.html", styleUrl: "./package-side.scss" })
+@Component({ selector: "app-package-side", imports: [MatButtonModule, Icon, GetIt, WorksInList], templateUrl: "./package-side.html", styleUrl: "./package-side.scss" })
 export class PackageSide {
   public readonly item = input.required<PackageDetail>();
   public readonly version = input.required<PackageVersion | null>();
   /** The skills of a pack, each installable on its own; empty for a single-skill package. */
   public readonly skills = input.required<readonly string[]>();
   public readonly canReport = input.required<boolean>();
-  public readonly canSuggest = input.required<boolean>();
   /** A problem goes to the owners and the admins; feedback to the owners. */
   public readonly report = output<ReportKind>();
 

@@ -12,43 +12,7 @@ import { Icon } from "../shared/icon";
 import type { Picked } from "../shared/people-picker";
 import { PeoplePicker } from "../shared/people-picker";
 import { share } from "../shared/share-dialog";
-import { copyText, runTask } from "../shared/tasks";
-
-/** The link that invites people; any member can copy it, owners can replace it. */
-@Component({
-  selector: "app-team-invite",
-  imports: [MatButtonModule, Icon],
-  template: `
-    <h2>Invite people</h2>
-    <p class="muted">Send this link to colleagues. Opening it lets them join the team and publish here. Anyone who has the link can join.</p>
-    @if (team().invite; as link) {
-      <p>
-        <code class="link">{{ link }}</code>
-      </p>
-    }
-    <div class="row">
-      <button mat-flat-button type="button" [disabled]="busy()" (click)="copyLink.emit()"><app-icon name="link" />Copy invite link</button>
-      @if (team().role !== "member" && team().invite !== null) {
-        <button mat-button type="button" [disabled]="busy()" (click)="resetLink.emit()">Reset link</button>
-      }
-    </div>
-  `,
-  styles: `
-    p {
-      margin: 0;
-    }
-    .link {
-      overflow-wrap: anywhere;
-    }
-  `,
-  host: { class: "card stack" }
-})
-export class TeamInvite {
-  public readonly team = input.required<Team>();
-  public readonly busy = input.required<boolean>();
-  public readonly copyLink = output();
-  public readonly resetLink = output();
-}
+import { runTask } from "../shared/tasks";
 
 /** Who is on the team; owners add people, make owners, and remove them. */
 @Component({
@@ -121,10 +85,10 @@ export class TeamMembers {
   }
 }
 
-/** One team: who is on it, the link that invites more, and who can see its skills. */
+/** One team: who is on it and who can see its skills. */
 @Component({
   selector: "app-team",
-  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, TeamInvite, TeamMembers],
+  imports: [RouterLink, MatButtonModule, MatProgressBarModule, Icon, TeamMembers],
   template: `
     <div class="page stack narrow">
       <a class="back" routerLink="/teams"><app-icon name="arrowBack" />Teams</a>
@@ -139,7 +103,6 @@ export class TeamMembers {
           <a mat-stroked-button routerLink="/publish" [queryParams]="{ to: current.namespace }"><app-icon name="add" />Share a skill here</a>
         </div>
 
-        <app-team-invite [team]="current" [busy]="busy()" (copyLink)="copyInvite(current)" (resetLink)="resetInvite()" />
         <app-team-members [team]="current" [busy]="busy()" [you]="you()" (add)="add($event)" (setOwner)="setOwner($event, !$event.owner)" (remove)="remove($event)" (leave)="leave(current)" />
         @if (canManage()) {
           <section class="card stack">
@@ -158,7 +121,7 @@ export class TeamMembers {
       } @else if (team.error(); as error) {
         <div class="card">
           <h1>{{ status(error) === 404 ? "Team not found" : "Couldn't load this team" }}</h1>
-          <p class="muted">{{ status(error) === 404 ? "It doesn't exist, or you aren't on it. Ask a member for an invite link." : message(error) }}</p>
+          <p class="muted">{{ status(error) === 404 ? "It doesn't exist, or you aren't on it. Ask one of its owners to add you." : message(error) }}</p>
         </div>
       } @else {
         <mat-progress-bar mode="indeterminate" aria-label="Loading the team" />
@@ -194,14 +157,6 @@ export class TeamPage {
     return ApiError.from(error).message;
   }
 
-  protected copyInvite(team: Team): void {
-    runTask(this.act(async () => copyText(this.snackBar, await this.api.teamInvite(team.namespace, false), "Invite link copied.")));
-  }
-
-  protected resetInvite(): void {
-    runTask(this.confirmResetInvite());
-  }
-
   protected add(picked: Picked): void {
     if (picked.kind === "user") {
       runTask(this.act(async () => this.api.setMember(this.ns(), picked.account, false), `${picked.displayName} is on the team.`));
@@ -229,18 +184,6 @@ export class TeamPage {
     runTask(this.askName(team));
   }
 
-  private async confirmResetInvite(): Promise<void> {
-    const confirmed = await prompt(this.dialog, {
-      title: "Reset the invite link?",
-      message: "The old link stops working. People who already joined stay on the team.",
-      confirm: "Reset",
-      danger: true
-    });
-    if (confirmed !== undefined) {
-      await this.act(async () => copyText(this.snackBar, await this.api.teamInvite(this.ns(), true), "New invite link copied. The old one no longer works."));
-    }
-  }
-
   private async confirmRemove(member: Member): Promise<void> {
     const confirmed = await prompt(this.dialog, {
       title: `Remove ${member.displayName}?`,
@@ -256,7 +199,7 @@ export class TeamPage {
   private async confirmLeave(team: Team): Promise<void> {
     const confirmed = await prompt(this.dialog, {
       title: `Leave ${team.displayName}?`,
-      message: "You can no longer publish here. To come back, you need an invite link from a member.",
+      message: "You can no longer publish here. To come back, ask one of its owners to add you again.",
       confirm: "Leave",
       danger: true
     });
@@ -275,8 +218,8 @@ export class TeamPage {
     const confirmed = await prompt(this.dialog, {
       title: "Delete this team?",
       message: this.session.isAdmin()
-        ? "Its skills are removed from every PC, and its members, invite link, and settings are deleted. This can't be undone."
-        : "Its members, invite link, and settings are removed. This can't be undone.",
+        ? "Its skills are removed from every PC, and its members and settings are deleted. This can't be undone."
+        : "Its members and settings are removed. This can't be undone.",
       confirm: "Delete",
       danger: true
     });

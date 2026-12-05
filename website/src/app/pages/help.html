@@ -480,26 +480,25 @@ Follow the repository's review workflow.</code></pre>
                 people you share it with can use it right away.
               </p>
               <p>
-                Publishing to a skill you don't own sends your files to its owners as a suggestion, with <code>--message "…"</code> saying what you changed. Owners answer suggestions on
-                <a routerLink="/mine">My skills</a> or with <code>agent-plugins review</code>.
+                Only a team's publishers can publish to its packages. Anyone else sends feedback instead, from the package's page or with <code>agent-plugins feedback</code>: what didn't work, or what
+                would make it better. Publishers answer it on the package's page.
               </p>
             </li>
             <li>
               <h3>Choose who can see it</h3>
               <pre><code>agent-plugins share jacob/review --private --add CORP\jane --add team:platform
-agent-plugins share jacob/review --link
 agent-plugins share jacob/review --public</code></pre>
               <p>
-                A skill follows its space unless you set it. Private means you (or your team) and the people and teams you add. Anyone who opens the share link is added to the list. Use
+                A skill follows its team unless you set it. Private means you (or your team) and the people, teams, and Windows groups you add. There are no share links: someone who opens a private
+                skill's page can ask its team for access. Use
                 <code>--inherit</code> to follow the space again.
               </p>
             </li>
             <li>
               <h3>Work as a team</h3>
               <pre><code>agent-plugins team create data-team --name "Data Team"
-agent-plugins team invite data-team
-agent-plugins team add data-team CORP\jane</code></pre>
-              <p>Anyone can start a team. Everyone on it can publish to its space; owners add and remove people. Send the invite link to let colleagues join themselves.</p>
+agent-plugins team add data-team CORP\jane --role publisher</code></pre>
+              <p>Anyone can start a team. Owners manage people and settings, publishers publish and answer feedback, and members install everything the team keeps private.</p>
             </li>
             <li>
               <h3>Bundle skills</h3>

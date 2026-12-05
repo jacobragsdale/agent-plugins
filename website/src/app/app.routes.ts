@@ -18,20 +18,11 @@ export const routes: Routes = [
     canDeactivate: [confirmLeave],
     loadComponent: () => import("./pages/publish").then((page) => page.PublishPage)
   },
-  {
-    path: "p/:ns/:pkg/suggest",
-    title: "Suggest a change · Agent Plugins",
-    data: { mode: "suggest" },
-    canDeactivate: [confirmLeave],
-    loadComponent: () => import("./pages/publish").then((page) => page.PublishPage)
-  },
-  { path: "suggestions/:id", title: "Suggestion · Agent Plugins", loadComponent: () => import("./pages/suggestion").then((page) => page.SuggestionPage) },
   { path: "b/:ns/:id", title: "Bundle · Agent Plugins", loadComponent: () => import("./pages/bundle").then((page) => page.BundlePage) },
   { path: "b/:ns/:id/edit", title: "Edit bundle · Agent Plugins", loadComponent: () => import("./pages/bundle-edit").then((page) => page.BundleEditPage) },
   { path: "bundles/new", title: "New bundle · Agent Plugins", loadComponent: () => import("./pages/bundle-edit").then((page) => page.BundleEditPage) },
   { path: "teams", title: "Teams · Agent Plugins", loadComponent: () => import("./pages/teams").then((page) => page.TeamsPage) },
   { path: "teams/:ns", title: "Team · Agent Plugins", loadComponent: () => import("./pages/team").then((page) => page.TeamPage) },
-  { path: "l/:code", title: "Opening a link · Agent Plugins", loadComponent: () => import("./pages/link").then((page) => page.LinkPage) },
   { path: "publish", title: "Share a skill · Agent Plugins", data: { mode: "new" }, canDeactivate: [confirmLeave], loadComponent: () => import("./pages/publish").then((page) => page.PublishPage) },
   { path: "notifications", title: "Notifications · Agent Plugins", loadComponent: () => import("./pages/notifications").then((page) => page.NotificationsPage) },
   { path: "mine", title: "My skills · Agent Plugins", loadComponent: () => import("./pages/mine").then((page) => page.MinePage) },

@@ -2,11 +2,6 @@
   <header>
     <h1>{{ heading() }}</h1>
     <p class="lead">{{ lead() }}</p>
-    @if (suggesting() && currentFiles(); as href) {
-      <p>
-        <a mat-button [href]="href" download><app-icon name="download" />Download the current files</a> to start from them.
-      </p>
-    }
   </header>
 
   @if (session.state().kind === "loading") {
@@ -18,10 +13,10 @@
     </div>
   } @else if (mode() === "upload" && existingDetail()?.owned === false) {
     <div class="card">
-      <h2>Only its owners publish new versions</h2>
-      <p class="muted">You can suggest a change instead. The owners decide whether to publish it.</p>
+      <h2>Only its team's publishers publish new versions</h2>
+      <p class="muted">Send them feedback from its page instead: what didn't work, or what would make it better.</p>
       <p>
-        <a mat-flat-button [routerLink]="['/p', ns(), pkg(), 'suggest']"><app-icon name="edit" />Suggest a change</a>
+        <a mat-flat-button [routerLink]="['/p', ns(), pkg()]">Back to it</a>
       </p>
     </div>
   } @else if (session.me() !== null) {
@@ -30,43 +25,32 @@
         <app-publish-target [spaces]="spaces()" [hasTeam]="hasTeam()" [(space)]="space" [(visibility)]="visibility" />
       }
 
-      <mat-button-toggle-group aria-label="How to add the skill" hideSingleSelectionIndicator [hidden]="suggesting()" [value]="source()" (change)="setSource($event.value)">
+      <mat-button-toggle-group aria-label="How to add the skill" hideSingleSelectionIndicator [value]="source()" (change)="setSource($event.value)">
         <mat-button-toggle value="write"><app-icon name="edit" />Write it here</mat-button-toggle>
         <mat-button-toggle value="upload"><app-icon name="upload" />Upload files</mat-button-toggle>
       </mat-button-toggle-group>
 
-      <app-skill-editor [hidden]="source() !== 'write' || suggesting()" [showName]="mode() === 'new'" [(name)]="uploadTitle" [(description)]="skillDescription" [(body)]="skillBody" />
+      <app-skill-editor [hidden]="source() !== 'write'" [showName]="mode() === 'new'" [(name)]="uploadTitle" [(description)]="skillDescription" [(body)]="skillBody" />
       @if (writeDrops().length > 0) {
         <p class="notice" role="alert">
           This skill has other files ({{ writeDrops().join(", ") }}). Writing it here would publish only its SKILL.md and remove them from every PC that has it. Choose
           <strong>Upload files</strong> and include every file.
         </p>
       }
-      <app-upload-picker [hidden]="source() === 'write' && !suggesting()" [showName]="mode() === 'new'" [(picked)]="picked" (pickedChange)="edited.set(true)" [(title)]="uploadTitle" />
+      <app-upload-picker [hidden]="source() === 'write'" [showName]="mode() === 'new'" [(picked)]="picked" (pickedChange)="edited.set(true)" [(title)]="uploadTitle" />
       <app-file-changes [loading]="check.isLoading()" [problem]="checkProblem()" [check]="checked()" />
 
-      @if (suggesting()) {
-        <section class="card stack">
-          <h2>Your changes</h2>
-          <mat-form-field appearance="outline">
-            <mat-label>Tell the owners what you changed and why</mat-label>
-            <textarea matInput rows="4" required maxlength="4096" [value]="message()" (input)="setMessage($event)"></textarea>
-          </mat-form-field>
-          <p class="muted">Nothing changes until an owner publishes it. You'll see their answer on My skills.</p>
-        </section>
-      } @else {
-        <app-version-fields
-          [isNew]="mode() === 'new'"
-          [version]="version()"
-          [space]="space()"
-          [packageId]="packageId()"
-          [idProblem]="idProblem()"
-          [(bump)]="bump"
-          [(changelog)]="changelog"
-          [(tags)]="tags"
-          [(idOverride)]="idOverride"
-        />
-      }
+      <app-version-fields
+        [isNew]="mode() === 'new'"
+        [version]="version()"
+        [space]="space()"
+        [packageId]="packageId()"
+        [idProblem]="idProblem()"
+        [(bump)]="bump"
+        [(changelog)]="changelog"
+        [(tags)]="tags"
+        [(idOverride)]="idOverride"
+      />
 
       <app-problem [problem]="shownProblem()" />
 
