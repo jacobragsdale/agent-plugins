@@ -33,6 +33,12 @@ public sealed record FeedbackView(
     string? ResolvedBy);
 
 /// <summary>
+/// One page of a team's feedback inbox, newest first. <see cref="NextBefore"/> is the <c>before</c> to ask for the next
+/// page with, or null on the last one.
+/// </summary>
+public sealed record FeedbackPage(FeedbackView[] Items, long? NextBefore);
+
+/// <summary>
 /// Bug reports and improvement ideas from the people using a package (or their agents), for its publishers. A
 /// publisher sees all of a package's feedback; anyone else sees what they sent.
 /// </summary>
@@ -92,6 +98,57 @@ public sealed class FeedbackService(MarketplaceDbContext db, AccessService acces
         notifications.Notify(await notifications.OwnersAsync(ns, cancellationToken), userId, "feedback.created", $"{identity.DisplayName} {what} {package.Name}: {text}", $"/p/{ns}/{packageId}#feedback");
         await db.SaveChangesAsync(cancellationToken);
         return new FeedbackCreated(feedback.Id);
+    }
+
+    public const int DefaultPage = 50;
+    public const int MaxPage = 200;
+
+    /// <summary>
+    /// Feedback across every package of team <paramref name="ns"/>, newest first, for its publishers, owners, and the
+    /// admins. <paramref name="status"/> narrows it to <c>open</c> or <c>resolved</c>; <paramref name="before"/> is the
+    /// previous page's <see cref="FeedbackPage.NextBefore"/>.
+    /// </summary>
+    public async Task<FeedbackPage> TeamAsync(MarketplaceIdentity identity, string ns, string? status, int? limit, long? before, CancellationToken cancellationToken)
+    {
+        var wanted = status?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => (FeedbackStatus?)null,
+            "open" => FeedbackStatus.Open,
+            "resolved" => FeedbackStatus.Resolved,
+            var other => throw new ProblemException(422, $"Feedback is open or resolved, not {other}."),
+        };
+        if (limit is < 1 or > MaxPage)
+        {
+            throw new ProblemException(422, $"A page holds 1 to {MaxPage} items.");
+        }
+
+        // An outsider can't tell a team from no team.
+        if (!identity.Insider(ns) || !await db.Publishers.AnyAsync(publisher => publisher.Namespace == ns && publisher.Kind == PublisherKind.Team, cancellationToken))
+        {
+            throw ProblemException.NotFound($"The team {ns}");
+        }
+
+        if (!identity.Owns(ns))
+        {
+            throw new ProblemException(403, "Only the team's publishers and owners read its feedback.");
+        }
+
+        var take = limit ?? DefaultPage;
+        var query = db.Feedback.AsNoTracking().Include(item => item.SubmittedBy).Include(item => item.Package).Where(item => item.Package.Namespace == ns);
+        if (wanted is { } only)
+        {
+            query = query.Where(item => item.Status == only);
+        }
+
+        if (before is { } cursor)
+        {
+            query = query.Where(item => item.Id < cursor);
+        }
+
+        // Ids grow with time, so the id is both the newest-first order and a cursor that never skips or repeats.
+        var items = await query.OrderByDescending(item => item.Id).Take(take + 1).ToListAsync(cancellationToken);
+        var page = items.Take(take).Select(item => View(item, item.Package.CanonicalId)).ToArray();
+        return new FeedbackPage(page, items.Count > take ? page[^1].Id : null);
     }
 
     /// <summary>A package's feedback, open first then newest: all of it for its publishers, the caller's own for anyone else.</summary>

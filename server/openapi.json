@@ -348,6 +348,19 @@
           "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
           "422": { "description": "Unprocessable Entity", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
         }
+      },
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "PackageReports",
+        "parameters": [
+          { "name": "ns", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "packageId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ReportView" } } } } },
+          "403": { "description": "Forbidden", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
+        }
       }
     },
     "/api/v2/reports/mine": {
@@ -355,6 +368,18 @@
         "tags": ["Marketplace.Api"],
         "operationId": "MyReports",
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ReportView" } } } } } }
+      }
+    },
+    "/api/v2/reports/{id}/resolve": {
+      "post": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "ResolvePackageReport",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": "integer", "format": "int64" } }],
+        "responses": {
+          "204": { "description": "No Content" },
+          "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "422": { "description": "Unprocessable Entity", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
+        }
       }
     },
     "/api/v2/mine": {
@@ -613,6 +638,24 @@
           "204": { "description": "No Content" },
           "403": { "description": "Forbidden", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
           "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
+        }
+      }
+    },
+    "/api/v2/teams/{ns}/feedback": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "TeamFeedback",
+        "parameters": [
+          { "name": "ns", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" } },
+          { "name": "before", "in": "query", "schema": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" } }
+        ],
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FeedbackPage" } } } },
+          "403": { "description": "Forbidden", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "422": { "description": "Unprocessable Entity", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
         }
       }
     },
@@ -1167,6 +1210,14 @@
       },
       "EventsBatch": { "required": ["events"], "type": "object", "properties": { "events": { "type": "array", "items": { "$ref": "#/components/schemas/ClientEventDto" } } } },
       "FeedbackCreated": { "required": ["id"], "type": "object", "properties": { "id": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" } } },
+      "FeedbackPage": {
+        "required": ["items", "nextBefore"],
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/FeedbackView" } },
+          "nextBefore": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["null", "integer", "string"], "format": "int64" }
+        }
+      },
       "FeedbackRequest": {
         "required": ["kind", "text", "context"],
         "type": "object",
@@ -1244,7 +1295,7 @@
         }
       },
       "MeView": {
-        "required": ["account", "namespace", "displayName", "namespaces", "admin", "groups", "teams", "app", "reportsWaiting", "unreadNotifications", "token"],
+        "required": ["account", "namespace", "displayName", "namespaces", "admin", "groups", "teams", "app", "reportsWaiting", "openFeedback", "unreadNotifications", "token"],
         "type": "object",
         "properties": {
           "account": { "type": "string" },
@@ -1256,6 +1307,7 @@
           "teams": { "type": "array", "items": { "$ref": "#/components/schemas/TeamMembership" } },
           "app": { "oneOf": [{ "type": "null" }, { "$ref": "#/components/schemas/AppView" }] },
           "reportsWaiting": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" },
+          "openFeedback": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" },
           "unreadNotifications": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" },
           "token": { "oneOf": [{ "type": "null" }, { "$ref": "#/components/schemas/TokenAccess" }] }
         }

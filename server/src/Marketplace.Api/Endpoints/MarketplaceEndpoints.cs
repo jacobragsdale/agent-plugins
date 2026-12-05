@@ -115,6 +115,7 @@ public static class MarketplaceEndpoints
             var identity = context.MarketplaceIdentity();
             var namespaces = identity.Namespaces.ToArray();
             var open = await db.Reports.AsNoTracking().CountAsync(report => report.ResolvedAt == null && namespaces.Contains(report.Package.Namespace), cancellationToken);
+            var openFeedback = await db.Feedback.AsNoTracking().CountAsync(item => item.Status == FeedbackStatus.Open && namespaces.Contains(item.Package.Namespace), cancellationToken);
             return TypedResults.Ok(new MeView(
                 identity.Account,
                 identity.Namespace,
@@ -125,6 +126,7 @@ public static class MarketplaceEndpoints
                 identity.Teams,
                 await events.AppAsync(identity, cancellationToken),
                 open,
+                openFeedback,
                 await notifications.UnreadAsync(identity, cancellationToken),
                 identity.Token));
         }).WithName("Me");
@@ -339,6 +341,25 @@ public static class MarketplaceEndpoints
             return TypedResults.Ok(await Reports(db.Reports.Where(report => report.ReporterUserId == userId)).ToListAsync(cancellationToken));
         }).WithName("MyReports");
 
+        // A package's publishers see the problems reported with it and close them once fixed; admins see every report.
+        authenticated.MapGet("/packages/{ns}/{packageId}/reports", async (string ns, string packageId, HttpContext context, MarketplaceDbContext db, AccessService access, CancellationToken cancellationToken) =>
+        {
+            var identity = context.MarketplaceIdentity();
+            var (package, _) = await access.VisiblePackageAsync(identity, ns, packageId, cancellationToken);
+            if (!identity.Owns(ns))
+            {
+                throw new ProblemException(403, $"Only the publishers of {package.Name} see the problems reported with it.");
+            }
+
+            return TypedResults.Ok(await Reports(db.Reports.Where(report => report.PackageId == package.Id)).ToListAsync(cancellationToken));
+        }).WithName("PackageReports").ProducesProblem(403).ProducesProblem(404);
+
+        authenticated.MapPost("/reports/{id:long}/resolve", async Task<NoContent> (long id, HttpContext context, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken) =>
+        {
+            await ResolveReportAsync(context, id, db, notifications, time, cancellationToken);
+            return TypedResults.NoContent();
+        }).WithName("ResolvePackageReport").ProducesProblem(404).ProducesProblem(422);
+
         authenticated.MapGet("/mine", async (HttpContext context, MarketplaceDbContext db, AccessService access, BundleService bundles, EventsService events, CancellationToken cancellationToken) =>
         {
             var identity = context.MarketplaceIdentity();
@@ -464,6 +485,10 @@ public static class MarketplaceEndpoints
             return TypedResults.NoContent();
         }).WithName("DeleteTeam").ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
+        authenticated.MapGet("/teams/{ns}/feedback", async (string ns, string? status, int? limit, long? before, HttpContext context, FeedbackService feedback, CancellationToken cancellationToken) =>
+            TypedResults.Ok(await feedback.TeamAsync(context.MarketplaceIdentity(), ns, status, limit, before, cancellationToken)))
+            .WithName("TeamFeedback").ProducesProblem(403).ProducesProblem(404).ProducesProblem(422);
+
         authenticated.MapGet("/directory", async (string? q, HttpContext context, TeamService teams, CancellationToken cancellationToken) =>
             TypedResults.Ok(await teams.DirectoryAsync(context.MarketplaceIdentity(), q, cancellationToken))).WithName("Directory");
     }
@@ -516,26 +541,7 @@ public static class MarketplaceEndpoints
 
         admin.MapPost("/reports/{id:long}/resolve", async Task<NoContent> (long id, HttpContext context, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken) =>
         {
-            var note = context.Request.HasJsonContentType() ? (await context.Request.ReadFromJsonAsync<ResolveRequest>(cancellationToken))?.Note : null;
-            note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-            if (note is { Length: > MaxReportReason })
-            {
-                throw new ProblemException(422, $"A note is at most {MaxReportReason:N0} characters.");
-            }
-
-            var identity = context.MarketplaceIdentity();
-            var report = await db.Reports.Include(candidate => candidate.Package).SingleOrDefaultAsync(candidate => candidate.Id == id, cancellationToken)
-                ?? throw ProblemException.NotFound($"Report {id}");
-            if (report.ResolvedAt is null)
-            {
-                report.ResolvedAt = time.GetUtcNow().UtcDateTime;
-                report.ResolvedBy = identity.Account;
-                report.Note = note;
-                notifications.Notify([report.ReporterUserId], identity.UserId, "report.resolved", note is null ? $"Your report about {report.Package.Name} was resolved." : $"Your report about {report.Package.Name} was resolved: {note}", $"/p/{report.Package.CanonicalId}");
-                db.Audit(identity.Account, "report.resolve", report.Package.CanonicalId, note, report.ResolvedAt.Value);
-                await db.SaveChangesAsync(cancellationToken);
-            }
-
+            await ResolveReportAsync(context, id, db, notifications, time, cancellationToken);
             return TypedResults.NoContent();
         }).WithName("ResolveReport").ProducesProblem(404).ProducesProblem(422);
 
@@ -665,6 +671,7 @@ public static class MarketplaceEndpoints
         IReadOnlyList<TeamMembership> Teams,
         AppView? App,
         int ReportsWaiting,
+        int OpenFeedback,
         int UnreadNotifications,
         TokenAccess? Token);
 
@@ -866,6 +873,35 @@ public static class MarketplaceEndpoints
     }
 
     /// <summary>Reports, open first, newest first.</summary>
+    /// <summary>Closes a problem report and tells its reporter, for an admin or one of the package's publishers.</summary>
+    private static async Task ResolveReportAsync(HttpContext context, long id, MarketplaceDbContext db, NotificationService notifications, TimeProvider time, CancellationToken cancellationToken)
+    {
+        var note = context.Request.HasJsonContentType() ? (await context.Request.ReadFromJsonAsync<ResolveRequest>(cancellationToken))?.Note : null;
+        note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        if (note is { Length: > MaxReportReason })
+        {
+            throw new ProblemException(422, $"A note is at most {MaxReportReason:N0} characters.");
+        }
+
+        var identity = context.MarketplaceIdentity();
+        var report = await db.Reports.Include(candidate => candidate.Package).SingleOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+        // Anyone but the package's publishers and the admins learns nothing about the report, not even that it exists.
+        if (report is null || !identity.Owns(report.Package.Namespace))
+        {
+            throw ProblemException.NotFound($"Report {id}");
+        }
+
+        if (report.ResolvedAt is null)
+        {
+            report.ResolvedAt = time.GetUtcNow().UtcDateTime;
+            report.ResolvedBy = identity.Account;
+            report.Note = note;
+            notifications.Notify([report.ReporterUserId], identity.UserId, "report.resolved", note is null ? $"Your report about {report.Package.Name} was resolved." : $"Your report about {report.Package.Name} was resolved: {note}", $"/p/{report.Package.CanonicalId}");
+            db.Audit(identity.Account, "report.resolve", report.Package.CanonicalId, note, report.ResolvedAt.Value);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+    }
+
     private static IQueryable<ReportView> Reports(IQueryable<PackageReport> reports) =>
         reports.AsNoTracking()
             .OrderBy(report => report.ResolvedAt != null)
