@@ -5,7 +5,7 @@ This guide takes a platform or IT admin from nothing to a marketplace that a Win
 ## What you need
 
 - A Linux host or Kubernetes cluster that runs containers, reachable from PCs at one DNS name, for example `marketplace.contoso.internal`, behind a reverse proxy or ingress that terminates TLS.
-- PostgreSQL 16.
+- PostgreSQL 16. The compose file below runs one; to use an existing server instead, drop the `db` service and `depends_on`, and point `ConnectionStrings__Marketplace` at a database whose user may create tables, because migrations run at startup.
 - Artifact Keeper with a generic repository (for example `files`) and a service account that can upload, download, and delete in it.
 - An Active Directory service account, and permission to register an SPN for it.
 - A software distribution tool for the PCs: Intune, Configuration Manager, or Group Policy.
@@ -27,9 +27,22 @@ People sign in with their Windows logon (`Negotiate`, which is Kerberos on Linux
    ktpass -out marketplace.keytab -princ HTTP/marketplace.contoso.internal@CONTOSO.INTERNAL -mapuser CONTOSO\svc-marketplace -crypto AES256-SHA1 -ptype KRB5_NT_PRINCIPAL -pass *
    ```
 
-3. Mount `marketplace.keytab` and a `krb5.conf` for the realm into the container, readable only by it. `KRB5_KTNAME` points the server at the keytab to accept tickets. `KRB5_CLIENT_KTNAME` lets the server look up AD groups over LDAP with the same keytab; set `Auth__LdapMachineAccountName` and `Auth__LdapMachineAccountPassword` instead to bind with a password.
+   `-pass *` prompts for a password and sets it on the service account. A later password reset invalidates the keytab, so regenerate it whenever the password changes.
 
-AD groups are optional. With `Auth:LdapDomain` set, a group can grant admin (`Auth:AdminGroup`), be bound to a team role, or appear on a share list.
+3. Write a `krb5.conf` for the realm:
+
+   ```ini
+   [libdefaults]
+       default_realm = CONTOSO.INTERNAL
+       dns_lookup_kdc = true
+
+   [domain_realm]
+       .contoso.internal = CONTOSO.INTERNAL
+   ```
+
+4. Mount `marketplace.keytab` and `krb5.conf` into the container (the compose file below does). The image runs as the `app` user (UID 1654 in the .NET images), so the keytab must be readable by that UID and by no one else on the host. `KRB5_KTNAME` points the server at the keytab to accept tickets. `KRB5_CLIENT_KTNAME` lets the server look up AD groups over LDAP with the same keytab; set `Auth__LdapMachineAccountName` and `Auth__LdapMachineAccountPassword` instead to bind with a password.
+
+AD groups are optional. With `Auth:LdapDomain` set, a group can grant admin (`Auth:AdminGroup`) or be bound to a team role.
 
 ## 2. Run the server
 
@@ -39,7 +52,9 @@ The image holds the .NET 10 API, the web portal, the `validate-source` validator
 docker build -f server/Dockerfile -t registry.contoso.internal/marketplace-api:2.0.0 .
 ```
 
-`server/compose.yaml` is the development stack: it runs in Development mode, which trusts an `X-Dev-User` header that lets anyone claim any account. Never deploy it. A production stack looks like this:
+Push it to your registry, or build it on the host that runs it.
+
+`server/compose.yaml` is the development stack: it runs in Development mode, which trusts an `X-Dev-User` header that lets anyone claim any account. Never deploy it. A production stack looks like this. Put `DB_PASSWORD`, `ARTIFACT_KEEPER_PASSWORD`, and `METRICS_TOKEN` in a `.env` file beside it, readable only by the account that runs Compose; Compose reads it automatically.
 
 ```yaml
 name: marketplace
@@ -70,7 +85,7 @@ services:
       - ./krb5.conf:/etc/krb5.conf:ro
       - ./downloads:/srv/downloads:ro
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8080:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -95,7 +110,7 @@ volumes:
 
 Then:
 
-1. **Reverse proxy.** Forward `https://marketplace.contoso.internal` to port 8080, pass the `Authorization` header unchanged, and set `X-Forwarded-For` and `X-Forwarded-Proto`. List the proxy in `Server__TrustedProxies` (addresses or CIDR ranges); with the list empty the server trusts any sender and logs a warning. Allow request bodies of at least 51 MB.
+1. **Reverse proxy.** Firewall port 8080 so only the proxy reaches it. Forward `https://marketplace.contoso.internal` to port 8080, pass the `Authorization` header unchanged, and set `X-Forwarded-For` and `X-Forwarded-Proto`. List the proxy's address, as the container sees it, in `Server__TrustedProxies` (addresses or CIDR ranges); with the list empty the server trusts any sender and logs a warning. Allow request bodies of at least 51 MB.
 2. **Admins.** Use `Auth__AdminGroup`, or `Auth__AdminAccounts__0`, `__1`, and so on. An entry with a domain (`CONTOSO\alex`) matches that account only; a bare `alex` matches that user name in any domain.
 3. **Check it.** `curl https://marketplace.contoso.internal/api/health` shows the server version, the client versions, the sign-in schemes, `"artifactStore": "ok"`, and `"ldap": "ok"` when a domain is set. Then open the portal in Edge on a domain PC: it knows who you are without asking.
 
@@ -106,7 +121,7 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 | Setting                                                     | Default                                               | Meaning                                                                                                                                                                   |
 | ----------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ConnectionStrings:Marketplace`                             | a local database                                      | PostgreSQL connection string.                                                                                                                                             |
-| `Server:PublicBaseUrl`                                      | `https://marketplace.contoso.internal`                | Required. The HTTPS base clients reach; every link and download URL is built from it.                                                                                     |
+| `Server:PublicBaseUrl`                                      | always set it                                         | Required. The HTTPS base clients reach; every link and download URL is built from it.                                                                                     |
 | `Server:TrustedProxies`                                     | empty                                                 | Reverse proxies whose `X-Forwarded-*` headers are trusted.                                                                                                                |
 | `Server:DownloadsPath`                                      | `/srv/downloads` in the image                         | Folder served at `/downloads`: the installer `manifest.json` and `releases/`.                                                                                             |
 | `Server:CliDownloadsPath`                                   | `/app/downloads` in the image                         | Folder baked into the image holding `linux-x64/agent-plugins`, served at `/downloads` after `DownloadsPath`, so a mounted downloads volume never hides it.                |
@@ -138,25 +153,26 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 
 1. **Back up.** `pg_dump -Fc` the database (see [Back up and restore](#8-back-up-and-restore)). Artifact Keeper needs no migration: V2 reads every V1 archive at its stored path, `….alt.zip` ones included.
 2. **Start the V2 image.** The `V2` migration runs at startup. It merges each person's account spellings (`CONTOSO\alex`, `alex@contoso.internal`, a bare `alex`) into one user, turns team members into owners and publishers, moves `app:` and `github:` members to OIDC publishers, moves MCP approval from packages to versions, and moves problem reports to package feedback. It drops share links, invite links, suggestions, and the generated namespace archives.
-3. **Update the clients.** With `Client:MinimumVersion` at its default `2.0.0`, V1 apps and CLIs get `426 Update Agent Plugins`, which sends people to the download page. Push the V2 installer to the fleet as below. On its first launch the V2 desktop app moves the V1 ledger (`installations.json`, Ledger v4) into its SQLite database (`state.db`, Ledger v5), re-keying each installation to `ns/pkg@ver`. It does not rewrite installed skill files, and MCP approvals and saved variables carry over. Installed names stay `{ns}-{component}`.
-4. **Move pipelines.** V1's `ci/publish-skills` action and template are gone. Teams copy a template from [`ci/`](../ci/) and keep their OIDC identity (now an OIDC publisher) or switch to a scoped token. See [Publish from Git](ci.md).
+3. **Update the clients.** A V1 app or CLI gets `426 Update Agent Plugins` from a V2 server whatever `Client:MinimumVersion` says, and a V2 app can't use a V1 server, so schedule the server upgrade and the fleet push together: copy the V2 installers into the downloads folder before you start the V2 image, so the `426` page has something to offer, then push them with Intune as below. On its first launch the V2 desktop app moves the V1 ledger (`installations.json`, Ledger v4) into its SQLite database (`state.db`, Ledger v5), re-keying each installation to `ns/pkg@ver`. It does not rewrite installed skill files, and MCP approvals and saved variables carry over. Installed names stay `{ns}-{component}`.
+4. **If you must roll back**, stop the V2 container, restore the dump into an empty database with `pg_restore`, and start the V1 image tag. Anything published after the upgrade is lost from the index.
+5. **Move pipelines.** V1's `ci/publish-skills` action and template are gone. Teams copy a template from [`ci/`](../ci/) and keep their OIDC identity (now an OIDC publisher) or switch to a scoped token. See [Publish from Git](ci.md).
 
 ## 4. Roll out the Windows app
 
 ### Install it
 
-Every release builds two installers. Both carry the desktop app (`agent-plugins-app.exe`), the CLI (`agent-plugins.exe`), and a bundled `uv` and `uvx` in `tools\`, so a PC behind a proxy or Defender rules needs no `uv` download.
+`pnpm tauri build` on Windows builds two installers into `target/release/bundle/` (`nsis/` and `msi/`); CI uploads them as the `windows-application-bundles` artifact of the Windows job. Both carry the desktop app (`agent-plugins-app.exe`), the CLI (`agent-plugins.exe`), and a bundled `uv` and `uvx` in `tools\`, so a PC behind a proxy or Defender rules needs no `uv` download.
 
-| Installer                         | Installs for                                                                                               | Silent command                                                                    |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `Agent Plugins_<v>_x64-setup.exe` | The current user, in `%LOCALAPPDATA%\Agent Plugins`. Needs no admin rights.                                | `"Agent Plugins_2.0.0_x64-setup.exe" /S`                                          |
-| `Agent Plugins_<v>_x64_en-US.msi` | Every user when run elevated; the current user with `ALLUSERS=""`. Suits Intune and Configuration Manager. | `msiexec /i "Agent Plugins_2.0.0_x64_en-US.msi" /qn` (add `ALLUSERS=""` per user) |
+| Installer                         | Installs for                                                                                                                                         | Silent command                                                                    |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `Agent Plugins_<v>_x64-setup.exe` | The current user, in `%LOCALAPPDATA%\Agent Plugins`. Needs no admin rights.                                                                          | `"Agent Plugins_2.0.0_x64-setup.exe" /S`                                          |
+| `Agent Plugins_<v>_x64_en-US.msi` | Every user when run elevated; the current user with `ALLUSERS=""`. In Intune, upload it as a line-of-business app, which detects it by product code. | `msiexec /i "Agent Plugins_2.0.0_x64_en-US.msi" /qn` (add `ALLUSERS=""` per user) |
 
 The app needs the Microsoft Edge WebView2 Runtime. Windows 11 includes it; on Windows 10 the installers download it, which fails without internet access, so deploy the WebView2 Evergreen Standalone Installer first. The app and CLI put their folder and `tools\` on the user `PATH`; uninstalling takes them off.
 
 ### Point it at your marketplace
 
-Set these values under `HKLM\Software\Policies\AgentPlugins` through Group Policy Preferences or an Intune script.
+Set these values under `HKLM\Software\Policies\AgentPlugins` through Group Policy Preferences or an Intune platform script. An Intune script must run as SYSTEM (not with the user's credentials) and in the 64-bit PowerShell host.
 
 | Value                | Type                            | Read from       | Meaning                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -177,9 +193,18 @@ A build can also carry the index: set `AGENT_PLUGINS_PYPI_INDEX` when building, 
 
 On a PC, `agent-plugins doctor` checks the result: `uv` and `uvx` run, `UV_SYSTEM_CERTS=1` makes `uv` trust the corporate root CA, `uv.toml` and `UV_DEFAULT_INDEX` name the index, and the index answers over HTTPS through the proxy. `doctor --fix` repairs the settings. See [doctor checks](cli.md#doctor-checks).
 
+### Let MCP servers sign in as the user
+
+An internal MCP server that accepts Kerberos or Entra sign-in needs no API key. The AI app runs `agent-plugins mcp-bridge` as a local server ([how it works](cli.md#mcp-bridge)), and the bridge forwards each request to the remote server with the user's own sign-in. Four things must line up:
+
+1. The MCP server accepts Negotiate, which needs its own SPN, `HTTP/<its host>`, as in [Set up Kerberos](#1-set-up-kerberos); or it accepts Entra tokens.
+2. Its package declares `"auth": "negotiate"` or `"auth": "entra"` in the MCP document ([MCP documents](ci.md#mcp-documents)).
+3. The server lists the host in `Mcp:AllowedRemoteDomains`, so the version is `internal-remote` and needs no admin review.
+4. The PCs list the host in the `AllowedAuthDomains` policy above. The bridge sends a user's sign-in to no other host.
+
 ### Let the portal open the app
 
-The portal's **Install** button opens an `agent-plugins://install/…` link, and Edge and Chrome ask once per site. Set the policy `AutoLaunchProtocolsFromOrigins`, in `HKLM\Software\Policies\Microsoft\Edge` and `HKLM\Software\Policies\Google\Chrome`, to:
+The portal's **Install** button opens an `agent-plugins://install/…` link, and Edge and Chrome ask once per site. Set the policy `AutoLaunchProtocolsFromOrigins`, in `HKLM\Software\Policies\Microsoft\Edge` and `HKLM\Software\Policies\Google\Chrome`, to this JSON as one `REG_SZ` string, or through the browsers' administrative templates:
 
 ```json
 [{ "protocol": "agent-plugins", "allowed_origins": ["https://marketplace.contoso.internal"] }]
@@ -187,7 +212,7 @@ The portal's **Install** button opens an `agent-plugins://install/…` link, and
 
 ### Publish installers on the download page
 
-The portal's download button reads `/downloads/manifest.json` from `Server:DownloadsPath` and serves `releases/<version>/` beside it; `server/releases/manifest.json` shows the shape, with each file's size and SHA-256. After copying a release, set `Client__LatestVersion` and restart. Raise `Client__MinimumVersion` only when older clients must stop.
+The portal's download button reads `/downloads/manifest.json` from `Server:DownloadsPath` (the `./downloads` folder in the compose file, which can start empty). Copy the installer to `downloads/releases/<version>/`, and write `manifest.json` by hand in the shape of `server/releases/manifest.json`: for each platform, `file` is the path below `downloads/`, with its `sizeBytes` and lowercase `sha256` (`Get-FileHash -Algorithm SHA256`). After copying a release, set `Client__LatestVersion` and restart. Raise `Client__MinimumVersion` only when older clients must stop.
 
 ## 5. Containers and sandbox VMs
 
@@ -229,7 +254,7 @@ scrape_configs:
 
 When a package is malicious or leaks a secret:
 
-1. **Remove it from every machine.** On the package page choose **Revoke**, or `PUT /api/v2/packages/{ns}/{pkg}/revoke`. Every client uninstalls it at its next sync, within 15 minutes. Team owners and admins can revoke; only an admin can undo an admin's revocation (`DELETE` on the same path).
+1. **Remove it from every machine.** On the package page choose **Revoke**, or `PUT /api/v2/packages/{ns}/{pkg}/revoke`. Every running desktop app uninstalls it at its next sync, within 15 minutes; a PC whose app isn't running does so within 15 minutes of its next start. A container image built with `export` keeps its copy until it is rebuilt, so rebuild those too. Team owners and admins can revoke; only an admin can undo an admin's revocation (`DELETE` on the same path).
 2. **Or withdraw one version.** `PUT /api/v2/packages/{ns}/{pkg}/versions/{ver}/yank` takes a bad version out of the catalog, so the previous one is listed again; machines that installed it keep it. `DELETE` restores it. For a package that is merely superseded, **Deprecate** (`PUT …/deprecation` with `{ "replacedBy": "ns/new-package", "message": "…" }`) hides it from search and offers the replacement without uninstalling anything.
 3. **See who had it.** `GET /api/v2/admin/packages/{ns}/{pkg}/installs?format=csv` lists every machine whose last heartbeat had it, with version, client version, and environment.
 4. **Stop the publisher.** `PUT /api/v2/admin/blocks/CONTOSO%5Calex` with an optional `{ "reason": "…" }` blocks an account: it can still read but can't publish or change anything. For a pipeline, revoke its token (`DELETE /api/v2/tokens/{id}`) or remove its OIDC publisher from the team.

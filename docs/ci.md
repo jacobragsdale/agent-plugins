@@ -11,7 +11,7 @@ Every package has one source of truth, so CI never overwrites an edit someone ma
 | **Portal-managed** | The web portal (skill editor, MCP server editor, folder upload) or `agent-plugins publish`. Team publishers edit it directly; anyone else sends feedback. | The server takes the next patch unless the publisher names a version.            |
 | **Git-managed**    | The repository. The package page shows **Managed in Git** with a link to the repository folder, and the server refuses any other publish with `409`.      | The server takes the next patch whenever the files differ from the live version. |
 
-A package becomes Git-managed the first time `publish-repo` publishes it. To hand it back to the portal, for example when a team retires the repository, an owner uses **Detach from Git** on the package page (`POST /api/v2/packages/{ns}/{pkg}/detach-git`).
+A package becomes Git-managed the first time `publish-repo` publishes it, including a package the team first published from the portal under the same ID: the repository takes it over and publishes the next patch if its files differ. To hand it back to the portal, for example when a team retires the repository, an owner uses **Detach from Git** on the package page (`POST /api/v2/packages/{ns}/{pkg}/detach-git`).
 
 ## Lay out the repository
 
@@ -75,7 +75,7 @@ An MCP document uses the closed `mcp.json` 1.0.0 shape: a `$schema` of exactly `
 | `type`               | all                      | `stdio`, `streamable-http`, or `sse`. Prefer `streamable-http`: it runs no code on anyone's machine and works in Claude Desktop through `mcp-bridge`.                                                                                                                                  |
 | `url`                | `streamable-http`, `sse` | `https` (plain `http` only for `localhost`), with a host and no user name or password.                                                                                                                                                                                                 |
 | `headers`            | `streamable-http`, `sse` | `Authorization`, `Proxy-Authorization`, `X-API-Key`, and `API-Key` must be an environment reference, `${NAME}` or `Bearer ${NAME}`; a literal secret is refused.                                                                                                                       |
-| `auth`               | `streamable-http`, `sse` | `none` (default), `negotiate` (Windows Kerberos), or `entra` (an Entra access token). `mcp-bridge` attaches the user's sign-in only to hosts in the IT allowlist, so the user has no key to paste.                                                                                     |
+| `auth`               | `streamable-http`, `sse` | `none` (default), `negotiate` (Windows Kerberos), or `entra` (an Entra access token). `mcp-bridge` attaches the user's sign-in only to hosts in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)), so the user has no key to paste.            |
 | `command`            | `stdio`                  | A bare program on `PATH`, such as `uvx` or `npx`. Paths into the package (`./bin/server`, `${PLUGIN_ROOT}`) are refused: publish the server to the internal PyPI or npm registry instead.                                                                                              |
 | `args`, `env`, `cwd` | `stdio`                  | Optional. `env` values may reference `${NAME}`.                                                                                                                                                                                                                                        |
 | `envMetadata`        | all                      | Optional map from a variable name to `{ "description", "required", "secret", "helpUrl" }`. `required` defaults to `true` and `secret` to `false`. The portal and `agent-plugins mcp env` show it to the person setting the variable, with `helpUrl` linking to where they get a token. |
@@ -104,17 +104,17 @@ The root manifest is Manifest v2. [`schemas/v2/source-manifest.schema.json`](../
 }
 ```
 
-| Field                               | Rules                                                                                                                                                                                                           |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`                           | `2`.                                                                                                                                                                                                            |
-| `source.id`                         | 2–16 lowercase letters, digits, or single hyphens, starting with a letter. Replaced by the namespace you publish to.                                                                                            |
-| `source.name`, `source.description` | 1–120 and 1–1,024 characters.                                                                                                                                                                                   |
-| `packages[].id`                     | 1–64 lowercase letters, digits, and single hyphens; unique in the manifest.                                                                                                                                     |
-| `packages[].name`, `description`    | Optional display text, 1–120 and 1–1,024 characters.                                                                                                                                                            |
-| `packages[].components[]`           | One or more `{ "kind": "skill" \| "mcpServer", "id", "path" }`. A skill's `path` is a folder with a `SKILL.md`; an MCP server's is a document as above. `id` is required when a package has several components. |
-| `packages[].conflictsWith`          | Optional list of `ns/package` IDs that can't be installed beside this one.                                                                                                                                      |
-| `packages[].tags`                   | V2 addition. Optional list of tags, at most 10, each up to 32 lowercase letters, digits, and hyphens.                                                                                                           |
-| `packages[].deprecated`             | V2 addition. Optional `{ "replacedBy": "ns/new-package", "message": "…" }`. Hides the package from default search and offers the replacement, without uninstalling it.                                          |
+| Field                               | Rules                                                                                                                                                                                                                  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                           | `2`.                                                                                                                                                                                                                   |
+| `source.id`                         | 2–16 lowercase letters, digits, or single hyphens, starting with a letter. Replaced by the namespace you publish to.                                                                                                   |
+| `source.name`, `source.description` | 1–120 and 1–1,024 characters.                                                                                                                                                                                          |
+| `packages[].id`                     | 1–64 lowercase letters, digits, and single hyphens; unique in the manifest.                                                                                                                                            |
+| `packages[].name`, `description`    | Optional display text, 1–120 and 1–1,024 characters.                                                                                                                                                                   |
+| `packages[].components[]`           | One or more `{ "kind": "skill" \| "mcpServer", "id", "path" }`. A skill's `path` is a folder with a `SKILL.md`; an MCP server's is a document as above. `id` is required when a package has several components.        |
+| `packages[].conflictsWith`          | Optional list of `ns/package` IDs that can't be installed beside this one.                                                                                                                                             |
+| `packages[].tags`                   | V2 addition, not yet accepted by `publish-repo` (see below). Optional list of tags, at most 10, each up to 32 lowercase letters, digits, and hyphens.                                                                  |
+| `packages[].deprecated`             | V2 addition, not yet accepted by `publish-repo` (see below). Optional `{ "replacedBy": "ns/new-package", "message": "…" }`. Hides the package from default search and offers the replacement, without uninstalling it. |
 
 `auth` and `envMetadata` live in the MCP document, not in the manifest. The document is limited to 1 MB, and unknown fields are refused.
 
@@ -131,8 +131,6 @@ Every package is staged the way `agent-plugins publish` stages it, then validate
 - an MCP `env` or `headers` entry whose name says token, secret, password, key, auth, or cookie, with a literal value instead of `${NAME}`;
 - a symbolic link, a path outside the package, or more than 2,000 files or 50 MB.
 
-The repository zip itself is limited to 50 MB; point `publish-repo` at the folder that holds the packages when the repository is larger.
-
 ## Versions and provenance
 
 The server picks every version, so the repository holds no version numbers.
@@ -143,17 +141,17 @@ The server picks every version, so the repository holds no version numbers.
 | Has the same files as the live version | Nothing. Running the same commit again changes nothing.                     |
 | Has different files                    | Publishes the patch after the highest version ever used: `1.2.0` → `1.2.1`. |
 
-Nothing publishes unless every package passes, so a repository is never half released. If a publish fails after the checks, for example because another publish took the same version at the same moment, the others still go out and a rerun finishes the rest.
+`publish-repo` checks every package before it publishes any, and publishes nothing if one fails a check, so a broken package never ships beside its neighbours. A failure after the checks is different: if another publish takes the same version at the same moment, that one package fails, the others still go out, and a rerun publishes what is still different.
 
 Each version records where it came from: the repository URL, branch, the package's folder, and the commit. The package page links to the exact folder, and the audit log shows the commit.
 
 ### Packages that left the repository
 
-When a package this repository published before is no longer in it, `publish-repo` lists it as **no longer in the repository**. With `--prune` it archives it instead: every version is withdrawn, so it leaves the catalog, but machines that installed it keep it until an owner revokes it. A package counts as this repository's when its newest version records the same repository URL.
+When a package this repository published before is no longer in it, `publish-repo` lists it as **no longer in the repository** and leaves it published. The templates don't prune; add `--prune` to the `publish-repo` line to archive such packages instead: every version is withdrawn, so it leaves the catalog, but machines that installed it keep it until an owner revokes it. A package counts as this repository's when its newest version records the same repository URL.
 
 ### The report
 
-`publish-repo` and `validate --repo` print a Markdown summary that the templates append to the job summary:
+`publish-repo` prints a Markdown summary that the templates append to the job summary. This one is from `publish-repo --dry-run`; `validate --repo` runs only the local checks and prints the same table without live versions.
 
 ```text
 ### data-team: 1 to publish, 1 unchanged (dry run)
@@ -185,32 +183,32 @@ A read token (`ap_read_…`) is for containers and sandbox VMs, not CI; it can b
 
 The pipeline's own identity provider mints a short-lived token for the marketplace, and the team trusts that pipeline by name.
 
-1. **The marketplace admins trust the issuer, once.** Each `Auth:Machines` entry names one issuer. The server reads its keys from `<Authority>/.well-known/openid-configuration`, and the caller's name is `Prefix` plus the `AccountClaim` value:
+1. **The marketplace admins trust the issuer, once.** Ask them whether `Auth:Machines` already has an entry for your issuer. Each `Auth:Machines` entry names one issuer. The server reads its keys from `<Authority>/.well-known/openid-configuration`, and the caller's name is `Prefix` plus the `AccountClaim` value:
 
    ```json
    {
      "Auth": {
        "Machines": [
          { "Authority": "https://token.actions.githubusercontent.com", "Audience": "https://marketplace.contoso.internal", "AccountClaim": "repository", "Prefix": "github:" },
-         { "Authority": "https://login.microsoftonline.com/<tenant-id>/v2.0", "Audience": "<marketplace app's client ID>", "AccountClaim": "oid", "Prefix": "app:" }
+         { "Authority": "https://login.microsoftonline.com/<tenant-id>/v2.0", "Audience": "<marketplace-app-id>", "AccountClaim": "oid", "Prefix": "app:" }
        ]
      }
    }
    ```
 
-   A token with an `scp` claim belongs to a person and is refused: pipelines need app-only tokens.
+   `<marketplace-app-id>` is the client ID of the Entra app registration that stands for the marketplace; it must equal the `aud` claim of the tokens pipelines get for it. A token with an `scp` claim belongs to a person and is refused: pipelines need app-only tokens.
 
-2. **A team owner adds the pipeline**, on the CI settings page or with `PUT /api/v2/teams/{ns}/oidc-publishers` and `{ "subject": "github:contoso/skills" }`. `DELETE /api/v2/teams/{ns}/oidc-publishers?subject=…` removes it.
+2. **A team owner adds the pipeline** as `Prefix` plus its claim: `github:<owner>/<repo>` for GitHub Actions, or `app:<object ID of the pipeline's service principal>` for Entra. Add it on the CI settings page or with `PUT /api/v2/teams/{ns}/oidc-publishers` and `{ "subject": "github:contoso/skills" }`. `DELETE /api/v2/teams/{ns}/oidc-publishers?subject=…` removes it.
 
-3. **The pipeline puts the token in `AGENT_PLUGINS_TOKEN`.** The GitHub Actions template does this when no secret is set (below). On Azure Pipelines, an Azure CLI step with a workload identity federation service connection can get one with `az account get-access-token --resource <app ID URI>`.
+3. **The pipeline puts the token in `AGENT_PLUGINS_TOKEN`.** The GitHub Actions template does this when no secret is set (below). On Azure Pipelines, an Azure CLI step with a workload identity federation service connection can get one with `az account get-access-token --resource <marketplace-app-id> --query accessToken -o tsv` and export it as `AGENT_PLUGINS_TOKEN` before `publish-repo` in the same step, in place of the secret mapping below.
 
 ## Add a pipeline
 
-Each template in [`ci/`](../ci/) downloads the Linux CLI from the marketplace, validates on pull requests, and publishes on `main`. Copy one into the repository and set `NAMESPACE` and `AGENT_PLUGINS_MARKETPLACE_URL`.
+Each template in [`ci/`](../ci/) downloads the Linux CLI from the marketplace, validates on pull requests, and publishes on `main`. Copy one into the repository and edit the two variables at its top: `NAMESPACE` (your team) and `AGENT_PLUGINS_MARKETPLACE_URL` (`https://marketplace.contoso.internal`, with no trailing slash, because the GitHub template also uses it as the OIDC audience). The runner must reach the marketplace: hosted runners on the public internet usually can't, so use a self-hosted runner or an internal agent pool.
 
 ### GitHub Actions
 
-Copy [`ci/github-actions.yml`](../ci/github-actions.yml) to `.github/workflows/agent-plugins.yml`. Without an `AGENT_PLUGINS_TOKEN` secret, it signs in with GitHub's OIDC token, which needs `id-token: write`:
+Copy [`ci/github-actions.yml`](../ci/github-actions.yml) to `.github/workflows/agent-plugins.yml`. Without an `AGENT_PLUGINS_TOKEN` secret, it signs in with GitHub's OIDC token; the template already grants the job `id-token: write`:
 
 ```yaml
 - name: Publish
@@ -278,10 +276,10 @@ agent-plugins:publish:
 The steps are the same everywhere:
 
 ```bash
-curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
-chmod +x /usr/local/bin/agent-plugins
-agent-plugins validate --repo .                                # pull requests, no credentials
-agent-plugins publish-repo . --namespace "$NAMESPACE"          # main, with AGENT_PLUGINS_TOKEN set
+curl -fsSL -o ./agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+chmod +x ./agent-plugins
+./agent-plugins validate --repo .                              # pull requests, no credentials
+./agent-plugins publish-repo . --namespace "$NAMESPACE"        # main, with AGENT_PLUGINS_TOKEN set
 ```
 
 ## When a run fails
@@ -292,9 +290,9 @@ The CLI's exit code says what kind of failure it was, and the log or job summary
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `8`  | A package failed validation or the credential scan. Nothing was published.                                                                                                                                                                                                              | The summary names each folder and the problem, the same messages `agent-plugins validate --repo .` prints locally. Fix them and push again.                           |
 | `7`  | The marketplace refused the sign-in or the namespace: an unknown, revoked, or expired token; a token for another team; an untrusted issuer or wrong audience; a pipeline the team hasn't added; a person's token instead of an app-only one; a namespace the caller may not publish to. | Read the message: it names the cause. Ask a team owner for a new token, or to add the pipeline's subject under **CI settings**, or the admins to fix `Auth:Machines`. |
-| `6`  | A conflict: the package was revoked, or another publish took the version at the same moment.                                                                                                                                                                                            | Rerun for a race; it publishes only what is still different. A revoked package must be restored by an owner first.                                                    |
+| `6`  | A conflict: the package was revoked, or another publish took the version at the same moment.                                                                                                                                                                                            | Rerun for a race; it publishes only what is still different. A revoked package must be restored first: by an owner, or by an admin if an admin revoked it.            |
 | `5`  | The runner couldn't reach the marketplace.                                                                                                                                                                                                                                              | Run on a runner inside the network (a self-hosted runner, an internal agent pool), and check the proxy.                                                               |
 | `2`  | The command line is wrong.                                                                                                                                                                                                                                                              | Compare with the template.                                                                                                                                            |
 | `1`  | Anything else.                                                                                                                                                                                                                                                                          | Read the message.                                                                                                                                                     |
 
-Two server answers carry their own advice: `The repository is larger than the 50 MB limit` (point `publish-repo` at the folder that holds the packages), and `Too many changes in a short time. Wait N seconds` after more than `RateLimits:UploadsPerHour` publishes in an hour.
+Two server answers carry their own advice: `The repository is larger than the 50 MB limit` (point `publish-repo` at the folder that holds the packages), and `Too many changes in a short time. Wait N seconds` after more than `RateLimits:UploadsPerHour` (default 60) publishing requests from one account in an hour; a whole `publish-repo` run is one request.
