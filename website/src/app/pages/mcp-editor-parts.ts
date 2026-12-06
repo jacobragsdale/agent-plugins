@@ -1,13 +1,12 @@
 import { Component, computed, input, model, output } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
-import { MatButtonToggleModule } from "@angular/material/button-toggle";
 import { MatCheckboxModule } from "@angular/material/checkbox";
 import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
 import { MatSelectModule } from "@angular/material/select";
 import type { McpAuth } from "../api";
 import type { FormProblem, HeaderForm, HeaderTemplate, ServerForm, VariableForm } from "../mcp";
-import { addHeader, factsOf, mcpJsonText, referencedVariables, runtimeLabel, runtimeOf, transportOf, variable } from "../mcp";
+import { addHeader, factsOf, mcpJsonText, referencedVariables, transportOf, variable } from "../mcp";
 import { trustCopy } from "../trust";
 import { Icon } from "../shared/icon";
 import { McpServerFacts } from "../shared/mcp-server-facts";
@@ -124,53 +123,6 @@ export class McpRemoteFields {
 
   protected add(template: HeaderTemplate): void {
     this.server.set(addHeader(this.server(), template));
-  }
-}
-
-/** The command that starts a local server, its arguments, and where it runs. */
-@Component({
-  selector: "app-mcp-local-fields",
-  imports: [MatFormFieldModule, MatInputModule],
-  template: `
-    <mat-form-field appearance="outline">
-      <mat-label>Command</mat-label>
-      <input matInput required placeholder="uvx" [value]="server().command" (input)="patch({ command: value($event) })" />
-      <mat-hint>{{ runtimeHint() }}</mat-hint>
-    </mat-form-field>
-    <mat-form-field appearance="outline">
-      <mat-label>Arguments</mat-label>
-      <textarea matInput rows="3" placeholder="tickets-mcp&#10;--read-only" [value]="server().args.join('\\n')" (input)="patch({ args: value($event).split('\\n') })"></textarea>
-      <mat-hint>One per line.</mat-hint>
-    </mat-form-field>
-    <mat-form-field appearance="outline">
-      <mat-label>Working folder (optional)</mat-label>
-      <input matInput [value]="server().cwd" (input)="patch({ cwd: value($event) })" />
-      <mat-hint>A folder on the PC, such as $&#123;HOME&#125;/tickets. Most servers don't need one.</mat-hint>
-    </mat-form-field>
-  `,
-  styles: `
-    :host {
-      display: grid;
-      gap: 0.75rem;
-    }
-    mat-form-field {
-      width: 100%;
-    }
-  `
-})
-export class McpLocalFields {
-  public readonly server = model.required<ServerForm>();
-
-  protected readonly value = valueOf;
-  protected readonly runtimeHint = computed(() => {
-    const runtime = runtimeOf(this.server().command);
-    return runtime === null
-      ? "A program on the PATH, like uvx, npx, or docker. People need it before the server can start."
-      : `People need ${runtimeLabel(runtime)} first; the app checks and tells them.`;
-  });
-
-  protected patch(changes: Partial<ServerForm>): void {
-    this.server.set({ ...this.server(), ...changes });
   }
 }
 
@@ -299,25 +251,18 @@ export class McpVariables {
 /** One server in the editor: its name, where it runs, and what it needs. */
 @Component({
   selector: "app-mcp-server-editor",
-  imports: [MatButtonModule, MatButtonToggleModule, MatFormFieldModule, MatInputModule, Icon, McpRemoteFields, McpLocalFields, McpVariables],
+  imports: [MatButtonModule, MatFormFieldModule, MatInputModule, Icon, McpRemoteFields, McpVariables],
   template: `
     <div class="row">
       <mat-form-field appearance="outline" subscriptSizing="dynamic">
         <mat-label>Server name</mat-label>
         <input matInput required maxlength="64" placeholder="warehouse" [value]="server().name" (input)="patch({ name: value($event) })" />
       </mat-form-field>
-      <mat-button-toggle-group aria-label="Where the server runs" hideSingleSelectionIndicator [value]="server().kind" (change)="setKind($event.value)">
-        <mat-button-toggle value="remote">Online service</mat-button-toggle>
-        <mat-button-toggle value="local">Program on the PC</mat-button-toggle>
-      </mat-button-toggle-group>
+      <span class="muted">Remote MCP servers only; use a Skill for local workflows.</span>
       <span class="spacer"></span>
       <button mat-button type="button" class="danger" [hidden]="!removable()" (click)="remove.emit()"><app-icon name="delete" />Remove server</button>
     </div>
-    @if (server().kind === "remote") {
-      <app-mcp-remote-fields [(server)]="server" />
-    } @else {
-      <app-mcp-local-fields [(server)]="server" />
-    }
+    <app-mcp-remote-fields [(server)]="server" />
     <app-mcp-variables [(server)]="server" />
     @if (problems().length > 0) {
       <ul class="problem" role="status">
@@ -346,12 +291,6 @@ export class McpServerEditor {
 
   protected patch(changes: Partial<ServerForm>): void {
     this.server.set({ ...this.server(), ...changes });
-  }
-
-  protected setKind(kind: unknown): void {
-    if (kind === "remote" || kind === "local") {
-      this.patch({ kind });
-    }
   }
 }
 

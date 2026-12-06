@@ -3,8 +3,15 @@
 
 use crate::catalog::{read_manifest_catalog, ManifestCatalog};
 use crate::manifest::{SourceManifest, SOURCE_MANIFEST_FILE};
+use crate::mcp::McpServer;
 use std::fs;
 use std::path::Path;
+
+/// Compiled binary extensions refused on publish: skills carry instructions
+/// and text scripts, never pre-built native executables or libraries.
+const BLOCKED_BINARY_EXTENSIONS: [&str; 10] = [
+    "exe", "dll", "msi", "so", "dylib", "com", "scr", "cpl", "ocx", "sys",
+];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceValidationError {
@@ -23,7 +30,11 @@ pub struct SourceValidationReport {
 pub fn validate_source(input: &str) -> Result<SourceValidationReport, String> {
     let root = Path::new(input);
     require_strict_manifest(root)?;
-    Ok(report_catalog(&read_manifest_catalog(root)?))
+    let catalog = read_manifest_catalog(root)?;
+    let mut report = report_catalog(&catalog);
+    reject_stdio_mcp_servers(&catalog, &mut report);
+    reject_compiled_binaries(root, &mut report)?;
+    Ok(report)
 }
 
 /// Publishing is strict even though the app reads fetched manifests
@@ -48,6 +59,61 @@ fn report_catalog(catalog: &ManifestCatalog) -> SourceValidationReport {
             })
             .collect(),
     }
+}
+
+fn reject_stdio_mcp_servers(catalog: &ManifestCatalog, report: &mut SourceValidationReport) {
+    for item in catalog.items.values() {
+        for component in &item.components {
+            if matches!(component.mcp_server, Some(McpServer::Stdio { .. })) {
+                report.errors.push(SourceValidationError {
+                    path: component.source.clone(),
+                    message: "Local stdio MCP servers are not supported. Use a Skill for local workflows, or publish a remote streamable-http MCP server.".to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn reject_compiled_binaries(
+    root: &Path,
+    report: &mut SourceValidationReport,
+) -> Result<(), String> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)
+            .map_err(|error| format!("Could not read {}: {error}", dir.display()))?
+        {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            let path = entry.path();
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() {
+                if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                    let lower = ext.to_ascii_lowercase();
+                    if BLOCKED_BINARY_EXTENSIONS.contains(&lower.as_str()) {
+                        let relative = path
+                            .strip_prefix(root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        found.push((relative, lower));
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    for (relative, ext) in found {
+        report.errors.push(SourceValidationError {
+            path: relative,
+            message: format!(
+                "Compiled binary files (.{ext}) are not allowed in packages; remove it before publishing."
+            ),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -76,5 +142,41 @@ mod tests {
         )
         .expect("write");
         assert!(validate_source(&root.path().display().to_string()).is_err());
+    }
+
+    #[test]
+    fn stdio_mcp_servers_are_refused_on_publish() {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir_all(root.path().join("mcp")).expect("dir");
+        fs::write(
+            root.path().join("mcp/db.json"),
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"db":{"type":"stdio","command":"uvx","args":["db-mcp"]}}}"#,
+        )
+        .expect("mcp");
+        fs::write(
+            root.path().join(SOURCE_MANIFEST_FILE),
+            r#"{"version":2,"source":{"id":"acme","name":"Acme","description":"Acme"},"packages":[{"id":"db","components":[{"kind":"mcpServer","path":"mcp/db.json"}]}]}"#,
+        )
+        .expect("manifest");
+        let report = validate_source(&root.path().display().to_string()).expect("report");
+        assert!(
+            report.errors.iter().any(|error| error
+                .message
+                .contains("Local stdio MCP servers are not supported")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn compiled_binaries_are_refused_on_publish() {
+        let root = tempfile::tempdir().expect("root");
+        crate::package::tests::write_package(root.path(), "acme", "review", "review", None);
+        fs::write(root.path().join("skills/review/helper.exe"), b"MZ").expect("exe");
+        fs::write(root.path().join("skills/review/lib.DLL"), b"MZ").expect("dll");
+        let report = validate_source(&root.path().display().to_string()).expect("report");
+        assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
+        assert!(report.errors[0].path.ends_with("helper.exe"));
+        assert!(report.errors[1].path.ends_with("lib.DLL"));
     }
 }

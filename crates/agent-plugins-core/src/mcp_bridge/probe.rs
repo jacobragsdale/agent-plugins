@@ -48,7 +48,6 @@ pub async fn test_connection(
     let options = Options {
         listen: false,
         drain: Duration::from_secs(1),
-        kill_grace: Duration::from_secs(1),
         ..Options::default()
     };
     probe(target, policy, env, tokens, timeout, &options).await

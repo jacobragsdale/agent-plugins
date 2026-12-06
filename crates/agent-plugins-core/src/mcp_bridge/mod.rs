@@ -1,16 +1,13 @@
 //! `mcp-bridge`: lets an AI app that only launches local `stdio` MCP servers
-//! (Claude Desktop, Cowork) reach a remote `streamable-http` server, or a
-//! local server whose settings hold `${VAR}` references, through Agent
-//! Plugins' own signed binary. See `docs/mcp-bridge-proposal.md`.
+//! (Claude Desktop, Cowork) reach a remote `streamable-http` server through
+//! Agent Plugins' own signed binary. See `docs/mcp-bridge-proposal.md`.
 //!
-//! Two modes, chosen by [`BridgeSpec`]:
-//!
-//! - **Remote:** every newline-delimited JSON-RPC message on the input is
-//!   sent as an HTTPS `POST`; JSON and server-sent-event answers come back as
-//!   one line each. Windows sign-in (`Negotiate`) and Entra tokens go only to
-//!   hosts the IT allowlist ([`BridgePolicy`]) names.
-//! - **Stdio:** the approved command is started with its declared variables
-//!   filled in, and the two streams are copied verbatim.
+//! Every newline-delimited JSON-RPC message on the input is sent as an HTTPS
+//! `POST`; JSON and server-sent-event answers come back as one line each.
+//! Windows sign-in (`Negotiate`) and Entra tokens go only to hosts the IT
+//! allowlist ([`BridgePolicy`]) names, and HTTP redirects are never followed.
+//! Local `stdio` MCP servers are not supported: local workflows belong in
+//! Skills.
 //!
 //! The output carries nothing but JSON-RPC; diagnostics go to stderr. Tool
 //! calls are counted per tool in a [`UsageRollup`], never with their
@@ -22,7 +19,6 @@ mod policy;
 mod probe;
 mod remote;
 mod sse;
-mod stdio;
 mod usage;
 
 #[cfg(test)]
@@ -38,7 +34,6 @@ pub use usage::{percentile, ErrorClass, UsageEntry, UsageRollup};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
@@ -65,9 +60,8 @@ const CODE_PARSE: i64 = -32700;
 
 pub use crate::mcp::McpAuth;
 
-/// What the bridge connects to. Header values, the URL, args, env values and
-/// `cwd` may hold `${VAR}` references, which are filled in from declared
-/// variables only.
+/// What the bridge connects to. Header values and the URL may hold `${VAR}`
+/// references, which are filled in from declared variables only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeSpec {
     Remote {
@@ -75,32 +69,17 @@ pub enum BridgeSpec {
         headers: BTreeMap<String, String>,
         auth: McpAuth,
     },
-    Stdio {
-        command: String,
-        args: Vec<String>,
-        env: BTreeMap<String, String>,
-        cwd: Option<PathBuf>,
-    },
 }
 
 impl BridgeSpec {
-    /// The bridge's view of an `mcp.json` server. The legacy `sse` transport
-    /// (a `GET` stream plus a separate `POST` endpoint) is not bridged.
+    /// The bridge's view of an `mcp.json` server. Local `stdio` servers and
+    /// the legacy `sse` transport are not bridged.
     pub fn from_server(server: &crate::mcp::McpServer) -> Result<Self, String> {
         use crate::mcp::McpServer;
         match server {
-            McpServer::Stdio {
-                command,
-                args,
-                env,
-                cwd,
-                ..
-            } => Ok(BridgeSpec::Stdio {
-                command: command.clone(),
-                args: args.clone(),
-                env: env.clone(),
-                cwd: cwd.as_ref().map(PathBuf::from),
-            }),
+            McpServer::Stdio { .. } => Err(
+                "Local stdio MCP servers are not supported. Use a Skill for local workflows, or publish a remote streamable-http MCP server.".to_string(),
+            ),
             McpServer::StreamableHttp {
                 url, headers, auth, ..
             } => Ok(BridgeSpec::Remote {
@@ -118,7 +97,6 @@ impl BridgeSpec {
     pub fn transport(&self) -> &'static str {
         match self {
             BridgeSpec::Remote { .. } => "streamable-http",
-            BridgeSpec::Stdio { .. } => "stdio",
         }
     }
 }
@@ -299,8 +277,6 @@ pub(crate) struct Options {
     listen: bool,
     /// How long requests still in flight may finish after the input closes.
     drain: Duration,
-    /// How long a stdio server may take to exit after its input closes.
-    kill_grace: Duration,
     flush_every: Duration,
 }
 
@@ -311,7 +287,6 @@ impl Default for Options {
             no_proxy: false,
             listen: true,
             drain: Duration::from_secs(5),
-            kill_grace: Duration::from_secs(5),
             flush_every: FLUSH_EVERY,
         }
     }
@@ -377,26 +352,6 @@ where
     match &context.target.spec {
         BridgeSpec::Remote { url, headers, auth } => {
             remote::run(context, url, headers, *auth, input, output, usage).await
-        }
-        BridgeSpec::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } => {
-            stdio::run(
-                context,
-                stdio::Launch {
-                    command,
-                    args,
-                    env,
-                    cwd: cwd.as_deref(),
-                },
-                input,
-                output,
-                usage,
-            )
-            .await
         }
     }
 }

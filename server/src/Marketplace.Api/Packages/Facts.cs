@@ -45,8 +45,8 @@ public sealed record McpServerFacts(
     }
 }
 
-/// <summary>A skill in a package version: its name (the component id), description, tags, and folder in the archive.</summary>
-public sealed record SkillFacts(string Name, string? Description, string[] Tags, string? Path)
+/// <summary>A skill in a package version: its name (the component id), description, tags, folder, and whether it includes runnable scripts.</summary>
+public sealed record SkillFacts(string Name, string? Description, string[] Tags, string? Path, bool HasScripts = false)
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 

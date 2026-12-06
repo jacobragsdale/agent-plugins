@@ -45,8 +45,8 @@ public static class SamplePackages
         return Zip(files);
     }
 
-    /// <summary>A skill plus an MCP server in one package: the public sees it once an admin approves the server.</summary>
-    public static byte[] SkillAndMcpPackage(string ns, string packageId, string description, string command = "node")
+    /// <summary>A skill plus a remote MCP server on an external host, which waits for admin review when public.</summary>
+    public static byte[] SkillAndMcpPackage(string ns, string packageId, string description, string endpoint = "https://db.contoso.example/mcp")
     {
         var manifest = $$"""
             {
@@ -69,7 +69,29 @@ public static class SamplePackages
         {
             ["agent-plugins.json"] = manifest,
             [$"skills/{packageId}/SKILL.md"] = $"---\nname: {packageId}\ndescription: {description}\n---\n\nUse the database server.\n",
-            ["mcp/database.json"] = $$"""{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "database": { "type": "stdio", "command": "{{command}}", "args": ["server.js"], "env": { "DB_TOKEN": "${DB_TOKEN}" } } } }""",
+            ["mcp/database.json"] = $$"""{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "database": { "type": "streamable-http", "url": "{{endpoint}}", "headers": { "Authorization": "Bearer ${DB_TOKEN}" } } } }""",
+        });
+    }
+
+    /// <summary>A disallowed local stdio MCP server, used to verify publish refuses it.</summary>
+    public static byte[] StdioMcpPackage(string ns, string packageId)
+    {
+        var manifest = $$"""
+            {
+              "version": 2,
+              "source": { "id": "{{ns}}", "name": "{{ns}}", "description": "Test packages." },
+              "packages": [
+                {
+                  "id": "{{packageId}}",
+                  "components": [{ "kind": "mcpServer", "id": "database", "path": "mcp/database.json" }]
+                }
+              ]
+            }
+            """;
+        return Zip(new Dictionary<string, string>
+        {
+            ["agent-plugins.json"] = manifest,
+            ["mcp/database.json"] = """{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "database": { "type": "stdio", "command": "uvx", "args": ["db-mcp"] } } }""",
         });
     }
 

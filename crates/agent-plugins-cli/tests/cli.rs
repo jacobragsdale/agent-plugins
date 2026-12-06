@@ -175,12 +175,12 @@ fn examples() -> PathBuf {
         .expect("examples")
 }
 
-/// An MCP document whose server starts a program, so installing it needs approval.
+/// An MCP document whose remote server reads a variable, so installing it needs approval.
 fn mcp_document(dir: &Path) -> PathBuf {
     let path = dir.join("warehouse.json");
     std::fs::write(
         &path,
-        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"warehouse":{"type":"stdio","command":"uvx","args":["contoso-warehouse-mcp"],"env":{"WAREHOUSE_TOKEN":"${WAREHOUSE_TOKEN}"}}}}"#,
+        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"warehouse":{"type":"streamable-http","url":"https://mcp.contoso.internal/warehouse","headers":{"Authorization":"Bearer ${WAREHOUSE_TOKEN}"}}}}"#,
     )
     .expect("mcp document");
     path
@@ -431,8 +431,8 @@ fn installing_an_mcp_server_without_a_terminal_needs_approve_mcp() {
         .as_str()
         .is_some_and(|hint| hint.contains("--approve-mcp")));
     assert_eq!(
-        envelope["error"]["details"]["mcpServers"][0]["command"],
-        "uvx"
+        envelope["error"]["details"]["mcpServers"][0]["url"],
+        "https://mcp.contoso.internal/warehouse"
     );
     let text = run(&mut sandbox.command(&["install", "--local", document]));
     assert_eq!(text.code, 3, "{text:?}");

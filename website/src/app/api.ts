@@ -125,7 +125,8 @@ const catalogPackageShape = z.object({
   activeUsers: z.number().int(),
   publishedAt: timestamp,
   restricted: z.boolean(),
-  sharedWithYou: z.boolean()
+  sharedWithYou: z.boolean(),
+  hasScripts: z.boolean().default(false)
 });
 export const catalogPackageSchema = catalogPackageShape.readonly();
 export type CatalogPackage = z.infer<typeof catalogPackageSchema>;

@@ -136,8 +136,8 @@ public sealed partial class V2ApiTests
         Assert.Equal("1.0.0", plugin["version"]!.GetValue<string>());
         Assert.Contains("name: cowork-helper\n", Encoding.UTF8.GetString(entries["skills/cowork-helper/SKILL.md"]));
         var server = JsonNode.Parse(entries[".mcp.json"])!["mcpServers"]!["cowork-database"]!;
-        Assert.Equal("node", server["command"]!.GetValue<string>());
-        Assert.Equal("${DB_TOKEN}", server["env"]!["DB_TOKEN"]!.GetValue<string>());
+        Assert.Equal("https://db.contoso.example/mcp", server["url"]!.GetValue<string>());
+        Assert.Equal("Bearer ${DB_TOKEN}", server["headers"]!["Authorization"]!.GetValue<string>());
 
         Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync($"{Api}/bundles/cowork/everything", new { name = "Everything", members = new[] { "cowork/helper", "cowork/greeter" } }, Json, Ct)).StatusCode);
         var bundle = Entries(await owner.GetByteArrayAsync($"{Api}/bundles/cowork/everything/export/cowork", Ct));

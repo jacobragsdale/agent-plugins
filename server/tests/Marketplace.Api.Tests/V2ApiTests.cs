@@ -149,7 +149,7 @@ public sealed partial class V2ApiTests(MarketplaceApiFactory factory) : IClassFi
 
         var first = await PublishAsync(owner, "mcpdev", "dbtool", SamplePackages.SkillAndMcpPackage("mcpdev", "dbtool", "Queries the database."), "1.0.0");
         Assert.Equal("pending", first.GetProperty("approval").GetString());
-        Assert.Equal("local", first.GetProperty("trustTier").GetString());
+        Assert.Equal("external-remote", first.GetProperty("trustTier").GetString());
         Assert.True(first.GetProperty("waitingForPublicReview").GetBoolean());
 
         // With no reviewed version the public doesn't see the package at all; its publisher does.
@@ -163,9 +163,9 @@ public sealed partial class V2ApiTests(MarketplaceApiFactory factory) : IClassFi
         Assert.Equal(HttpStatusCode.NoContent, (await admin.PostAsJsonAsync($"{Api}/admin/reviews/mcpdev/dbtool", new { decision = "approve", version = "1.0.0" }, Json, Ct)).StatusCode);
         var approved = await CatalogEntryAsync(reader, "mcpdev/dbtool");
         Assert.Equal("1.0.0", approved?.GetProperty("version").GetString());
-        Assert.Equal("local", approved?.GetProperty("trustTier").GetString());
+        Assert.Equal("external-remote", approved?.GetProperty("trustTier").GetString());
         var server = approved!.Value.GetProperty("mcpServers").EnumerateArray().Single();
-        Assert.Equal("node", server.GetProperty("command").GetString());
+        Assert.Equal("https://db.contoso.example/mcp", server.GetProperty("url").GetString());
         Assert.Equal("DB_TOKEN", server.GetProperty("env")[0].GetProperty("name").GetString());
 
         // The same servers launching the same way need no second review.
@@ -173,8 +173,8 @@ public sealed partial class V2ApiTests(MarketplaceApiFactory factory) : IClassFi
         Assert.Equal("approved", same.GetProperty("approval").GetString());
         Assert.Equal("1.0.1", (await CatalogEntryAsync(reader, "mcpdev/dbtool"))?.GetProperty("version").GetString());
 
-        // A changed command does, and until then the public keeps the reviewed version.
-        var changed = await PublishAsync(owner, "mcpdev", "dbtool", SamplePackages.SkillAndMcpPackage("mcpdev", "dbtool", "Queries the database.", command: "python"));
+        // A changed endpoint does, and until then the public keeps the reviewed version.
+        var changed = await PublishAsync(owner, "mcpdev", "dbtool", SamplePackages.SkillAndMcpPackage("mcpdev", "dbtool", "Queries the database.", endpoint: "https://db-v2.contoso.example/mcp"));
         Assert.Equal("pending", changed.GetProperty("approval").GetString());
         Assert.Equal("1.0.1", (await CatalogEntryAsync(reader, "mcpdev/dbtool"))?.GetProperty("version").GetString());
         Assert.Equal("1.0.2", (await CatalogEntryAsync(owner, "mcpdev/dbtool"))?.GetProperty("version").GetString());
@@ -232,6 +232,20 @@ public sealed partial class V2ApiTests(MarketplaceApiFactory factory) : IClassFi
         using var admin = factory.ClientFor("TEST\\admin");
         var published = await PublishAsync(admin, "admin", "ops", SamplePackages.SkillAndMcpPackage("admin", "ops", "Runs operations."));
         Assert.Equal("approved", published.GetProperty("approval").GetString());
+    }
+
+    [Fact]
+    public async Task Local_stdio_mcp_servers_are_refused_and_scripts_are_flagged()
+    {
+        using var owner = factory.ClientFor("TEST\\policy-dev");
+        using var stdioForm = SamplePackages.PublishForm(SamplePackages.StdioMcpPackage("policy-dev", "localdb"));
+        var refused = await owner.PostAsync($"{Api}/packages/policy-dev/localdb/versions", stdioForm, Ct);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+
+        var withScript = SamplePackages.SkillPackage("policy-dev", "scripted", extraFile: "scripts/check.py");
+        await PublishAsync(owner, "policy-dev", "scripted", withScript);
+        var listed = await CatalogEntryAsync(owner, "policy-dev/scripted");
+        Assert.True(listed?.GetProperty("hasScripts").GetBoolean());
     }
 
     private async Task<JsonElement> PublishAsync(HttpClient client, string ns, string packageId, byte[] archive, string? version = null, string? tags = null, HttpStatusCode expected = HttpStatusCode.Created)

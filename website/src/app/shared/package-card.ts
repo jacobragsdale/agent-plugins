@@ -114,6 +114,7 @@ export class PackageCard {
     const note = compatibilityNote(item.kind !== "mcp", transportsOf(item));
     return [
       ...(item.kind === "skill" ? [] : [{ label: kindLabel(item), badge: "badge", title: "Lets the assistant use a tool or service" }]),
+      ...(item.hasScripts ? [{ label: "Includes scripts", badge: "badge", title: "Contains script files that an assistant may run locally" }] : []),
       ...(trust === null ? [] : [{ label: trust.label, badge: trust.badge, title: trust.summary }]),
       ...((item.deprecated ?? null) === null ? [] : [{ label: "Deprecated", badge: "badge pending", title: item.deprecated?.message ?? "Its publisher recommends something else." }]),
       ...(note === null ? [] : [{ label: note, badge: "badge", title: note }])

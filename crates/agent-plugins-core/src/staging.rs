@@ -666,12 +666,15 @@ const ENV_TEMPLATES: [&str; 4] = [".env.example", ".env.sample", ".env.template"
 /// Key stores. A `.pem` is often only a public certificate, so its content decides.
 const SECRET_EXTENSIONS: [&str; 5] = ["key", "p12", "pfx", "keytab", "jks"];
 /// A marker, how many token characters must follow it, and what it is.
-const SECRET_MARKERS: [(&str, usize, &str); 10] = [
+const SECRET_MARKERS: [(&str, usize, &str); 13] = [
     ("-----BEGIN OPENSSH", 0, "a private key"),
     ("PRIVATE KEY-----", 0, "a private key"),
     ("ghp_", 36, "a GitHub token"),
     ("gho_", 36, "a GitHub token"),
     ("github_pat_", 22, "a GitHub token"),
+    ("glpat-", 20, "a GitLab token"),
+    ("npm_", 36, "an npm token"),
+    ("dapi", 32, "a Databricks token"),
     ("xoxb-", 10, "a Slack token"),
     ("xoxp-", 10, "a Slack token"),
     ("sk-ant-", 20, "an Anthropic API key"),
@@ -680,6 +683,25 @@ const SECRET_MARKERS: [(&str, usize, &str); 10] = [
 ];
 /// AWS's documented example key, which appears in docs and tests.
 const AWS_EXAMPLE_KEY: &str = "AKIAIOSFODNN7EXAMPLE";
+
+/// Script file extensions reported for zero-friction admin/user awareness.
+const SCRIPT_EXTENSIONS: [&str; 13] = [
+    "py", "ps1", "sh", "bash", "zsh", "bat", "cmd", "js", "mjs", "cjs", "ts", "rb", "pl",
+];
+
+/// Whether any file under `root` has a runnable script extension.
+pub fn contains_scripts(root: &Path) -> Result<bool, String> {
+    for path in walk(root)? {
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| SCRIPT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// A file that looks like a credential, by name, extension, or content marker.
 pub struct SecretFinding {
@@ -756,6 +778,10 @@ fn token_in(text: &str) -> Option<(usize, &'static str)> {
                     tail.bytes()
                         .take_while(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
                         .count()
+                } else if marker == "dapi" {
+                    tail.bytes()
+                        .take_while(|byte| byte.is_ascii_hexdigit())
+                        .count()
                 } else {
                     tail.bytes()
                         .take_while(|byte| {
@@ -768,8 +794,130 @@ fn token_in(text: &str) -> Option<(usize, &'static str)> {
                 }
             }
         }
+        if has_bearer_jwt(line) {
+            return Some((index + 1, "a Bearer JWT"));
+        }
+        if has_azure_sas(line) {
+            return Some((index + 1, "an Azure SAS token"));
+        }
+        if let Some(what) = connection_string_secret(line) {
+            return Some((index + 1, what));
+        }
     }
     None
+}
+
+fn has_bearer_jwt(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    for (pos, _) in lower.match_indices("bearer ") {
+        let rest = line[pos + "bearer ".len()..].trim_start();
+        if !rest.starts_with("eyJ") {
+            continue;
+        }
+        let token = rest
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | '`'))
+            .next()
+            .unwrap_or("");
+        let mut parts = token.split('.');
+        if let (Some(a), Some(b), Some(c), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            let valid = |segment: &str| {
+                segment.len() >= 10
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            };
+            if token.len() >= 40 && valid(a) && valid(b) && valid(c) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_azure_sas(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("sv=20") {
+        return false;
+    }
+    for (pos, _) in lower.match_indices("sig=") {
+        if pos > 0 && !matches!(lower.as_bytes()[pos - 1], b'&' | b'?') {
+            continue;
+        }
+        let value = line[pos + 4..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ')' | '`'))
+            .next()
+            .unwrap_or("");
+        if value.len() >= 16 && !is_placeholder_value(value) {
+            return true;
+        }
+    }
+    false
+}
+
+fn connection_string_secret(line: &str) -> Option<&'static str> {
+    const KEYS: [(&str, &str); 4] = [
+        ("password=", "a connection string password"),
+        ("pwd=", "a connection string password"),
+        ("accountkey=", "an Azure storage account key"),
+        ("sharedaccesskey=", "an Azure shared access key"),
+    ];
+    let lower = line.to_ascii_lowercase();
+    for (needle, what) in KEYS {
+        for (pos, _) in lower.match_indices(needle) {
+            if pos > 0 {
+                let prev = lower.as_bytes()[pos - 1];
+                if prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'-') {
+                    continue;
+                }
+            }
+            let raw = line[pos + needle.len()..]
+                .split([';', '\r', '\n', '"', '\'', '`'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if raw.len() >= 6 && !raw.contains(char::is_whitespace) && !is_placeholder_value(raw) {
+                return Some(what);
+            }
+        }
+    }
+    None
+}
+
+fn is_placeholder_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("${")
+        || trimmed.contains("$(")
+        || trimmed.starts_with('<')
+        || trimmed.starts_with('[')
+        || trimmed.starts_with('{')
+        || trimmed.starts_with("...")
+        || trimmed.chars().all(|c| c == '*' || c == 'x' || c == 'X')
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "changeme",
+        "change-me",
+        "change_me",
+        "password",
+        "your-password",
+        "your_password",
+        "your-key",
+        "your_key",
+        "example",
+        "placeholder",
+        "redacted",
+        "secret",
+        "replace-me",
+        "replace_me",
+        "todo",
+    ]
+    .iter()
+    .any(|word| lower == *word || lower.starts_with("your_") || lower.starts_with("your-"))
 }
 
 /// An MCP document whose environment or headers hold a secret itself rather
@@ -1215,5 +1363,54 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(found[2], ("notes.txt", "line 2 looks like a GitHub token"));
+    }
+
+    #[test]
+    fn catches_enterprise_credentials_and_ignores_placeholders() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        std::fs::write(
+            root.join("placeholders.md"),
+            "Server=db;User Id=app;Password=${DB_PASSWORD};\n\
+             AccountKey=<your-key>;\n\
+             Pwd=changeme;\n\
+             Authorization: Bearer ${API_TOKEN}\n\
+             https://acct.blob.core.windows.net/c?sv=2024-05-04&sig=${SAS_SIG}\n",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("sql.md"),
+            "Server=sql.contoso.internal;Uid=svc;Password=SuperSecret123!;\n",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("sas.md"),
+            "https://acct.blob.core.windows.net/c?sv=2024-05-04&se=2026-12-31&sig=AbCdEfGhIjKlMnOpQrStUvWxYz123456\n",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("jwt.md"),
+            "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\n",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("databricks.md"),
+            format!("token = {}{}\n", "dapi", "0123456789abcdef0123456789abcdef"),
+        )
+        .expect("write");
+
+        let findings = scan_for_secrets(root).expect("scan");
+        let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["databricks.md", "jwt.md", "sas.md", "sql.md"]);
+    }
+
+    #[test]
+    fn detects_runnable_scripts() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_skill(temp.path(), "docs-only", "Markdown only.");
+        assert!(!contains_scripts(temp.path()).expect("check"));
+        std::fs::create_dir_all(temp.path().join("scripts")).expect("dir");
+        std::fs::write(temp.path().join("scripts/run.py"), "print('hi')\n").expect("py");
+        assert!(contains_scripts(temp.path()).expect("check"));
     }
 }

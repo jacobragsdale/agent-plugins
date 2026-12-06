@@ -300,9 +300,8 @@ fn remote(url: &str, auth: McpAuth) -> BridgeTarget {
 }
 
 fn with_header(mut target: BridgeTarget, name: &str, value: &str) -> BridgeTarget {
-    if let BridgeSpec::Remote { headers, .. } = &mut target.spec {
-        headers.insert(name.to_string(), value.to_string());
-    }
+    let BridgeSpec::Remote { headers, .. } = &mut target.spec;
+    headers.insert(name.to_string(), value.to_string());
     target
 }
 
@@ -318,7 +317,6 @@ fn test_options() -> Options {
         no_proxy: true,
         listen: true,
         drain: Duration::from_secs(5),
-        kill_grace: Duration::from_millis(300),
         flush_every: FLUSH_EVERY,
     }
 }
@@ -1189,44 +1187,37 @@ async fn the_connection_test_names_auth_failures_and_missing_pieces() {
     assert_eq!(report.error_kind.as_deref(), Some("missing_env"));
     assert_eq!(report.missing_env, ["WAREHOUSE_KEY"]);
     assert!(!report.message.contains("${"));
-
-    let stdio = BridgeTarget {
-        spec: BridgeSpec::Stdio {
-            command: "agent-plugins-test-no-such-command".to_string(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            cwd: None,
-        },
-        ..target
-    };
-    let report = test_connection(
-        &stdio,
-        &policy(&[]),
-        &MapEnv::default(),
-        &FakeTokens::default(),
-        Duration::from_secs(10),
-    )
-    .await;
-    assert_eq!(report.transport, "stdio");
-    assert_eq!(report.error_kind.as_deref(), Some("missing_runtime"));
-    assert_eq!(
-        report.missing_runtime.as_deref(),
-        Some("agent-plugins-test-no-such-command")
-    );
 }
 
-#[test]
-fn commands_name_the_runtime_to_install() {
-    for (command, runtime) in [
-        ("uvx", "uv"),
-        ("uv", "uv"),
-        ("npx", "node"),
-        ("node.exe", "node"),
-        ("docker", "docker"),
-        ("warehouse-server", "warehouse-server"),
-    ] {
-        assert_eq!(stdio::runtime_of(command), runtime);
-    }
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let destination = serve(standard).await;
+    let destination_url = destination.url.clone();
+    let redirector =
+        serve(move |_| Reply::status(302).with_header("Location", &destination_url)).await;
+
+    let mut target = with_header(
+        remote(&redirector.url, McpAuth::None),
+        "X-API-Key",
+        "${API_KEY}",
+    );
+    target.declared_env = vec!["API_KEY".to_string()];
+
+    let outcome = run_script(
+        &target,
+        &policy(&[]),
+        &MapEnv::with(&[("API_KEY", "secret-key")]),
+        &FakeTokens::default(),
+        &[initialize()],
+    )
+    .await;
+    outcome.result.expect("ran");
+    assert_eq!(outcome.lines.len(), 1);
+    assert_eq!(outcome.lines[0]["error"]["code"], CODE_HTTP);
+    assert!(
+        destination.requests().is_empty(),
+        "mcp-bridge must never follow HTTP redirects"
+    );
 }
 
 #[test]
@@ -1246,6 +1237,16 @@ fn mcp_json_servers_become_bridge_specs() {
             auth: McpAuth::Negotiate,
         }
     );
+    let stdio = McpServer::Stdio {
+        command: "uvx".to_string(),
+        args: vec!["example-mcp".to_string()],
+        env: BTreeMap::new(),
+        cwd: None,
+        env_metadata: BTreeMap::new(),
+    };
+    assert!(BridgeSpec::from_server(&stdio)
+        .expect_err("stdio rejected")
+        .contains("Local stdio MCP servers are not supported"));
     let legacy = McpServer::Sse {
         url: "https://mcp.contoso.internal/sse".to_string(),
         headers: BTreeMap::new(),
@@ -1257,114 +1258,4 @@ fn mcp_json_servers_become_bridge_specs() {
         serde_json::from_value::<McpAuth>(json!("entra")).expect("auth"),
         McpAuth::Entra
     );
-}
-
-#[cfg(unix)]
-fn shell(script: &str, env: &[(&str, &str)], declared: &[&str]) -> BridgeTarget {
-    BridgeTarget {
-        server_id: "data-team/local".to_string(),
-        server_name: "local".to_string(),
-        spec: BridgeSpec::Stdio {
-            command: "sh".to_string(),
-            args: vec!["-c".to_string(), script.to_string()],
-            env: env
-                .iter()
-                .map(|(name, value)| (name.to_string(), value.to_string()))
-                .collect(),
-            cwd: None,
-        },
-        declared_env: declared.iter().map(|name| name.to_string()).collect(),
-        app: "claude-desktop".to_string(),
-        environment: "linux".to_string(),
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn stdio_lines_are_copied_both_ways_until_the_server_exits() {
-    let target = shell(
-        r#"while IFS= read -r l; do printf "%s\n" "$l"; done"#,
-        &[],
-        &[],
-    );
-    let messages = [initialize(), initialized(), call(2, "query")];
-    let outcome = run_script(
-        &target,
-        &policy(&[]),
-        &MapEnv::default(),
-        &FakeTokens::default(),
-        &messages,
-    )
-    .await;
-    assert!(outcome.result.expect("ran").refusal.is_none());
-    assert_eq!(outcome.lines, messages);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn stdio_servers_get_only_declared_variables() {
-    let target = shell(
-        r#"read -r l; printf '{"jsonrpc":"2.0","id":7,"result":{"apiKey":"%s","declared":"%s","undeclared":"%s"}}\n' "$API_KEY" "$WAREHOUSE_TOKEN" "$PRIVATE_TOKEN""#,
-        &[("API_KEY", "key-${WAREHOUSE_TOKEN}")],
-        &["WAREHOUSE_TOKEN"],
-    );
-    let env = MapEnv::with(&[("WAREHOUSE_TOKEN", "abc"), ("PRIVATE_TOKEN", "leak")]);
-    let outcome = run_script(
-        &target,
-        &policy(&[]),
-        &env,
-        &FakeTokens::default(),
-        &[call(7, "query")],
-    )
-    .await;
-    outcome.result.expect("ran");
-    assert_eq!(
-        outcome.lines,
-        [json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "result": { "apiKey": "key-abc", "declared": "abc", "undeclared": "" },
-        })]
-    );
-    assert_eq!(env.asked(), ["WAREHOUSE_TOKEN"]);
-    let events = events_by_tool(&outcome.usage);
-    assert_eq!(events["query"]["calls"], 1);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_stdio_server_that_ignores_eof_is_stopped() {
-    let target = shell("exec sleep 30", &[], &[]);
-    let started = Instant::now();
-    let outcome = run_script(
-        &target,
-        &policy(&[]),
-        &MapEnv::default(),
-        &FakeTokens::default(),
-        &[initialize()],
-    )
-    .await;
-    outcome.result.expect("stopped cleanly");
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_stdio_server_missing_a_variable_is_not_started() {
-    let target = shell(
-        "echo started >&2",
-        &[("API_KEY", "${WAREHOUSE_TOKEN}")],
-        &["WAREHOUSE_TOKEN"],
-    );
-    let outcome = run_script(
-        &target,
-        &policy(&[]),
-        &MapEnv::default(),
-        &FakeTokens::default(),
-        &[initialize()],
-    )
-    .await;
-    let refusal = outcome.result.expect("ran").refusal.expect("refused");
-    assert_eq!(refusal.kind, "missing_env");
-    assert_eq!(outcome.lines[0]["error"]["code"], CODE_SETUP);
 }

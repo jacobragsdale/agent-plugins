@@ -46,7 +46,8 @@ public sealed record CatalogPackage(
     int ActiveUsers,
     DateTime PublishedAt,
     bool Restricted,
-    bool SharedWithYou);
+    bool SharedWithYou,
+    bool HasScripts = false);
 
 public sealed record Composition(int Skills, int McpServers);
 
@@ -133,7 +134,8 @@ public sealed record PackageDetail(
     Visibility Effective,
     bool Revoked,
     bool RevokedByAdmin,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    bool HasScripts = false);
 
 /// <summary>A namespace's row and, for a personal one, its owner.</summary>
 public sealed record PublisherInfo(Publisher Publisher, string? OwnerAccount);
@@ -271,7 +273,8 @@ public sealed class CatalogService(
             AccessService.Effective(viewer.Rules, ns, packageId).Private ? Visibility.Private : Visibility.Public,
             package.RevokedAt is not null,
             package.RevokedByAdmin,
-            package.CreatedAt);
+            package.CreatedAt,
+            entry?.HasScripts ?? false);
     }
 
     /// <summary>The first skill's SKILL.md, read from the archive once for versions published before it was stored.</summary>
@@ -317,7 +320,8 @@ public sealed class CatalogService(
             counts.ActiveUsers,
             live.PublishedAt,
             AccessService.Effective(viewer.Rules, package.Namespace, package.PackageId).Private,
-            viewer.SharedWithYou(package.Namespace, package.PackageId));
+            viewer.SharedWithYou(package.Namespace, package.PackageId),
+            skills.Any(skill => skill.HasScripts));
     }
 
     /// <summary>

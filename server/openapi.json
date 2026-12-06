@@ -1075,7 +1075,8 @@
           "activeUsers": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" },
           "publishedAt": { "type": "string", "format": "date-time" },
           "restricted": { "type": "boolean" },
-          "sharedWithYou": { "type": "boolean" }
+          "sharedWithYou": { "type": "boolean" },
+          "hasScripts": { "type": "boolean", "default": false }
         }
       },
       "CatalogProvenance": {
@@ -1431,7 +1432,8 @@
           "effective": { "$ref": "#/components/schemas/Visibility" },
           "revoked": { "type": "boolean" },
           "revokedByAdmin": { "type": "boolean" },
-          "createdAt": { "type": "string", "format": "date-time" }
+          "createdAt": { "type": "string", "format": "date-time" },
+          "hasScripts": { "type": "boolean", "default": false }
         }
       },
       "PackageFile": {

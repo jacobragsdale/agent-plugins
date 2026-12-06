@@ -466,6 +466,7 @@ fn package_facts(root: &std::path::Path, package: &serde_json::Value) -> serde_j
                     "description": text("description"),
                     "tags": dedupe(skill_tags),
                     "path": path,
+                    "hasScripts": agent_plugins_core::staging::contains_scripts(&root.join(path)).unwrap_or(false),
                 }));
             }
             Some("mcpServer") => {
