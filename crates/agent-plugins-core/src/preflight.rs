@@ -750,6 +750,19 @@ fn auth_checks(
                 Err(error) => out.push(started, "auth.ticket", "Kerberos ticket", CheckStatus::Fail, format!("{error} Either the domain controller is unreachable or HTTP/{host} is not registered as a service principal name."), manual("Ask the marketplace administrator to verify the SPN and keytab."), false),
             }
         }
+        (AuthMode::Token(kind), _) => out.push(
+            started,
+            "auth.ticket",
+            "Kerberos ticket",
+            CheckStatus::Skipped,
+            format!(
+                "Signing in with the {} in {}.",
+                kind.describe(),
+                marketplace::TOKEN_ENV
+            ),
+            None,
+            false,
+        ),
         (AuthMode::DevHeader(account), _) => out.push(
             started,
             "auth.ticket",
@@ -811,6 +824,7 @@ fn auth_checks(
         Err(error) => {
             let remediation = match auth_mode {
                 AuthMode::DevHeader(_) if !dev_header_offered => manual("This marketplace accepts only computers joined to the corporate domain."),
+                AuthMode::Token(_) => manual("Check that AGENT_PLUGINS_TOKEN holds a current token for this marketplace; a team owner can create a new one on the team's CI settings page."),
                 _ => manual("Sign in to Windows on the corporate network or VPN, then select Refresh. If it keeps failing, ask the marketplace administrator to check the account and the server's Kerberos setup (service principal name and keytab)."),
             };
             out.push(

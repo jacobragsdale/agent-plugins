@@ -23,6 +23,8 @@ pub const DEV_USER_ENV: &str = "AGENT_PLUGINS_DEV_USER";
 pub const DEV_GROUPS_ENV: &str = "AGENT_PLUGINS_DEV_GROUPS";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Uploads carry up to 50 MB and the server validates them before answering.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// A failed request is tried at most this many more times.
 const RETRIES: u64 = 2;
 /// The longest a retry waits, even when the server's `Retry-After` asks for more.
@@ -145,7 +147,7 @@ fn after_seen(seen: u64, items: Vec<Notification>) -> (u64, Vec<Notification>) {
     (newest, news)
 }
 
-/// A team the caller belongs to, as `/api/me` lists it.
+/// A team the caller belongs to, as `/api/v2/me` lists it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMembership {
@@ -162,6 +164,9 @@ pub enum AuthMode {
     Negotiate(String),
     /// `X-Dev-User`, trusted only by a Development server.
     DevHeader(String),
+    /// `Authorization: Bearer` with the token in `AGENT_PLUGINS_TOKEN`. Only
+    /// its kind is kept here, so the token never reaches a log or a message.
+    Token(TokenKind),
 }
 
 impl AuthMode {
@@ -169,13 +174,57 @@ impl AuthMode {
         match self {
             AuthMode::Negotiate(domain) => format!("Windows authentication ({domain})"),
             AuthMode::DevHeader(account) => format!("development header as {account}"),
+            AuthMode::Token(kind) => format!("{} from {TOKEN_ENV}", kind.describe()),
         }
     }
 }
 
-/// Picks the identity mechanism for this host. The `AGENT_PLUGINS_DEV_USER`
-/// environment variable forces the development header with that account.
+/// A bearer token for containers, CI, and sandbox VMs: a team's scoped
+/// publish token (`ap_pub_…`), a read-only container token (`ap_read_…`), or
+/// an OIDC / Entra workload identity token (a JWT).
+pub const TOKEN_ENV: &str = "AGENT_PLUGINS_TOKEN";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Publish,
+    Read,
+    Oidc,
+}
+
+impl TokenKind {
+    pub fn of(token: &str) -> Self {
+        if token.starts_with("ap_pub_") {
+            TokenKind::Publish
+        } else if token.starts_with("ap_read_") {
+            TokenKind::Read
+        } else {
+            TokenKind::Oidc
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            TokenKind::Publish => "team publish token",
+            TokenKind::Read => "read-only token",
+            TokenKind::Oidc => "OIDC token",
+        }
+    }
+}
+
+fn bearer_token() -> Option<String> {
+    std::env::var(TOKEN_ENV)
+        .ok()
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty())
+}
+
+/// Picks the identity mechanism for this host. `AGENT_PLUGINS_TOKEN` signs
+/// in with that bearer token; else `AGENT_PLUGINS_DEV_USER` forces the
+/// development header with that account; else the host's own sign-in.
 pub fn auth_mode() -> AuthMode {
+    if let Some(token) = bearer_token() {
+        return AuthMode::Token(TokenKind::of(&token));
+    }
     if let Ok(account) = std::env::var(DEV_USER_ENV) {
         if !account.trim().is_empty() {
             return AuthMode::DevHeader(account.trim().to_string());
@@ -195,6 +244,9 @@ pub fn auth_headers(url: &str) -> Result<Vec<(&'static str, String)>, String> {
         return Ok(Vec::new());
     }
     match auth_mode() {
+        AuthMode::Token(_) => Ok(bearer_token()
+            .map(|token| vec![("Authorization", format!("Bearer {token}"))])
+            .unwrap_or_default()),
         AuthMode::DevHeader(account) => {
             let mut headers = vec![("X-Dev-User", account)];
             if let Ok(groups) = std::env::var(DEV_GROUPS_ENV) {
@@ -355,38 +407,99 @@ pub fn fetch_health() -> Result<HealthProbe, String> {
 }
 
 pub fn fetch_me() -> Result<Me, String> {
-    let url = format!("{}/api/me", base_url()?);
-    let client = client()?;
-    let response = send(&url, || authorize(client.get(&url), &url))?;
-    let status = response.status();
-    if status.as_u16() == 401 {
-        return Err(
-            "The marketplace didn't accept this computer's Windows sign-in (HTTP 401).".to_string(),
-        );
-    }
-    if status.as_u16() == 403 {
-        return Err(
-            "The marketplace recognized your account but doesn't allow it (HTTP 403).".to_string(),
-        );
-    }
-    if !status.is_success() {
-        return Err(failure(&url, response));
-    }
-    response
-        .json::<Me>()
-        .map_err(|error| format!("{url} returned an unreadable identity document: {error}"))
+    request_json::<Me>(reqwest::Method::GET, "me", None).map_err(|error| match error.status() {
+        Some(401) => match auth_mode() {
+            AuthMode::Token(kind) => format!(
+                "The marketplace didn't accept the {} in {TOKEN_ENV} (HTTP 401). It may have expired or been revoked.",
+                kind.describe()
+            ),
+            _ => "The marketplace didn't accept this computer's Windows sign-in (HTTP 401)."
+                .to_string(),
+        },
+        Some(403) => {
+            "The marketplace recognized your account but doesn't allow it (HTTP 403).".to_string()
+        }
+        _ => error.into(),
+    })
 }
 
-/// Calls `/api/{path}` as the caller and returns the body of a successful
+/// The V2 API prefix every marketplace call but `/api/health` lives under.
+pub const API_PREFIX: &str = "/api/v2";
+
+/// A marketplace call that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApiError {
+    /// The server answered with an error status. `message` is its problem
+    /// title (or the bare status), `body` what it sent.
+    Status {
+        status: u16,
+        message: String,
+        body: String,
+    },
+    /// No usable answer: not reached, timed out, a refused certificate, no
+    /// marketplace configured, or an answer that could not be read.
+    /// `artifact::is_unreachable` tells the first two apart.
+    Transport(String),
+}
+
+impl ApiError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ApiError::Status { status, .. } => Some(*status),
+            ApiError::Transport(_) => None,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            ApiError::Status { message, .. } | ApiError::Transport(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl From<ApiError> for String {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::Status { message, .. } | ApiError::Transport(message) => message,
+        }
+    }
+}
+
+fn api_url(path: &str) -> Result<String, ApiError> {
+    Ok(format!(
+        "{}{API_PREFIX}/{}",
+        base_url().map_err(ApiError::Transport)?,
+        path.trim_start_matches('/')
+    ))
+}
+
+/// The error for a failed answer, keeping its status and body.
+fn status_error(url: &str, response: Response) -> ApiError {
+    let status = response.status();
+    let body = response.text().unwrap_or_default();
+    ApiError::Status {
+        status: status.as_u16(),
+        message: problem_message(&body).unwrap_or_else(|| format!("{url} answered HTTP {status}.")),
+        body,
+    }
+}
+
+/// Calls `/api/v2/{path}` as the caller and returns the body of a successful
 /// answer. A read is retried like every other request; a change is sent once,
-/// so it never happens twice. A failed answer becomes its problem title.
-pub fn api(
+/// so it never happens twice.
+pub fn request(
     method: reqwest::Method,
     path: &str,
     body: Option<&serde_json::Value>,
-) -> Result<String, String> {
-    let url = format!("{}/api/{path}", base_url()?);
-    let client = client()?;
+) -> Result<String, ApiError> {
+    let url = api_url(path)?;
+    let client = client().map_err(ApiError::Transport)?;
     let request = || {
         let mut request = client.request(method.clone(), &url);
         if let Some(body) = body {
@@ -395,32 +508,84 @@ pub fn api(
         authorize(request, &url)
     };
     let response = if method == reqwest::Method::GET {
-        send(&url, request)?
+        send(&url, request).map_err(ApiError::Transport)?
     } else {
-        request()?
+        request()
+            .map_err(ApiError::Transport)?
             .send()
-            .map_err(|error| describe_error(&url, &error))?
+            .map_err(|error| ApiError::Transport(describe_error(&url, &error)))?
     };
     if !response.status().is_success() {
-        return Err(failure(&url, response));
+        return Err(status_error(&url, response));
     }
     response
         .text()
-        .map_err(|error| describe_error(&url, &error))
+        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))
 }
 
-/// [`api`], read as JSON.
+/// [`request`], read as JSON.
+pub fn request_json<T: serde::de::DeserializeOwned>(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<T, ApiError> {
+    let text = request(method, path, body)?;
+    serde_json::from_str(&text).map_err(|error| {
+        ApiError::Transport(format!(
+            "The marketplace answered {API_PREFIX}/{path} with something Agent Plugins can't read: {error}"
+        ))
+    })
+}
+
+/// [`request`] with the error as its message, for callers that only show it.
+pub fn api(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<String, String> {
+    request(method, path, body).map_err(String::from)
+}
+
+/// [`request_json`] with the error as its message.
 pub fn api_json<T: serde::de::DeserializeOwned>(
     method: reqwest::Method,
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<T, String> {
-    let text = api(method, path, body)?;
-    serde_json::from_str(&text).map_err(|error| {
-        format!(
-            "The marketplace answered /api/{path} with something Agent Plugins can't read: {error}"
-        )
-    })
+    request_json(method, path, body).map_err(String::from)
+}
+
+/// Posts a multipart upload (a package or a whole repository) to
+/// `/api/v2/{path}` as the caller, once, with a longer timeout than other
+/// requests. Returns the status and body of a successful answer.
+pub fn upload(
+    path: &str,
+    form: reqwest::blocking::multipart::Form,
+) -> Result<(u16, String), ApiError> {
+    let url = api_url(path)?;
+    let client = Client::builder()
+        .use_preconfigured_tls(tls().map_err(ApiError::Transport)?)
+        .timeout(UPLOAD_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(format!("agent-plugins/{CLIENT_VERSION}"))
+        .build()
+        .map_err(|error| {
+            ApiError::Transport(format!("Could not create the HTTPS client: {error}"))
+        })?;
+    let response = authorize(client.post(&url), &url)
+        .map_err(ApiError::Transport)?
+        .header(reqwest::header::ACCEPT, "application/json")
+        .multipart(form)
+        .send()
+        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))?;
+    if !response.status().is_success() {
+        return Err(status_error(&url, response));
+    }
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))?;
+    Ok((status, body))
 }
 
 /// A space's name, checked so it can go into a URL path.
@@ -450,27 +615,6 @@ pub fn target_path(target: &str) -> Result<&str, String> {
 /// `value` percent-encoded for a query string.
 pub fn query(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
-}
-
-/// The code of a marketplace link (`https://<marketplace>/l/<code>`), or the
-/// bare code itself.
-pub fn link_code(link: &str) -> Result<String, String> {
-    let link = link.trim();
-    let code = link
-        .rsplit_once("/l/")
-        .map_or(link, |(_, code)| code)
-        .trim_end_matches('/');
-    let valid = (8..=64).contains(&code.len())
-        && code
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-    if valid {
-        Ok(code.to_string())
-    } else {
-        Err(format!(
-            "{link} is not a marketplace link. Copy the whole link, which ends in /l/ and a code."
-        ))
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1037,17 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_link_codes_and_checks_names() {
-        assert_eq!(
-            link_code("https://marketplace.example.com/l/Xk3qZ9_-abcdEFGH12345w/"),
-            Ok("Xk3qZ9_-abcdEFGH12345w".to_string())
-        );
-        assert_eq!(
-            link_code(" Xk3qZ9_-abcdEFGH12345w "),
-            Ok("Xk3qZ9_-abcdEFGH12345w".to_string())
-        );
-        assert!(link_code("https://marketplace.example.com/l/../admin").is_err());
-        assert!(link_code("short").is_err());
+    fn checks_names_for_url_paths() {
         assert_eq!(target_path("data-team/review"), Ok("data-team/review"));
         assert!(target_path("data-team/review/extra").is_err());
         assert!(target_path("../admin").is_err());
@@ -1085,5 +1219,30 @@ mod tests {
         assert!(auth_headers("https://example.com/other.zip")
             .expect("headers")
             .is_empty());
+
+        // One test, so no other test sees the token: it outranks the development header.
+        let (headers, mode, elsewhere) = {
+            std::env::set_var(DEV_USER_ENV, "TEST\\someone");
+            std::env::set_var(TOKEN_ENV, " ap_pub_0123456789abcdef ");
+            let headers = auth_headers(&format!("{}/api/v2/me", locator::MARKETPLACE_URL));
+            let mode = auth_mode();
+            let elsewhere = auth_headers("https://example.com/other.zip");
+            std::env::remove_var(DEV_USER_ENV);
+            std::env::remove_var(TOKEN_ENV);
+            (headers, mode, elsewhere)
+        };
+        assert_eq!(
+            headers.expect("headers"),
+            vec![(
+                "Authorization",
+                "Bearer ap_pub_0123456789abcdef".to_string()
+            )]
+        );
+        assert_eq!(mode, AuthMode::Token(TokenKind::Publish));
+        assert!(!mode.describe().contains("ap_pub_"));
+        // The token goes to the marketplace and nowhere else.
+        assert!(elsewhere.expect("headers").is_empty());
+        assert_eq!(TokenKind::of("ap_read_x"), TokenKind::Read);
+        assert_eq!(TokenKind::of("eyJhbGciOi.x.y"), TokenKind::Oidc);
     }
 }

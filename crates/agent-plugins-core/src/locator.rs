@@ -41,25 +41,57 @@ fn policy_url(name: &str) -> Option<String> {
     }
 }
 
-/// A development build can point at a local marketplace with
-/// `AGENT_PLUGINS_MARKETPLACE_URL`; a release build ignores it.
-fn development_url() -> Option<String> {
-    if !cfg!(debug_assertions) {
-        return None;
+/// Names the marketplace for containers, CI runners, sandbox VMs, and
+/// development builds.
+pub const MARKETPLACE_URL_ENV: &str = "AGENT_PLUGINS_MARKETPLACE_URL";
+
+/// `AGENT_PLUGINS_MARKETPLACE_URL`, when it names a marketplace this build
+/// may talk to (see [`accepted_env_url`]).
+fn env_url() -> Option<String> {
+    let value = std::env::var(MARKETPLACE_URL_ENV).ok()?;
+    let accepted = accepted_env_url(&value, cfg!(debug_assertions));
+    if accepted.is_none() && !value.trim().is_empty() {
+        eprintln!(
+            "Ignored {MARKETPLACE_URL_ENV}: {value:?} is not an https address (plain http only for localhost)."
+        );
     }
-    std::env::var("AGENT_PLUGINS_MARKETPLACE_URL")
-        .ok()
-        .map(|url| url.trim().trim_end_matches('/').to_string())
-        .filter(|url| !url.is_empty())
+    accepted
 }
 
-/// The marketplace base URL without a trailing slash, or `None` when disabled:
-/// the `MarketplaceUrl` policy, else the built-in address.
+/// The base URL `value` names, without a trailing slash: an `https://`
+/// address, or `http://` on a loopback host (a marketplace on the same
+/// machine, such as a test server). A development build also takes plain
+/// `http://` elsewhere, for a marketplace in a local container network.
+/// Credentials in the address are refused.
+pub fn accepted_env_url(value: &str, development: bool) -> Option<String> {
+    let value = value.trim().trim_end_matches('/');
+    let url = url::Url::parse(value).ok()?;
+    let loopback = matches!(url.host_str()?, "localhost" | "127.0.0.1" | "[::1]");
+    let allowed = match url.scheme() {
+        "https" => true,
+        "http" => loopback || development,
+        _ => false,
+    };
+    (allowed && url.username().is_empty() && url.password().is_none()).then(|| value.to_string())
+}
+
+/// The marketplace base URL without a trailing slash, or `None` when
+/// disabled. The first of these wins:
+/// 1. in a development build, `AGENT_PLUGINS_MARKETPLACE_URL`, so a developer
+///    can point the app at a local server whatever the machine's policy;
+/// 2. the Windows `MarketplaceUrl` fleet policy, so a user variable cannot
+///    steer a managed PC to another server;
+/// 3. `AGENT_PLUGINS_MARKETPLACE_URL`, in release builds too: containers, CI
+///    runners, and sandbox VMs have no policy and name their marketplace so;
+/// 4. the built-in address.
 pub fn marketplace_base_url() -> Option<&'static str> {
     static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     URL.get_or_init(|| {
-        development_url()
+        cfg!(debug_assertions)
+            .then(env_url)
+            .flatten()
             .or_else(|| policy_url("MarketplaceUrl"))
+            .or_else(env_url)
             .or_else(|| {
                 let url = MARKETPLACE_URL.trim().trim_end_matches('/');
                 (!url.is_empty()).then(|| url.to_string())
@@ -110,9 +142,10 @@ pub fn canonicalize_artifact_url(input: &str) -> Result<String, String> {
     let (scheme, remainder) = input
         .split_once("://")
         .ok_or_else(|| artifact_url_error("Use an https:// URL."))?;
-    // A development build pointed at a local marketplace reads it over HTTP.
+    // A marketplace that AGENT_PLUGINS_MARKETPLACE_URL names over HTTP (on
+    // localhost, or anywhere in a development build) is read over HTTP.
     let development = scheme.eq_ignore_ascii_case("http")
-        && development_url().is_some_and(|base| {
+        && marketplace_base_url().is_some_and(|base| {
             input
                 .to_ascii_lowercase()
                 .starts_with(&format!("{}/", base.to_ascii_lowercase()))
@@ -248,5 +281,34 @@ mod tests {
         )
         .expect_err("userinfo")
         .contains("credentials"));
+    }
+
+    #[test]
+    fn the_marketplace_variable_takes_https_or_a_server_on_this_machine() {
+        let accepted = |value: &str, development| accepted_env_url(value, development);
+        assert_eq!(
+            accepted(" https://marketplace.contoso.internal/ ", false).as_deref(),
+            Some("https://marketplace.contoso.internal")
+        );
+        assert_eq!(
+            accepted("http://127.0.0.1:8080", false).as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            accepted("http://localhost:5000/", false).as_deref(),
+            Some("http://localhost:5000")
+        );
+        // A release build never sends a sign-in over plain HTTP to another host.
+        assert_eq!(accepted("http://marketplace.contoso.internal", false), None);
+        assert_eq!(
+            accepted("http://marketplace:8080", true).as_deref(),
+            Some("http://marketplace:8080")
+        );
+        assert_eq!(
+            accepted("https://user:secret@marketplace.contoso.internal", false),
+            None
+        );
+        assert_eq!(accepted("ftp://marketplace.contoso.internal", false), None);
+        assert_eq!(accepted("", false), None);
     }
 }
