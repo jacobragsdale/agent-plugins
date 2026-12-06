@@ -60,12 +60,14 @@ jobs:
           pnpm --filter website test
           pnpm --filter website build
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace -- --test-threads=4
       # The headless CLI and the environment crate build on their own, with no
-      # GUI dependencies, for containers, sandbox VMs, and WSL.
+      # GUI dependencies, for containers, sandbox VMs, and WSL. Build the CLI
+      # before workspace clippy/tests so Tauri's Windows resource check finds
+      # target/release/agent-plugins.exe.
       - run: cargo build --release -p agent-plugins-cli
       - run: cargo build --release -p agent-plugins-env
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace -- --test-threads=4
 
       - name: Build the static Linux CLI
         if: runner.os == 'Linux'

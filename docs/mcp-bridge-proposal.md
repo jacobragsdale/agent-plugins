@@ -66,6 +66,54 @@ flowchart LR
 
 ---
 
+## Pairing with a Remote MCP Gateway
+
+`mcp-bridge` and a centrally hosted **Remote MCP Gateway** (in AKS) are complementary halves of the same architecture—**control plane in AKS** + **distribution and client plane on endpoints and containers**:
+
+```mermaid
+flowchart LR
+  subgraph endpoint["Employee Windows VDI / Sandbox Container"]
+    app["AI Client<br/>Claude Cowork, Cursor, Copilot"]
+    ap["Agent Plugins<br/>(discover, bundle, install)"]
+    bridge["agent-plugins mcp-bridge<br/>• stdio <-> streamable-http<br/>• Kerberos / Entra + corporate TLS/proxy<br/>• zero secrets in app configs"]
+    localmcp["Local stdio MCP (exception path)<br/>e.g. uvx from internal PyPI<br/>(local FS / IDE / localhost only)"]
+  end
+
+  subgraph aks["AKS / Corporate Network"]
+    gw["Remote MCP Gateway<br/>https://mcp-gw.contoso.internal/<srv><br/>• Hard runtime AuthZ (AD/Entra RBAC)<br/>• Downstream credential brokering<br/>• Rate limits, DLP & security audit logs"]
+    be["Internal Backend MCP Servers<br/>(Jira, Warehouse, SQL, Internal APIs)"]
+  end
+
+  app <--> bridge
+  ap -.->|"configures"| app
+  bridge <-->|"HTTPS + Negotiate / Entra<br/>(single allowed host)"| gw
+  gw <--> be
+  app <-->|"native stdio (Cursor/Copilot)<br/>or via mcp-bridge for env vars (Claude Desktop)"| localmcp
+```
+
+### Why They Reinforce Each Other
+
+1. **Solves the gateway's "last mile" on Windows VDIs:** Even with a central Remote MCP Gateway, Claude Desktop / Cowork still cannot point `claude_desktop_config.json` directly at an HTTPS URL, Cursor and Copilot do not speak Windows Kerberos (`Negotiate`), and users should not hand-edit JSON/TOML across apps. Agent Plugins + `mcp-bridge` gives every client a 1-click, zero-key path into the gateway.
+2. **Tightens `mcp-bridge` security to a single hostname:** Instead of allowlisting `*.contoso.internal`, IT sets GPO `AllowedAuthDomains = mcp-gw.contoso.internal`—one exact origin.
+3. **Clear ownership of access control:** The **Remote MCP Gateway** is the source of truth for _hard runtime authorization_ (AD/Entra RBAC per server/tool), while **Agent Plugins** owns _catalog discovery, Skills + MCP bundling (Team Starter Kits), and client installation_. Sharing the same AD/Entra groups keeps discovery and runtime access aligned with zero double-maintenance.
+4. **Complementary telemetry:** The **Remote MCP Gateway** owns authoritative _security audit logs and backend SLOs_; **`mcp-bridge`** supplies the _last-mile client context_ the gateway cannot observe (which AI app called it—Cowork vs. Cursor vs. Copilot, Windows VDI vs. WSL vs. Linux container, plus client-side TLS/proxy/DNS failures that never reach AKS).
+5. **Auto-publishing onboarding flow:** Onboarding a new MCP server to the gateway can run `agent-plugins publish-repo` in CI so it immediately appears in Agent Plugins as a 1-click installable MCP Server.
+
+---
+
+## How Local (`stdio`) MCP Servers Fit In
+
+Remote HTTP MCP servers behind the Remote MCP Gateway should be the **default** for every network-backed integration (ticketing, databases, warehouses, internal APIs). **Local (`stdio`) MCP servers** remain supported as an **explicit exception path** for tools that genuinely need access to the employee's local machine (local filesystem, git working tree, IDE state, `localhost` dev services, or Windows desktop automation):
+
+1. **Bypass the Remote MCP Gateway:** Local `stdio` servers run on the VDI (or inside a sandbox container) via an approved runtime—primarily `uvx` backed by internal PyPI (configured and validated automatically by `agent-plugins-env` with bundled `uv` + `UV_SYSTEM_CERTS=1`) or internal npm via `npx`. Marketplace zips never ship raw local executable code (avoiding Defender ASR blocks).
+2. **How each AI client launches them:**
+   - **Cursor, Grok Build, GitHub Copilot, Claude Code:** Agent Plugins writes the native `stdio` config directly (`command: "uvx"`, native `${ENV_VAR}` syntax)—no bridge needed.
+   - **Claude Desktop / Cowork:** If the server reads no `${ENV_VAR}` references, Agent Plugins writes the native `stdio` command directly. If it _does_ reference `${ENV_VAR}`, Agent Plugins routes it through `agent-plugins.exe mcp-bridge --server <ns>/<pkg>` in **Stdio mode**, which expands only the declared env vars from the user's Windows environment at launch without writing secrets to `claude_desktop_config.json`.
+3. **Stricter governance than gateway-backed HTTP servers:** Because local `stdio` executes on the endpoint outside the Remote MCP Gateway, org-wide local MCP servers always require **admin review**, **per-user command approval** on install (and again if command/args change), and remain covered by the **marketplace kill switch** (revoking removes the config entry on next sync).
+4. **Telemetry boundary:** Local `stdio` servers running through `mcp-bridge` emit tool-call rollups automatically; those launched natively by Cursor/Copilot report installs, versions, and `mcp test` health (not per-tool calls, unless optionally routed through `mcp-bridge`).
+
+---
+
 ## Security Model & Guardrails
 
 This is designed specifically to pass enterprise security review without relaxing any V1 guarantees:
@@ -137,5 +185,6 @@ Before committing to full V2 rollout, validate the end-to-end path with one inte
 
 1. **Standard Internal MCP Auth:** Should internal AKS MCP servers standardize on **Entra ID OAuth (Bearer JWT)**, **Windows Kerberos (`Negotiate`)**, or support both via `mcp-bridge`? (Supporting both is trivial in `mcp-bridge`; aligning on one preferred pattern helps teams building MCP servers.)
 2. **Ingress / Proxy Buffering for SSE:** Does our AKS ingress / internal reverse proxy stream `text/event-stream` over HTTP/1.1 without buffering (or require `X-Accel-Buffering: no` / response streaming annotation)?
-3. **Auth Domain Allowlist Policy:** What exact DNS suffix(es) should populate `AllowedAuthDomains` via GPO (`HKLM\Software\Policies\AgentPlugins`)?
-4. **Claude Cowork Enterprise Policy:** Does our Claude Enterprise/Team tenant allow local `stdio` MCP servers in Cowork on VDIs, and are there any enterprise restrictions we should align with early?
+3. **Auth Domain Allowlist Policy:** What exact hostname or DNS suffix should populate `AllowedAuthDomains` via GPO (`HKLM\Software\Policies\AgentPlugins`)—for example, locking it to the single Remote MCP Gateway host (`mcp-gw.contoso.internal`)?
+4. **Gateway & Marketplace Alignment:** Should the Remote MCP Gateway's onboarding pipeline auto-publish server `mcp.json` entries to Agent Plugins via `agent-plugins publish-repo`, and which AD/Entra groups should serve as the shared access vocabulary?
+5. **Claude Cowork Enterprise Policy:** Does our Claude Enterprise/Team tenant allow local `stdio` MCP servers in Cowork on VDIs, and are there any enterprise restrictions we should align with early?

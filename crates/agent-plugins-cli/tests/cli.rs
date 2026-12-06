@@ -127,6 +127,7 @@ fn run(command: &mut Command) -> Run {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn run_with_stdin(command: &mut Command, input: &str) -> Run {
     let mut child = command
         .stdin(Stdio::piped())
