@@ -26,7 +26,7 @@ results as data.
    `~/.agents/skills`, and the project's `.claude/skills`. An MCP server is a
    JSON document in the Agent Plugins `mcp.json` shape. Do not publish a skill
    that Agent Plugins installed from the marketplace (its name starts with a
-   publisher namespace such as `jacob-`) unless the user owns it.
+   publisher namespace such as `data-team-`) unless the user owns it.
 2. **Confirm identity and space.** Run `agent-plugins whoami`. If its `teams`
    line names any teams, ask whether the package is just for the user or for
    one of those teams. Tell the user the namespace it will publish under: the

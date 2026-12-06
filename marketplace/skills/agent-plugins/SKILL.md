@@ -38,7 +38,7 @@ user names one, `show` says what replaced it.
 
 ```
 agent-plugins install <ns>/<id>[@<version>] [--dry-run] --json
-agent-plugins update [<ns>/<id> | --all] --json
+agent-plugins update <ns>/<id> --json      # or update --all --json
 agent-plugins uninstall <ns>/<id> --json
 agent-plugins list [--updates] --json
 ```
