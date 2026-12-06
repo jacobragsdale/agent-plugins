@@ -104,22 +104,19 @@ The root manifest is Manifest v2. [`schemas/v2/source-manifest.schema.json`](../
 }
 ```
 
-| Field                               | Rules                                                                                                                                                                                                                  |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`                           | `2`.                                                                                                                                                                                                                   |
-| `source.id`                         | 2–16 lowercase letters, digits, or single hyphens, starting with a letter. Replaced by the namespace you publish to.                                                                                                   |
-| `source.name`, `source.description` | 1–120 and 1–1,024 characters.                                                                                                                                                                                          |
-| `packages[].id`                     | 1–64 lowercase letters, digits, and single hyphens; unique in the manifest.                                                                                                                                            |
-| `packages[].name`, `description`    | Optional display text, 1–120 and 1–1,024 characters.                                                                                                                                                                   |
-| `packages[].components[]`           | One or more `{ "kind": "skill" \| "mcpServer", "id", "path" }`. A skill's `path` is a folder with a `SKILL.md`; an MCP server's is a document as above. `id` is required when a package has several components.        |
-| `packages[].conflictsWith`          | Optional list of `ns/package` IDs that can't be installed beside this one.                                                                                                                                             |
-| `packages[].tags`                   | V2 addition, not yet accepted by `publish-repo` (see below). Optional list of tags, at most 10, each up to 32 lowercase letters, digits, and hyphens.                                                                  |
-| `packages[].deprecated`             | V2 addition, not yet accepted by `publish-repo` (see below). Optional `{ "replacedBy": "ns/new-package", "message": "…" }`. Hides the package from default search and offers the replacement, without uninstalling it. |
+| Field                               | Rules                                                                                                                                                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                           | `2`.                                                                                                                                                                                                            |
+| `source.id`                         | 2–16 lowercase letters, digits, or single hyphens, starting with a letter. Replaced by the namespace you publish to.                                                                                            |
+| `source.name`, `source.description` | 1–120 and 1–1,024 characters.                                                                                                                                                                                   |
+| `packages[].id`                     | 1–64 lowercase letters, digits, and single hyphens; unique in the manifest.                                                                                                                                     |
+| `packages[].name`, `description`    | Optional display text, 1–120 and 1–1,024 characters.                                                                                                                                                            |
+| `packages[].components[]`           | One or more `{ "kind": "skill" \| "mcpServer", "id", "path" }`. A skill's `path` is a folder with a `SKILL.md`; an MCP server's is a document as above. `id` is required when a package has several components. |
+| `packages[].conflictsWith`          | Optional list of `ns/package` IDs that can't be installed beside this one.                                                                                                                                      |
+| `packages[].tags`                   | Optional list of tags, at most 10, each up to 32 lowercase letters, digits, and hyphens.                                                                                                                        |
+| `packages[].deprecated`             | Optional `{ "replacedBy": "ns/new-package", "message": "…" }`. Hides the package from default search and offers the replacement, without uninstalling it.                                                       |
 
 `auth` and `envMetadata` live in the MCP document, not in the manifest. The document is limited to 1 MB, and unknown fields are refused.
-
-> [!WARNING]
-> At this release `publish-repo` reads the root manifest with the strict Manifest v2 parser, which refuses `packages[].tags` and `packages[].deprecated`. Until that is fixed, put tags in `SKILL.md` frontmatter and deprecate a package from its page in the portal (`PUT /api/v2/packages/{ns}/{pkg}/deprecation`).
 
 ### What the checks refuse
 

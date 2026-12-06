@@ -34,7 +34,7 @@ public static class PortalHosting
             {
                 FileProvider = new PhysicalFileProvider(Path.GetFullPath(downloads)),
                 RequestPath = "/downloads",
-                // Installers are .exe and .AppImage, which have no registered content type.
+                // Installers are .exe files, which have no registered content type.
                 ServeUnknownFileTypes = true,
                 DefaultContentType = "application/octet-stream",
                 OnPrepareResponse = file =>

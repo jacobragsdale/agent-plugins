@@ -29,7 +29,7 @@ Lint enforces the house TypeScript and Angular rules, including a limit of five 
 The download page reads `/downloads/manifest.json`, which the server serves from `Server:DownloadsPath` (`server/releases/` in the development compose file).
 
 1. Create `server/releases/releases/<version>/`.
-2. Copy the Windows `.exe` and Linux `.AppImage` into it.
+2. Copy the Windows installer `.exe` into it. (The Linux CLI is not an installer: the server image serves it at `/downloads/linux-x64/agent-plugins`.)
 3. Record each file's path (relative to `server/releases/`), byte size, and SHA-256 digest in `server/releases/manifest.json`.
 
-Installers are ignored by Git; the tracked manifest has both downloads disabled. Changes appear without restarting the server.
+Installers are ignored by Git; the tracked manifest has the download disabled. Changes appear without restarting the server.
