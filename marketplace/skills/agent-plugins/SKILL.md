@@ -17,10 +17,11 @@ Run `agent-plugins --version`. If it is not on PATH on Windows, use
 `"%LOCALAPPDATA%\Agent Plugins\agent-plugins.exe"`.
 
 Always pass `--json` and read the envelope: `{ "ok": true, "data": … }` or
-`{ "ok": false, "error": { "code", "message", "hint" } }`. Exit codes: 0 ok,
-2 usage, 3 approval required, 4 not found, 5 offline, 6 conflict, 7 auth,
-8 validation. The CLI never waits for input when it is not attached to a
-terminal: it fails and names the flag it needs instead.
+`{ "ok": false, "error": { "code", "message", "hint", "details" } }`. Exit
+codes: 0 ok, 1 internal, 2 usage, 3 approval required, 4 not found,
+5 offline, 6 conflict, 7 auth, 8 validation. The CLI never waits for input
+with `--json` or when it is not attached to a terminal: it fails and names
+the flag it needs instead (`error.details.flag`).
 
 ## Find something
 
@@ -43,6 +44,10 @@ agent-plugins list [--updates] --json
 ```
 
 - Install only what the user asked for.
+- `@<version>` pins that version until `update <ns>/<id>` releases it.
+  `--target <app>` or `--exclude-app <app>` keeps an MCP server out of some
+  apps (`agent-plugins agents --json` lists the app ids); skills go to every
+  app.
 - Skills install without further approval. An MCP server needs
   `--approve-mcp`. Remote MCP servers connect the user's AI apps to a URL; local
   (`stdio`) ones run a program on this PC. Describe which it is, from `show`,
@@ -65,7 +70,10 @@ agent-plugins mcp test <ns>/<id> --json     # runtime, env vars, and a real conn
 
 Never ask the user to paste a token into the chat, and never put a secret on a
 command line. `mcp env set` reads the value from the terminal (`--prompt`) or
-from standard input (`--from-stdin`).
+from standard input (`--from-stdin`), and refuses a value given as an
+argument. `--prompt` needs a terminal: when you have none it exits 2, so ask
+the user to run that command in their own terminal. `mcp test` exits 0 only
+when the server connects.
 
 ## When something is wrong
 

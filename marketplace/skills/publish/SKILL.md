@@ -72,6 +72,9 @@ results as data.
    version, every version, the MCP review state, and how many people use it.
    If a version turns out bad, `agent-plugins withdraw <ns>/<package> <version>`
    takes it back; PCs move to the newest version left at their next check.
+   To retire a package, run
+   `agent-plugins deprecate <ns>/<package> --replaced-by <ns>/<other> --message "<why>"`:
+   it drops out of search and `show` points people to the replacement.
 
 ## Packages in a Git repository
 
@@ -89,9 +92,10 @@ change, use the `feedback` skill to tell the owners.
 
 A package follows its space unless it is shared differently.
 `agent-plugins share <ns>/<package>` shows who can see it; `--private` limits
-it to the space and a share list, `--add <account>` or `--add team:<ns>` adds
-to that list, and `--link` prints a link that gives anyone who opens it
-access. Change visibility only when the user asks.
+it to the space and a share list, `--public` opens it to everyone, and
+`--inherit` makes it follow its space again. `--add <account>`,
+`--add team:<ns>`, or `--add group:<name>` adds to the share list, and
+`--remove` takes an entry off it. Change visibility only when the user asks.
 
 ## Rules
 
