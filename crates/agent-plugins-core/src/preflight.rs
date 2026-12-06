@@ -4,7 +4,7 @@
 //! Every check has a stable ID, a status, a remediation, and a blocking flag.
 //! Blocking marks a failure that stops every install and update until it is
 //! fixed; nothing else enforces it. The report is shown in the app and
-//! summarized in the heartbeat. See `docs/preflight-reference.md`.
+//! summarized in the heartbeat. See `docs/cli.md` (doctor).
 
 use crate::agent_profiles::AgentProfileState;
 use crate::app_state::CatalogItemState;

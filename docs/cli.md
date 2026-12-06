@@ -141,6 +141,17 @@ A token or pipeline identity can only read, publish within its scope, and report
 | `feedback <ns>/<pkg> "<text>"`         | Sends a bug report (`--kind bug`) or an improvement (`--kind improvement`) to the package's owners, with the installed version, calling AI app, OS, and client version attached. `--include-mcp-test` attaches a sanitized `mcp test` summary. It shows the payload first; `--yes` sends without asking.                                                    |
 | `team …`, `bundle …`, `share …`        | Team membership and roles, bundles, and who can see a namespace, package, or bundle. There are no share links.                                                                                                                                                                                                                                              |
 
+### What `publish` takes
+
+| `<path>`                                | Publishes                                                                                              |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| A folder with a `SKILL.md`              | One skill package, named by the frontmatter `name` with a `<namespace>-` prefix dropped.               |
+| A folder of skill folders               | A skill pack: one package with one skill per subfolder, named after the folder.                        |
+| An MCP document in the `mcp.json` shape | One MCP server package named after the file.                                                           |
+| A tree with `agent-plugins.json`        | The package it declares; only the declared paths are published, and `source.id` becomes the namespace. |
+
+Versions are release versions (`major.minor.patch`); a pre-release such as `1.0.0-beta.1` is refused, and a version number is never reused, even after a withdrawal. A package takes at most 10 tags, each up to 32 lowercase letters, digits, and hyphens. Tool leftovers such as `.git`, `node_modules`, `.venv`, and `__pycache__` are left out. [Publish from Git](ci.md#what-the-checks-refuse) lists what the checks refuse.
+
 ## doctor checks
 
 `doctor` checks what the environment crate sets up on Windows and Linux. With `--json`, `data.checks` lists `{ id, status, message, hint }`, where `status` is `pass`, `warn`, `fail`, or `fixed` (failing until `--fix` repaired it).

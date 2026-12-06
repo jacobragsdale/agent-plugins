@@ -1,5 +1,16 @@
 # Port Agent Plugins to work: agent runbook
 
+> [!NOTE]
+> This runbook predates V2 (2.0.0) and has not been rewritten for it. Read it with these changes in mind; [V2_PLAN.md](V2_PLAN.md) has the full picture.
+>
+> - **One Cargo workspace.** `crates/agent-plugins-core`, `crates/agent-plugins-env`, `crates/agent-plugins-cli`, and `src-tauri` (now only the desktop shell, `agent-plugins-app`). The validator builds with `cargo build -p agent-plugins-cli --bin validate-source`; `--manifest-path src-tauri/Cargo.toml` and `--no-default-features --features tools` are gone. The installers ship `agent-plugins.exe` (CLI) beside `agent-plugins-app.exe`, with no `agent-plugins.com` twin, and bundle `uv` in `tools\`.
+> - **`/api/v2` only.** The V1 catalog, `/api/sources/{ns}/archive`, and the generated namespace archives are gone; the server serves `/api/v2/catalog` and each package version directly. Admin routes are under `/api/v2/admin`. V1 clients get `426`. The V2 database migration is one-way: back up first.
+> - **Removed:** share links, team invite links, suggestions, and external source repositories.
+> - **CLI downloads.** The server image carries the static Linux CLI and serves it at `/downloads/linux-x64/agent-plugins` (`Server:CliDownloadsPath`).
+> - **CI.** `ci/publish-skills` is replaced by the templates in `ci/` (`agent-plugins validate --repo`, `agent-plugins publish-repo`). Pipelines sign in with team-scoped tokens (`ap_pub_…`, `POST /api/v2/tokens`) or as OIDC publishers bound to a team (`PUT /api/v2/teams/{ns}/oidc-publishers`) instead of `app:`/`github:` team members.
+> - **New configuration:** `Server:CliDownloadsPath`, `Mcp:AllowedRemoteDomains`, `Mcp:AutoApproveInternalRemote`, `Catalog:OnboardingBundle`, `Metrics:BearerToken`; `Client:MinimumVersion` and `LatestVersion` default to `2.0.0`. New fleet policy values `PyPIIndex` and `AllowedAuthDomains`, and the build variable `AGENT_PLUGINS_PYPI_INDEX`.
+> - **Docs.** `docs/rollout-guide.md` and the configuration table of `docs/marketplace-api.md` are now [docs/rollout.md](docs/rollout.md), where Kerberos is still §1 and the Windows fleet §4, but incidents moved to §7 and backups to §8; endpoints are in `server/openapi.json`; `docs/publish-from-ci.md` is now [docs/ci.md](docs/ci.md).
+
 You are an agent moving this repository from Jacob's home lab onto company infrastructure: Azure DevOps (repo and pipelines), AKS (runtime), the `deployments` repo (Kubernetes config), the company artifact repository, and the `rangular` Angular framework. Jacob builds the Windows installers on his own workstation.
 
 This file was written against commit `b1c9e14` (version 0.2.2) on 2026-09-27. File and line references can drift. If one doesn't match, search for the symbol it names.
