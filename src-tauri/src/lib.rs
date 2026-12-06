@@ -87,6 +87,7 @@ pub fn run() {
             ipc::set_excluded_apps,
             ipc::save_connector_settings,
             ipc::export_cowork,
+            ipc::test_mcp_connection,
             ipc::reset_app,
             ipc::take_pending_link,
             ipc::plan_items,

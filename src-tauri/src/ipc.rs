@@ -147,6 +147,25 @@ pub(crate) async fn save_connector_settings(
         .map_err(IpcError::from)
 }
 
+/// Connects to an installed MCP server (`ns/pkg`, or `ns/pkg/<component>`),
+/// lists its tools, and disconnects. The report names missing variables and
+/// programs but never carries a variable's value. The probe's future is not
+/// `Send`, so it runs to completion on a blocking worker of the app's runtime.
+#[tauri::command]
+pub(crate) async fn test_mcp_connection(
+    server: String,
+) -> Result<agent_plugins_core::mcp_bridge::McpTestReport, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = agent_plugins_core::paths::SystemPaths::from_system()?;
+        tauri::async_runtime::block_on(agent_plugins_core::mcp_bridge::test_installed(
+            &paths, &server, "desktop",
+        ))
+    })
+    .await
+    .map_err(|error| format!("Test connection stopped unexpectedly: {error}"))?
+    .map_err(IpcError::from)
+}
+
 /// Writes a Claude Cowork plugin zip for a package or bundle at `out_path`.
 #[tauri::command]
 pub(crate) async fn export_cowork(
