@@ -32,7 +32,7 @@ Today, there is a major client-side gap blocking that architecture:
 
 ## Architecture
 
-When a user installs a remote MCP server (or an env-var `stdio` server for Claude Desktop), Agent Plugins writes a `stdio` entry pointing to its own signed executable by absolute path (avoiding GUI `PATH` inheritance issues):
+When a user installs a remote MCP server, Agent Plugins writes a `stdio` entry pointing to its own signed executable by absolute path (avoiding GUI `PATH` inheritance issues):
 
 ```json
 { "mcpServers": { "data-team-warehouse": { "command": "C:\\Users\\<user>\\AppData\\Local\\Agent Plugins\\agent-plugins.exe", "args": ["mcp-bridge", "--server", "data-team/warehouse"] } } }
@@ -57,12 +57,11 @@ flowchart LR
   bridge <-->|"HTTPS (HTTP/1.1 + system TLS/proxy)<br/>POST + SSE + Negotiate / Bearer"| mcp
 ```
 
-### Two Operating Modes
+### Single Operating Mode: Remote `streamable-http` Only
 
-1. **Remote `streamable-http` Bridge (Primary):**
-   Reads newline-delimited JSON-RPC from `stdin`, forwards via HTTPS `POST` (handling both `application/json` and `text/event-stream` SSE responses per the MCP Streamable HTTP spec), and writes JSON-RPC lines to `stdout`.
-2. **Local `stdio` Env-Var Wrapper (Claude Desktop fallback):**
-   For local `stdio` servers that need `${ENV_VAR}` references in Claude Desktop (which does not expand `${...}`), `mcp-bridge` resolves declared env vars from the user's Windows environment at launch and spawns the approved `stdio` command—so **no secret is ever written into `claude_desktop_config.json`**.
+`mcp-bridge` reads newline-delimited JSON-RPC from `stdin`, forwards via HTTPS `POST` (handling both `application/json` and `text/event-stream` SSE responses per the MCP Streamable HTTP spec), and writes JSON-RPC lines to `stdout`.
+
+> **No local `stdio` MCP servers:** Agent Plugins V2 disallows local `stdio` MCP servers altogether—local machine workflows belong in **Skills**, while networked integrations run as centrally governed remote `streamable-http` MCP servers.
 
 ---
 
@@ -76,7 +75,6 @@ flowchart LR
     app["AI Client<br/>Claude Cowork, Cursor, Copilot"]
     ap["Agent Plugins<br/>(discover, bundle, install)"]
     bridge["agent-plugins mcp-bridge<br/>• stdio <-> streamable-http<br/>• Kerberos / Entra + corporate TLS/proxy<br/>• zero secrets in app configs"]
-    localmcp["Local stdio MCP (exception path)<br/>e.g. uvx from internal PyPI<br/>(local FS / IDE / localhost only)"]
   end
 
   subgraph aks["AKS / Corporate Network"]
@@ -88,7 +86,6 @@ flowchart LR
   ap -.->|"configures"| app
   bridge <-->|"HTTPS + Negotiate / Entra<br/>(single allowed host)"| gw
   gw <--> be
-  app <-->|"native stdio (Cursor/Copilot)<br/>or via mcp-bridge for env vars (Claude Desktop)"| localmcp
 ```
 
 ### Why They Reinforce Each Other
@@ -98,19 +95,6 @@ flowchart LR
 3. **Clear ownership of access control:** The **Remote MCP Gateway** is the source of truth for _hard runtime authorization_ (AD/Entra RBAC per server/tool), while **Agent Plugins** owns _catalog discovery, Skills + MCP bundling (Team Starter Kits), and client installation_. Sharing the same AD/Entra groups keeps discovery and runtime access aligned with zero double-maintenance.
 4. **Complementary telemetry:** The **Remote MCP Gateway** owns authoritative _security audit logs and backend SLOs_; **`mcp-bridge`** supplies the _last-mile client context_ the gateway cannot observe (which AI app called it—Cowork vs. Cursor vs. Copilot, Windows VDI vs. WSL vs. Linux container, plus client-side TLS/proxy/DNS failures that never reach AKS).
 5. **Auto-publishing onboarding flow:** Onboarding a new MCP server to the gateway can run `agent-plugins publish-repo` in CI so it immediately appears in Agent Plugins as a 1-click installable MCP Server.
-
----
-
-## How Local (`stdio`) MCP Servers Fit In
-
-Remote HTTP MCP servers behind the Remote MCP Gateway should be the **default** for every network-backed integration (ticketing, databases, warehouses, internal APIs). **Local (`stdio`) MCP servers** remain supported as an **explicit exception path** for tools that genuinely need access to the employee's local machine (local filesystem, git working tree, IDE state, `localhost` dev services, or Windows desktop automation):
-
-1. **Bypass the Remote MCP Gateway:** Local `stdio` servers run on the VDI (or inside a sandbox container) via an approved runtime—primarily `uvx` backed by internal PyPI (configured and validated automatically by `agent-plugins-env` with bundled `uv` + `UV_SYSTEM_CERTS=1`) or internal npm via `npx`. Marketplace zips never ship raw local executable code (avoiding Defender ASR blocks).
-2. **How each AI client launches them:**
-   - **Cursor, Grok Build, GitHub Copilot, Claude Code:** Agent Plugins writes the native `stdio` config directly (`command: "uvx"`, native `${ENV_VAR}` syntax)—no bridge needed.
-   - **Claude Desktop / Cowork:** If the server reads no `${ENV_VAR}` references, Agent Plugins writes the native `stdio` command directly. If it _does_ reference `${ENV_VAR}`, Agent Plugins routes it through `agent-plugins.exe mcp-bridge --server <ns>/<pkg>` in **Stdio mode**, which expands only the declared env vars from the user's Windows environment at launch without writing secrets to `claude_desktop_config.json`.
-3. **Stricter governance than gateway-backed HTTP servers:** Because local `stdio` executes on the endpoint outside the Remote MCP Gateway, org-wide local MCP servers always require **admin review**, **per-user command approval** on install (and again if command/args change), and remain covered by the **marketplace kill switch** (revoking removes the config entry on next sync).
-4. **Telemetry boundary:** Local `stdio` servers running through `mcp-bridge` emit tool-call rollups automatically; those launched natively by Cursor/Copilot report installs, versions, and `mcp test` health (not per-tool calls, unless optionally routed through `mcp-bridge`).
 
 ---
 
