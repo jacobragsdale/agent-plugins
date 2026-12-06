@@ -1,88 +1,68 @@
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { JSX } from "react";
-import { Badge, Button, Callout, Heading, Spinner, Text } from "@radix-ui/themes";
+import type { JSX, ReactNode } from "react";
+import { Badge, Button, Callout, Heading, Spinner, Tabs, Text } from "@radix-ui/themes";
 import { listen } from "@tauri-apps/api/event";
+import { confirm, save } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { AgentSetupNotice, TutorialNotice } from "./components/AgentSetupNotice";
+import { AgentSetupNotice } from "./components/AgentSetupNotice";
 import { ApprovalDialog } from "./components/ApprovalDialog";
 import type { ApprovalEntry, ApprovalRequest, ConnectorSettings } from "./components/ApprovalDialog";
 import { AppsDialog } from "./components/AppsDialog";
 import type { AppsRequest } from "./components/AppsDialog";
+import { BundleCard } from "./components/Bundles";
+import type { BundleActions } from "./components/Bundles";
+import { CatalogTabs, CatalogToolbar, SortSelect, StatusButton, SyncMeta } from "./components/CatalogToolbar";
+import { CatalogView } from "./components/CatalogView";
+import type { Paging, PagingHandlers } from "./components/CatalogView";
 import { CardExtrasContext } from "./components/ItemCard";
 import type { CardExtras } from "./components/ItemCard";
-import { BundleDialog, BundleGroup } from "./components/Bundles";
-import type { BundleEdit } from "./components/Bundles";
-import { LinkInstallDialog, OpenLinkDialog } from "./components/LinkDialogs";
-import type { LinkRequest } from "./components/LinkDialogs";
-import { ShareDialog } from "./components/ShareDialog";
-import type { ShareTarget } from "./components/ShareDialog";
-import { TeamsDialog } from "./components/TeamsDialog";
-import { ManageSourcesDialog } from "./components/ManageSourcesDialog";
-import { PromptAppDialog } from "./components/PromptAppDialog";
-import type { PromptPurpose } from "./components/PromptAppDialog";
+import type { CardHandlers } from "./components/ItemList";
 import { ErrorMessage, Notices, OfflineBanner } from "./components/Notice";
 import type { InfoNotice } from "./components/Notice";
-import { SourceGroup } from "./components/SourceGroup";
-import type { SourceAction } from "./components/SourceGroup";
-import { CatalogFilters, CatalogToolbar, StatusButton, SyncMeta } from "./components/CatalogToolbar";
-import { diagnosticsFailure, diagnosticsResult, seriousProblems, SystemStatusDialog } from "./components/SystemStatusDialog";
-import { DEEP_LINK_EVENT, errorResponse, explainAfterRetry, invokeParsed, SCHEDULED_SYNC_EVENT, toAppError, withRetry } from "./ipc/client";
+import { diagnosticsFailure, diagnosticsResult, SystemStatusDialog } from "./components/SystemStatusDialog";
+import type { DiagnosticsResult } from "./components/SystemStatusDialog";
+import { DEEP_LINK_EVENT, errorResponse, explainAfterRetry, invokeParsed, SCHEDULED_SYNC_EVENT, STATE_CHANGED_EVENT, toAppError, withRetry } from "./ipc/client";
 import type { AppError } from "./ipc/client";
 import {
   appStateSchema,
-  bulkPlanSchema,
   bulkResultSchema,
   cachedStateSchema,
+  coworkSummarySchema,
   itemsPlanSchema,
+  mcpTestReportSchema,
   operationOutcomeSchema,
   pendingLinkSchema,
   preflightReportSchema,
-  preparedSourceSchema,
   scheduledSyncSchema,
-  sourceRemovalPlanSchema,
-  textSchema,
+  stateRevisionSchema,
   unitSchema
 } from "./ipc/schemas";
-import type { DiagnosticsResult } from "./components/SystemStatusDialog";
-import type {
-  AgentProfile,
-  AppIdentity,
-  AppState,
-  BulkAction,
-  BulkPlanEntry,
-  BulkResult,
-  BundleState,
-  CatalogItem,
-  DeepLink,
-  LinkResult,
-  ListedSource,
-  PreflightCheck,
-  PreflightReport,
-  PromptApp,
-  RepositoryState,
-  SourceState
-} from "./ipc/schemas";
-import { useStableCallback } from "./lib/stableCallback";
-import { catalogBody, headerProblems, isChecking, isOffline, lastCheckedLabel, missingLinkText, noMatchesText, offlineBanner } from "./lib/connectivity";
-import { bundleMembers, cardDomId, matchesAllWords, ownsSpace, portalUrl, resolveLink } from "./lib/marketplace";
+import type { AppIdentity, AppState, BulkAction, BulkPlanEntry, BulkResult, BundleState, CatalogItem, Connector, DeepLink, PreflightCheck } from "./ipc/schemas";
+import { missingLinkText } from "./lib/connectivity";
+import type { CatalogBody } from "./lib/connectivity";
+import { RESULT_PAGE, SPACE_PAGE } from "./lib/feed";
+import type { CardSort } from "./lib/feed";
+import { bundleMembers, bundlePath, cardDomId, coworkFileName, isInstalled, linkAction, packagePath, portalUrl, resolveLink } from "./lib/marketplace";
 import type { LinkTarget } from "./lib/marketplace";
+import { serverRef, testSummary } from "./lib/mcp";
+import type { LabeledBundle } from "./lib/onboarding";
+import { noticeError, screenModel, visibleReport } from "./lib/screen";
+import { asTab, tabFor } from "./lib/tabs";
+import type { CatalogTab } from "./lib/tabs";
+import { useCatalogView } from "./lib/useCatalogView";
+import { matchesLabel } from "./lib/view";
+import { useStableCallback } from "./lib/stableCallback";
 import {
-  bulkLabels,
   failuresError,
-  hasDetectedAgent,
   installedNotice,
   itemCommand,
   itemCommandArgs,
   outcomeNotice,
   packageName,
   reportNotice,
-  reviewBulk,
-  reviewBundleDelete,
-  reviewForceRemove,
-  reviewKeepMine,
   reviewBundleUninstall,
+  reviewLinkInstall,
   reviewReset,
-  reviewSourceRemoval,
   shownDigests,
   uninstalledNotice
 } from "./lib/status";
@@ -94,10 +74,7 @@ type ShownError = AppError & Readonly<{ fromSync: boolean }>;
 
 const SYNC_FAILED = "Couldn't check for updates.";
 const LOAD_FAILED = "Couldn't load your skills.";
-
-/** What the catalog shows: everything, or one kind of card. */
-type CatalogFilter = "all" | "installed" | "updates" | "official" | "team" | "shared";
-type CatalogSort = "name" | "used";
+const BACKUP_LEAD = "The files that were there before were backed up to";
 
 function fromAction(error: AppError): ShownError {
   return { ...error, fromSync: false };
@@ -112,9 +89,9 @@ function afterSync(current: ShownError | null, next: ShownError | null): ShownEr
   return current === null || current.fromSync ? next : current;
 }
 
-function toggled(current: ReadonlySet<string>, id: string, busy: boolean): ReadonlySet<string> {
+function toggled<T>(current: ReadonlySet<T>, id: T, on: boolean): ReadonlySet<T> {
   const next = new Set(current);
-  if (busy) {
+  if (on) {
     next.add(id);
   } else {
     next.delete(id);
@@ -122,13 +99,12 @@ function toggled(current: ReadonlySet<string>, id: string, busy: boolean): Reado
   return next;
 }
 
-/** A source's running action, or none: `busy` null clears it. */
-function marked(current: ReadonlyMap<string, SourceAction>, id: string, busy: SourceAction | null): ReadonlyMap<string, SourceAction> {
+function marked<V>(current: ReadonlyMap<string, V>, id: string, value: V | null): ReadonlyMap<string, V> {
   const next = new Map(current);
-  if (busy === null) {
+  if (value === null) {
     next.delete(id);
   } else {
-    next.set(id, busy);
+    next.set(id, value);
   }
   return next;
 }
@@ -146,16 +122,15 @@ function withUnchangedItems(current: AppState | null, next: AppState): AppState 
   return { ...next, items };
 }
 
-function backupNotice(lead: string, paths: readonly string[]): InfoNotice {
-  return { text: `${lead} ${paths.join(", ")}.`, folder: paths[0] ?? null, caution: false };
-}
-
-function infoText(text: string): InfoNotice {
-  return { text, folder: null, caution: false };
+function infoText(text: string, caution = false): InfoNotice {
+  return { text, folder: null, caution };
 }
 
 /** Shown while a locked-file or dropped-connection failure gets its one automatic retry. */
 const TRYING_AGAIN = infoText("Trying again…");
+
+/** The approval a batch sends: none needed, or the packages the dialog showed. */
+type BatchApproval = Readonly<{ trustApproved: boolean; shown: Record<string, string> | null }>;
 
 export default function App(): JSX.Element {
   const [state, setState] = useState<AppState | null>(null);
@@ -165,39 +140,33 @@ export default function App(): JSX.Element {
   /** The newest background report, kept until dismissed: states from later actions don't carry it. */
   const [lastReport, setLastReport] = useState<ReportNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [adding, setAdding] = useState<string | null>(null);
-  const [sourceDialogOpen, setSourceDialogOpen] = useState(false);
   const [busyItems, setBusyItems] = useState<ReadonlySet<string>>(new Set());
-  const [busySources, setBusySources] = useState<ReadonlyMap<string, SourceAction>>(new Map());
+  const [busyBundles, setBusyBundles] = useState<ReadonlyMap<string, BulkAction>>(new Map());
   const [resetting, setResetting] = useState(false);
-  /** What the app picker is open for; null while it is closed. */
-  const [promptPurpose, setPromptPurpose] = useState<PromptPurpose | null>(null);
-  const [promptRunning, setPromptRunning] = useState(false);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [preflightRunning, setPreflightRunning] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [query, setQuery] = useState("");
-  const [driftOnly, setDriftOnly] = useState(false);
   // An action or sync that failed for lack of a connection shows the offline banner until the next sync answers.
   const [offlineHint, setOfflineHint] = useState(false);
-  const [teamsOpen, setTeamsOpen] = useState(false);
-  const [openLinkOpen, setOpenLinkOpen] = useState(false);
-  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
-  const [bundleEdit, setBundleEdit] = useState<BundleEdit | null>(null);
-  const [linkRequest, setLinkRequest] = useState<LinkRequest | null>(null);
-  const [busyBundles, setBusyBundles] = useState<ReadonlyMap<string, SourceAction>>(new Map());
   const [approvalRequest, setApprovalRequest] = useState<ApprovalRequest | null>(null);
   const approvalAnswer = useRef<((settings: ConnectorSettings | null) => void) | null>(null);
-  /** A link that arrived while a connector was being asked about, shown once that is answered. */
-  const heldLink = useRef<LinkTarget | null>(null);
+  /** A link that arrived while an MCP server was being asked about, handled once that is answered. */
+  const heldLink = useRef<DeepLink | null>(null);
   const [appsRequest, setAppsRequest] = useState<AppsRequest | null>(null);
-  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
-  const [catalogSort, setCatalogSort] = useState<CatalogSort>("name");
+  /** The tab the person chose; until then, Installed when something is, else Skills. */
+  const [chosenTab, setChosenTab] = useState<CatalogTab | null>(null);
+  const [sort, setSort] = useState<CardSort>("used");
+  const [spaceToggles, setSpaceToggles] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [showAllSpaces, setShowAllSpaces] = useState<ReadonlySet<string>>(new Set());
+  const [tailShown, setTailShown] = useState(SPACE_PAGE);
+  const [resultsShown, setResultsShown] = useState(RESULT_PAGE);
+  const [revealSpace, setRevealSpace] = useState<string | null>(null);
   /** A card a link asked for, scrolled to as soon as it is on screen. */
   const [revealing, setRevealing] = useState<string | null>(null);
   // Typing stays instant: the field shows `query`, and the catalog catches up with it in the background.
   const deferredQuery = useDeferredValue(query);
-  // Links resolve against the newest state, which an async handler can't read from its closure.
+  // Links and state-changed events compare against the newest state, which an async handler can't read from its closure.
   const stateRef = useRef<AppState | null>(null);
   const linkSeq = useRef(0);
   useEffect(() => {
@@ -252,27 +221,49 @@ export default function App(): JSX.Element {
     }
   }, [applySynced, showSyncError]);
 
-  /** Clears any filter hiding `id`'s card; the effect below scrolls to it once it has rendered. */
-  const reveal = useCallback((id: string): void => {
+  /** Opens the tab and space that hold `id`, clears the search, and scrolls to its card once it renders. */
+  const reveal = useCallback((id: string, from: AppState | null): void => {
+    const item = from?.items.find((candidate) => candidate.id === id);
+    if (item !== undefined) {
+      setChosenTab(tabFor(item));
+      setRevealSpace(item.namespace);
+    } else if (from?.bundles.some((bundle) => bundle.id === id) === true) {
+      setChosenTab("bundles");
+    }
     setQuery("");
-    setDriftOnly(false);
-    setLinkRequest(null);
     setRevealing(id);
   }, []);
 
+  // Defined below; a link resolved here installs through the same path a click takes.
+  const installFromLink = useStableCallback(async (target: LinkTarget): Promise<void> => {
+    if (target.kind === "item") {
+      const component = target.componentId === null ? target.item : target.item.components.find((entry) => entry.id === target.componentId);
+      if (component === undefined || linkAction(component.status) !== "install") {
+        return;
+      }
+      if (await reviewLinkInstall(target.item.name, target.item.marketplace?.publisher ?? null)) {
+        await changeItem(target.item, target.componentId ?? undefined);
+      }
+    } else if (await reviewLinkInstall(target.bundle.name, null)) {
+      await runBundle(target.bundle, "install");
+    }
+  });
+
   /**
-   * An `agent-plugins://` link. Something just published or shared may not be
-   * in this window's catalog until the next check, so a miss checks first;
-   * `fresh` always checks, for access that was granted a moment ago. The
-   * newest link wins: a later one replaces a confirmation still waiting.
+   * An `agent-plugins://` link. Something just published may not be in this
+   * window's catalog until the next check, so a miss checks first. The newest
+   * link wins. Any web page can open one, so an install always asks first.
    */
   const openLink = useCallback(
-    async (link: DeepLink, fresh = false): Promise<void> => {
+    async (link: DeepLink): Promise<void> => {
+      if (approvalAnswer.current !== null) {
+        heldLink.current = link;
+        return;
+      }
       linkSeq.current += 1;
       const seq = linkSeq.current;
-      const current = stateRef.current;
-      let latest = current;
-      let target: LinkTarget | null = current === null || fresh ? null : resolveLink(link, current);
+      let latest = stateRef.current;
+      let target = latest === null ? null : resolveLink(link, latest);
       if (target === null) {
         setSyncing(true);
         try {
@@ -288,17 +279,22 @@ export default function App(): JSX.Element {
       }
       if (target === null) {
         setInfo(infoText(missingLinkText(latest, false)));
-      } else if (link.kind === "open") {
-        reveal(`${link.namespace}/${link.id}`);
-      } else if (approvalAnswer.current !== null) {
-        // Asking about a connector now: the link waits until that is answered.
-        heldLink.current = target;
-      } else {
-        setLinkRequest({ target });
+        return;
+      }
+      reveal(`${link.namespace}/${link.id}`, latest);
+      if (link.kind === "install") {
+        await installFromLink(target);
       }
     },
-    [applySynced, reveal]
+    [applySynced, installFromLink, reveal]
   );
+
+  const takePendingLink = useCallback(async (): Promise<void> => {
+    const link = await invokeParsed("take_pending_link", pendingLinkSchema);
+    if (link !== null) {
+      await openLink(link);
+    }
+  }, [openLink]);
 
   useEffect(() => {
     let disposed = false;
@@ -307,17 +303,11 @@ export default function App(): JSX.Element {
     // waiting. Taking it on every event and on mount handles a link that started the app
     // (it arrived before this window could listen) and never handles the same link twice.
     const take = (): void => {
-      invokeParsed("take_pending_link", pendingLinkSchema)
-        .then(async (link) => {
-          if (link !== null && !disposed) {
-            await openLink(link);
-          }
-        })
-        .catch((reason: unknown) => {
-          if (!disposed) {
-            setError(fromAction(toAppError(reason, "Couldn't open the link.")));
-          }
-        });
+      takePendingLink().catch((reason: unknown) => {
+        if (!disposed) {
+          setError(fromAction(toAppError(reason, "Couldn't open the link.")));
+        }
+      });
     };
     listen<unknown>(DEEP_LINK_EVENT, take)
       .then((stop) => {
@@ -337,50 +327,58 @@ export default function App(): JSX.Element {
       disposed = true;
       unlisten?.();
     };
-  }, [openLink]);
+  }, [takePendingLink]);
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const stops: (() => void)[] = [];
+    const keep = (stop: () => void): void => {
+      if (disposed) {
+        stop();
+      } else {
+        stops.push(stop);
+      }
+    };
+    const listenFailed = (reason: unknown): void => {
+      if (!disposed) {
+        setError(fromAction(toAppError(reason, "Couldn't start automatic update checks.")));
+      }
+    };
     listen<unknown>(SCHEDULED_SYNC_EVENT, (event) => {
       if (disposed) {
         return;
       }
-      try {
-        const scheduled = scheduledSyncSchema.parse(event.payload);
-        if (scheduled.kind === "updated") {
-          applySynced(scheduled.state);
-        } else {
-          showSyncError(toAppError(scheduled.error, SYNC_FAILED));
-        }
-      } catch (reason: unknown) {
-        showSyncError(toAppError(reason, SYNC_FAILED));
+      const scheduled = scheduledSyncSchema.safeParse(event.payload);
+      if (!scheduled.success) {
+        showSyncError(toAppError(scheduled.error, SYNC_FAILED));
+      } else if (scheduled.data.kind === "updated") {
+        applySynced(scheduled.data.state);
+      } else {
+        showSyncError(toAppError(scheduled.data.error, SYNC_FAILED));
       }
     })
-      .then((stop) => {
-        if (disposed) {
-          stop();
-        } else {
-          unlisten = stop;
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!disposed) {
-          setError(fromAction(toAppError(reason, "Couldn't start automatic update checks.")));
-        }
+      .then(keep)
+      .catch(listenFailed);
+    // The CLI, a sync, or this window changed state.db: reload the saved state when it is newer than what is shown.
+    listen<unknown>(STATE_CHANGED_EVENT, (event) => {
+      const revision = stateRevisionSchema.safeParse(event.payload);
+      const shown = stateRef.current?.stateRevision ?? -1;
+      if (disposed || !revision.success || revision.data <= shown) {
+        return;
+      }
+      loadCached().catch((reason: unknown) => {
+        showSyncError(toAppError(reason, LOAD_FAILED));
       });
+    })
+      .then(keep)
+      .catch(listenFailed);
     loadCached()
       .catch((reason: unknown) => {
         if (!disposed) {
           showSyncError(toAppError(reason, LOAD_FAILED));
         }
       })
-      .then(() => {
-        if (!disposed) {
-          return synchronize();
-        }
-        return undefined;
-      })
+      .then(() => (disposed ? undefined : synchronize()))
       .catch((reason: unknown) => {
         if (!disposed) {
           showSyncError(toAppError(reason, SYNC_FAILED));
@@ -388,39 +386,21 @@ export default function App(): JSX.Element {
       });
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const stop of stops) {
+        stop();
+      }
     };
   }, [applySynced, loadCached, showSyncError, synchronize]);
 
-  const itemsBySource = useMemo(() => {
-    const grouped = new Map<string, CatalogItem[]>();
-    for (const item of state?.items ?? []) {
-      if (!matchesQuery(item, deferredQuery) || !matchesFilter(item, catalogFilter)) {
-        continue;
-      }
-      if (driftOnly && item.status !== "modified") {
-        continue;
-      }
-      const items = grouped.get(item.sourceKey) ?? [];
-      items.push(item);
-      grouped.set(item.sourceKey, items);
+  const { tab, view, defaultOpen } = useCatalogView(state, chosenTab, deferredQuery, sort);
+  const screen = screenModel({ state, offlineHint, syncing, hasError: error !== null, query: deferredQuery, tab, view });
+  const { items, identity } = screen;
+  // The first state decides the opening tab once, so installing from Skills doesn't jump to Installed.
+  useEffect(() => {
+    if (chosenTab === null && state !== null) {
+      setChosenTab(tab);
     }
-    if (catalogSort === "used") {
-      for (const items of grouped.values()) {
-        items.sort((left, right) => (usersOf(right) === usersOf(left) ? left.name.localeCompare(right.name) : usersOf(right) - usersOf(left)));
-      }
-    }
-    return grouped;
-  }, [catalogFilter, catalogSort, deferredQuery, driftOnly, state]);
-
-  const filtering = deferredQuery.trim().length > 0 || driftOnly || catalogFilter !== "all";
-
-  const visibleBundles = useMemo(() => {
-    if (driftOnly || catalogFilter !== "all") {
-      return [];
-    }
-    return (state?.bundles ?? []).filter((bundle) => matchesAllWords(`${bundle.id} ${bundle.name} ${bundle.description} ${bundle.publisher}`, deferredQuery));
-  }, [catalogFilter, deferredQuery, driftOnly, state]);
+  }, [chosenTab, state, tab]);
 
   useEffect(() => {
     if (revealing === null) {
@@ -428,7 +408,7 @@ export default function App(): JSX.Element {
     }
     const card = document.getElementById(cardDomId(revealing));
     if (card === null) {
-      // Not rendered yet: the cleared filter or a just-synced catalog brings it, and this runs again.
+      // Not rendered yet: the switched tab or a just-synced catalog brings it, and this runs again.
       return;
     }
     setRevealing(null);
@@ -438,25 +418,14 @@ export default function App(): JSX.Element {
     window.setTimeout(() => {
       card.classList.remove("card-highlight");
     }, 2400);
-  }, [revealing, itemsBySource, visibleBundles]);
-
-  const visibleSources = useMemo(() => {
-    const sources = state?.sources ?? [];
-    const shown = filtering ? sources.filter((source) => (itemsBySource.get(source.sourceKey) ?? []).length > 0) : sources;
-    if (catalogSort !== "used") {
-      return shown;
-    }
-    const most = (source: SourceState): number => Math.max(0, ...(itemsBySource.get(source.sourceKey) ?? []).map((item) => item.marketplace?.installedBase ?? 0));
-    return [...shown].sort((left, right) => most(right) - most(left));
-  }, [catalogSort, filtering, itemsBySource, state]);
+  }, [revealing, view]);
 
   async function rerunPreflight(): Promise<void> {
     setPreflightRunning(true);
     setDiagnostics(null);
     try {
       const report = await invokeParsed("run_preflight", preflightReportSchema);
-      // The run rewrites the identity and preflight caches, so reload before pinning the report:
-      // a machine with no marketplace configured loads neither back.
+      // The run rewrites the identity and preflight caches, so reload before pinning the report.
       await loadCached();
       setState((current) => (current === null ? current : { ...current, preflight: report }));
       setDiagnostics(diagnosticsResult(report));
@@ -489,9 +458,19 @@ export default function App(): JSX.Element {
   }
 
   // The actions below report their own failures; this only catches what slips past them.
-  function settle(task: Promise<void>): void {
+  function settle(task: Promise<unknown>): void {
     task.catch((reason: unknown) => {
       showActionError(toAppError(reason));
+    });
+  }
+
+  function openPortal(path: string): void {
+    const base = state?.marketplaceUrl ?? null;
+    if (base === null) {
+      return;
+    }
+    openUrl(portalUrl(base, path)).catch((reason: unknown) => {
+      showActionError(toAppError(reason, "Couldn't open the marketplace."));
     });
   }
 
@@ -502,17 +481,10 @@ export default function App(): JSX.Element {
         settle(synchronize());
       },
       update: () => {
-        openDownloadSite().catch((reason: unknown) => {
-          showActionError(toAppError(reason, "Couldn't open the download site."));
-        });
-      },
-      showDrift: () => {
-        setQuery("");
-        setDriftOnly(true);
+        settle(openDownloadSite());
       },
       installPublishSkill: () => {
-        setDriftOnly(false);
-        setQuery("official/publish");
+        reveal("official/publish", state);
       }
     };
     handlers[action]?.();
@@ -538,23 +510,24 @@ export default function App(): JSX.Element {
     }
   }
 
-  async function changeItem(item: CatalogItem, componentId?: string): Promise<void> {
+  /** Installs, updates, replaces, or uninstalls a package or one part; true when it ran and succeeded. */
+  async function changeItem(item: CatalogItem, componentId?: string): Promise<boolean> {
     const plan = itemCommand(item, componentId);
     if (plan === null) {
-      return;
+      return false;
     }
     // Busy before the first confirmation, so a double-click cannot open a second one.
     setBusyItems((current) => toggled(current, item.id, true));
     try {
       if (plan.review !== null && !(await plan.review())) {
-        return;
+        return false;
       }
       setError(null);
       setInfo(null);
-      // An MCP server runs a command on this machine, so it is installed only
+      // An MCP server connects the AI apps to something new, so it is installed only
       // after the person says so. The backend refuses without this approval.
       if (plan.trustApproved && !(await approveConnectors([{ item, componentId: componentId ?? null }]))) {
-        return;
+        return false;
       }
       // What the dialog showed: the backend asks again if the package changed since.
       const shown = plan.trustApproved ? shownDigests([item]) : null;
@@ -563,8 +536,10 @@ export default function App(): JSX.Element {
       if (notice !== null) {
         setInfo(notice);
       }
+      return true;
     } catch (reason) {
       showActionError(toAppError(reason, `Couldn't ${plan.verb} ${item.name}.`));
+      return false;
     } finally {
       setBusyItems((current) => toggled(current, item.id, false));
       await refreshAfterOperation();
@@ -572,24 +547,16 @@ export default function App(): JSX.Element {
   }
 
   async function changeManualInvocation(item: CatalogItem, manual: boolean, componentId?: string): Promise<void> {
-    setBusyItems((current) => toggled(current, item.id, true));
-    try {
-      setError(null);
-      setInfo(null);
+    await onCard(item, `Couldn't change how ${item.name} is used.`, async () => {
       const outcome = await retrying(() => invokeParsed("set_manual_invocation", operationOutcomeSchema, itemCommandArgs(item, componentId, { manual })));
-      const notice = outcomeNotice("The files that were there before were backed up to", outcome);
+      const notice = outcomeNotice(BACKUP_LEAD, outcome);
       if (notice !== null) {
         setInfo(notice);
       }
-    } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't change how ${item.name} is used.`));
-    } finally {
-      setBusyItems((current) => toggled(current, item.id, false));
-      await refreshAfterOperation();
-    }
+    });
   }
 
-  /** Opens the connector dialog and waits for the person's answer; null means they cancelled. */
+  /** Opens the MCP server dialog and waits for the person's answer; null means they cancelled. */
   async function askConnectors(request: ApprovalRequest): Promise<ConnectorSettings | null> {
     approvalAnswer.current?.(null);
     return new Promise((resolve) => {
@@ -602,13 +569,14 @@ export default function App(): JSX.Element {
     approvalAnswer.current?.(settings);
     approvalAnswer.current = null;
     setApprovalRequest(null);
-    if (heldLink.current !== null) {
-      setLinkRequest({ target: heldLink.current });
-      heldLink.current = null;
+    const held = heldLink.current;
+    heldLink.current = null;
+    if (held !== null) {
+      settle(openLink(held));
     }
   }
 
-  /** Asks before connectors are installed, saving any API keys typed in. False means the person said no. */
+  /** Asks before MCP servers are installed, saving any values typed in. False means the person said no. */
   async function approveConnectors(entries: readonly ApprovalEntry[]): Promise<boolean> {
     const settings = await askConnectors({ entries, mode: "install" });
     if (settings === null) {
@@ -629,7 +597,7 @@ export default function App(): JSX.Element {
       await invokeParsed("save_connector_settings", unitSchema, { values: settings });
       setInfo(infoText(`Saved. Quit and reopen your AI apps so ${item.name} picks up the change.`));
     } catch (reason) {
-      showActionError(toAppError(reason, "Couldn't save the connector settings."));
+      showActionError(toAppError(reason, "Couldn't save the MCP server settings."));
     } finally {
       await refreshAfterOperation();
     }
@@ -650,57 +618,67 @@ export default function App(): JSX.Element {
     }
   }
 
-  function cardExtrasFor(marketplaceUrl: string | null): CardExtras {
-    return {
-      onDetails:
-        marketplaceUrl === null
-          ? null
-          : (item) => {
-              openUrl(portalUrl(marketplaceUrl, `/p/${item.sourceId}/${item.localId}`)).catch((reason: unknown) => {
-                showActionError(toAppError(reason, "Couldn't open the marketplace."));
-              });
-            },
-      onKeepMine: async (item) => {
-        if (!(await reviewKeepMine(item.name))) {
-          return;
-        }
-        await onCard(item, `Couldn't keep your copy of ${item.name}.`, async () => {
-          await invokeParsed("keep_my_version", unitSchema, { sourceId: item.sourceId, localId: item.localId });
-          setInfo(infoText(`Agent Plugins no longer manages ${item.name}. Your copy stays as it is.`));
-        });
-      },
-      onForceRemove: async (item, componentId) => {
-        if (!(await reviewForceRemove(item.name))) {
-          return;
-        }
-        await onCard(item, `Couldn't remove ${item.name}.`, async () => {
-          const outcome = await retrying(() => invokeParsed("uninstall_item", operationOutcomeSchema, itemCommandArgs(item, componentId, { force: true })));
-          const notice = outcomeNotice("Your changed copy was backed up to", outcome);
-          if (notice !== null) {
-            setInfo(notice);
-          }
-        });
-      },
-      onHold: async (item, held) =>
-        onCard(item, `Couldn't change updates for ${item.name}.`, async () => {
-          await invokeParsed("set_held", unitSchema, { sourceId: item.sourceId, localId: item.localId, held });
-          setInfo(infoText(held ? `${item.name} stays as it is until you update it yourself.` : `${item.name} updates on its own again.`));
-        }),
-      onApps: (item, componentId) => {
-        setAppsRequest({ item, componentId });
-      },
-      onSettings: (item) => {
-        settle(editConnectorSettings(item));
-      }
-    };
+  /** Pins the installed version so background updates leave it, or with null follows the marketplace again. */
+  async function pin(item: CatalogItem, version: string | null): Promise<void> {
+    await onCard(item, `Couldn't change the version of ${item.name}.`, async () => {
+      const outcome = await retrying(() => invokeParsed("set_pin", operationOutcomeSchema, { id: item.id, version, trustApproved: false, shown: null }));
+      setInfo(outcomeNotice(BACKUP_LEAD, outcome) ?? infoText(version === null ? `${item.name} follows the marketplace again.` : `${item.name} stays at ${version} until you unpin it.`));
+    });
+  }
+
+  async function testConnection(item: CatalogItem, connector: Connector): Promise<void> {
+    await onCard(item, `Couldn't test ${connector.name}.`, async () => {
+      const report = await invokeParsed("test_mcp_connection", mcpTestReportSchema, { server: serverRef(item, connector) });
+      const summary = testSummary(connector.name, report);
+      setInfo(infoText(summary.text, !summary.ok));
+    });
+  }
+
+  /** Asks where to save, then writes a Claude Cowork plugin zip of a package or bundle. */
+  async function exportCowork(id: string, name: string): Promise<void> {
+    const outPath = await save({ title: `Export ${name} for Claude Cowork`, defaultPath: coworkFileName(id), filters: [{ name: "Claude Cowork plugin", extensions: ["zip"] }] });
+    if (outPath === null) {
+      return;
+    }
+    setError(null);
+    try {
+      const summary = await invokeParsed("export_cowork", coworkSummarySchema, { id, outPath });
+      const servers = summary.mcpServers.length === 0 ? "" : ` and ${String(summary.mcpServers.length)} MCP server${summary.mcpServers.length === 1 ? "" : "s"}`;
+      setInfo({
+        text: `Exported ${name} with ${String(summary.skills.length)} skill${summary.skills.length === 1 ? "" : "s"}${servers}. In Claude, open Customize, then Plugins, and upload ${summary.path}.`,
+        folder: summary.path,
+        caution: false
+      });
+    } catch (reason) {
+      showActionError(toAppError(reason, `Couldn't export ${name} for Claude Cowork.`));
+    }
+  }
+
+  /** One click from a deprecated package to its replacement: install the new one, then uninstall the old. */
+  async function switchTo(item: CatalogItem, replacementId: string): Promise<void> {
+    const replacement = stateRef.current?.items.find((candidate) => candidate.id === replacementId);
+    if (replacement === undefined) {
+      setInfo(infoText(`${replacementId} isn't available to you. Ask ${item.marketplace?.publisher ?? "its publisher"} about access.`, true));
+      return;
+    }
+    const ok = await confirm(`Install ${replacement.name} and uninstall ${item.name}?`, { title: "Switch to replacement", kind: "info", okLabel: "Switch", cancelLabel: "Cancel" });
+    if (!ok) {
+      return;
+    }
+    reveal(replacement.id, stateRef.current);
+    if (!isInstalled(replacement.status) && !(await changeItem(replacement))) {
+      return;
+    }
+    await onCard(item, `Couldn't uninstall ${item.name}.`, async () => {
+      await retrying(() => invokeParsed("uninstall_item", operationOutcomeSchema, itemCommandArgs(item, undefined, {})));
+      setInfo(infoText(`Switched from ${item.name} to ${replacement.name}.`));
+    });
   }
 
   async function saveApps(request: AppsRequest, excluded: readonly string[], added: boolean): Promise<void> {
     setAppsRequest(null);
     const { item, componentId } = request;
-    // Adding an app back installs the connector there, which the person approves like any install.
-    // Every app the connector goes to after the change that it isn't in now: the ones ticked again,
-    // and any it was never in (an app found again after it went away).
+    // Adding an app back installs the server there, which the person approves like any install.
     const excludedBefore = item.components.find((component) => component.id === componentId)?.excludedApps ?? [];
     const connector = item.connectors.find((entry) => entry.componentId === componentId);
     const readded = (state?.agentProfiles ?? []).filter((profile) => excludedBefore.includes(profile.targetId) && !excluded.includes(profile.targetId)).map((profile) => profile.displayName);
@@ -710,27 +688,15 @@ export default function App(): JSX.Element {
     }
     await onCard(item, `Couldn't change which apps use ${item.name}.`, async () => {
       const outcome = await retrying(() =>
-        invokeParsed("set_excluded_apps", operationOutcomeSchema, {
-          sourceId: item.sourceId,
-          localId: item.localId,
-          componentId,
-          excluded,
-          trustApproved: added,
-          shown: added ? shownDigests([item]) : null
-        })
+        invokeParsed("set_excluded_apps", operationOutcomeSchema, { id: item.id, componentId, excluded, trustApproved: added, shown: added ? shownDigests([item]) : null })
       );
-      const notice = outcomeNotice("The files that were there before were backed up to", outcome);
-      setInfo(notice ?? infoText(`Saved. Restart the AI apps you changed so they notice.`));
+      setInfo(outcomeNotice(BACKUP_LEAD, outcome) ?? infoText(`Saved. Restart the AI apps you changed so they notice.`));
     });
   }
 
-  /**
-   * Asks before a batch installs any connector among `eligible`. Null means
-   * the person said no; otherwise whether the batch carries that approval.
-   */
-  /** The approval a batch sends: none needed, the packages the dialog showed, or null when the person declined. */
-  async function connectorApproval(action: BulkAction, eligible: readonly BulkPlanEntry[]): Promise<{ trustApproved: boolean; shown: Record<string, string> | null } | null> {
-    const needApproval = action === "uninstall" ? [] : (state?.items ?? []).filter((item) => item.requiresApproval && eligible.some((entry) => entry.id === item.id));
+  /** Asks before a batch installs any MCP server among `eligible`; null means the person declined. */
+  async function connectorApproval(action: BulkAction, eligible: readonly BulkPlanEntry[]): Promise<BatchApproval | null> {
+    const needApproval = action === "uninstall" ? [] : items.filter((item) => item.requiresApproval && eligible.some((entry) => entry.id === item.id));
     if (needApproval.length === 0) {
       return { trustApproved: false, shown: null };
     }
@@ -739,45 +705,16 @@ export default function App(): JSX.Element {
 
   function showBatchResult(verb: string, result: BulkResult, from?: string): void {
     if (result.failures.length > 0) {
-      showActionError(failuresError(verb, result.failures, state?.items ?? [], from));
+      showActionError(failuresError(verb, result.failures, items, from));
     }
     if (result.backupPaths.length > 0) {
-      setInfo(backupNotice("The files that were there before were backed up to", result.backupPaths));
-    }
-  }
-
-  async function runBulk(source: SourceState, action: BulkAction): Promise<void> {
-    const verb = bulkLabels(action).action.toLowerCase();
-    setError(null);
-    setInfo(null);
-    setBusySources((current) => marked(current, source.sourceId, action));
-    try {
-      const plan = await retrying(() => invokeParsed("plan_bulk_items", bulkPlanSchema, { sourceId: source.sourceId, action }));
-      const eligible = plan.entries.filter((entry) => entry.willRun);
-      if (eligible.length === 0) {
-        setInfo(infoText(`Nothing to ${verb} in ${source.name} right now.`));
-        return;
-      }
-      if (!(await reviewBulk(source, action, plan))) {
-        return;
-      }
-      const approval = await connectorApproval(action, eligible);
-      if (approval === null) {
-        return;
-      }
-      showBatchResult(verb, await retrying(() => invokeParsed("run_bulk_items", bulkResultSchema, { sourceId: source.sourceId, action, ...approval })), source.name);
-    } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't ${verb} packages from ${source.name}.`));
-    } finally {
-      setBusySources((current) => marked(current, source.sourceId, null));
-      await refreshAfterOperation();
+      setInfo({ text: `${BACKUP_LEAD} ${result.backupPaths.join(", ")}.`, folder: result.backupPaths[0] ?? null, caution: false });
     }
   }
 
   /** Installs or uninstalls a bundle's members that this window lists, as one batch. */
   async function runBundle(bundle: BundleState, action: BulkAction): Promise<void> {
-    const verb = bulkLabels(action).action.toLowerCase();
-    const ids = bundleMembers(bundle, state?.items ?? []).map((item) => item.id);
+    const ids = bundleMembers(bundle, items).map((item) => item.id);
     setError(null);
     setInfo(null);
     setBusyBundles((current) => marked(current, bundle.id, action));
@@ -785,14 +722,14 @@ export default function App(): JSX.Element {
       const plan = await retrying(() => invokeParsed("plan_items", itemsPlanSchema, { ids, action }));
       const eligible = plan.entries.filter((entry) => entry.willRun);
       if (eligible.length === 0) {
-        setInfo(infoText(`Nothing to ${verb} in ${bundle.name} right now.`));
+        setInfo(infoText(`Nothing to ${action} in ${bundle.name} right now.`));
         return;
       }
       if (
         action === "uninstall" &&
         !(await reviewBundleUninstall(
           bundle.name,
-          eligible.map((entry) => packageName(state?.items ?? [], entry.id))
+          eligible.map((entry) => packageName(items, entry.id))
         ))
       ) {
         return;
@@ -801,62 +738,13 @@ export default function App(): JSX.Element {
       if (approval === null) {
         return;
       }
-      showBatchResult(verb, await retrying(() => invokeParsed("run_items", bulkResultSchema, { ids, action, ...approval })));
+      showBatchResult(action, await retrying(() => invokeParsed("run_items", bulkResultSchema, { ids, action, ...approval })), bundle.name);
     } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't ${verb} ${bundle.name}.`));
+      showActionError(toAppError(reason, `Couldn't ${action} ${bundle.name}.`));
     } finally {
       setBusyBundles((current) => marked(current, bundle.id, null));
       await refreshAfterOperation();
     }
-  }
-
-  async function deleteBundle(bundle: BundleState): Promise<void> {
-    if (!(await reviewBundleDelete(bundle.name))) {
-      return;
-    }
-    setBusyBundles((current) => marked(current, bundle.id, "remove"));
-    try {
-      await invokeParsed("delete_bundle", unitSchema, { namespace: bundle.namespace, bundleId: bundle.bundleId });
-      settle(synchronize());
-    } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't delete ${bundle.name}.`));
-    } finally {
-      setBusyBundles((current) => marked(current, bundle.id, null));
-    }
-  }
-
-  /** The person confirmed a link: install through the same path a click on the card takes. */
-  function installFromLink(target: LinkTarget): void {
-    setLinkRequest(null);
-    if (target.kind === "item") {
-      settle(changeItem(target.item, target.componentId ?? undefined));
-    } else {
-      settle(runBundle(target.bundle, "install"));
-    }
-  }
-
-  /** After a pasted link: a team invite just needs a refresh; a share opens what was shared. */
-  function linkRedeemed(result: LinkResult): void {
-    const slash = result.target.indexOf("/");
-    if (result.kind === "invite") {
-      setInfo(infoText(`You joined ${result.name}. You can publish skills to it now.`));
-      settle(synchronize());
-    } else if (slash < 0) {
-      setInfo(infoText(`${result.name} is in your list now.`));
-      settle(
-        synchronize().then(() => {
-          reveal(result.target);
-        })
-      );
-    } else {
-      // A saved copy may already list it; checking again replaces that copy with the one now shared.
-      settle(openLink({ kind: "install", namespace: result.target.slice(0, slash), id: result.target.slice(slash + 1), component: null }, true));
-    }
-  }
-
-  function openShare(target: string, label: string): void {
-    setTeamsOpen(false);
-    setShareTarget({ target, label });
   }
 
   async function resetApp(): Promise<void> {
@@ -870,93 +758,18 @@ export default function App(): JSX.Element {
       const result = await invokeParsed("reset_app", bulkResultSchema);
       const count = result.completed.length;
       if (result.failures.length > 0) {
-        showActionError(failuresError("uninstall", result.failures, state?.items ?? []));
+        showActionError(failuresError("uninstall", result.failures, items));
       } else {
         const cleared = count === 0 ? "Cleared all Agent Plugins data." : `Uninstalled ${String(count)} package${count === 1 ? "" : "s"} and cleared all Agent Plugins data.`;
         const backups = result.backupPaths.length === 0 ? "" : ` Changed files were backed up to ${result.backupPaths.join(", ")}.`;
         setInfo({ text: `${cleared}${backups}`, folder: result.backupPaths[0] ?? null, caution: false });
       }
+      setChosenTab(null);
       await synchronize();
     } catch (reason) {
       showActionError(toAppError(reason, "Couldn't reset Agent Plugins."));
     } finally {
       setResetting(false);
-    }
-  }
-
-  /** Opens the app picked in the picker with the tutorial or create-a-skill prompt; the backend says what to do next. */
-  async function openWithPrompt(purpose: PromptPurpose, app: PromptApp): Promise<void> {
-    const tutorial = purpose === "tutorial";
-    setPromptRunning(true);
-    setError(null);
-    setInfo(null);
-    try {
-      setInfo(infoText(await invokeParsed(tutorial ? "run_tutorial" : "create_skill", textSchema, { app: app.id })));
-    } catch (reason) {
-      showActionError(toAppError(reason, tutorial ? `Couldn't start the tutorial in ${app.label}.` : `Couldn't open ${app.label}.`));
-    } finally {
-      setPromptRunning(false);
-      setPromptPurpose(null);
-      if (tutorial) {
-        await refreshAfterOperation();
-      }
-    }
-  }
-
-  async function dismissTutorial(): Promise<void> {
-    setState((current) => (current === null ? current : { ...current, tutorialOffered: false }));
-    try {
-      await invokeParsed("dismiss_tutorial", unitSchema);
-    } finally {
-      await refreshAfterOperation();
-    }
-  }
-
-  async function addListedSource(repository: RepositoryState, listed: ListedSource): Promise<void> {
-    setError(null);
-    setInfo(null);
-    setAdding(listed.url);
-    try {
-      const prepared = await retrying(() => invokeParsed("prepare_source", preparedSourceSchema, { url: listed.url, repositoryKey: repository.repositoryKey }));
-      try {
-        applyState(await invokeParsed("confirm_source", appStateSchema, { token: prepared.token }));
-      } catch (reason) {
-        // Leave no staged candidate behind when the confirmation fails.
-        await invokeParsed("cancel_prepared_source", unitSchema, { token: prepared.token }).catch(() => undefined);
-        throw reason;
-      }
-    } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't add ${listed.name}.`));
-    } finally {
-      setAdding(null);
-    }
-  }
-
-  async function removeSource(source: SourceState): Promise<void> {
-    // Busy before the first await, so a double-click cannot open a second confirmation.
-    setBusySources((current) => marked(current, source.sourceId, "remove"));
-    try {
-      const plan = await invokeParsed("plan_source_removal", sourceRemovalPlanSchema, { sourceId: source.sourceId });
-      // Removing a source uninstalls everything it installed, and local edits go
-      // with it, so the person acknowledges both before anything is touched.
-      if (!(await reviewSourceRemoval(source, plan, state?.repositories ?? []))) {
-        return;
-      }
-      const modified = plan.items.flatMap((item) => item.paths).filter((path) => path.modified);
-      setError(null);
-      setInfo(null);
-      const result = await retrying(() => invokeParsed("remove_manifest_source", bulkResultSchema, { sourceId: source.sourceId, acknowledgeModifiedPaths: modified.length > 0 }));
-      if (result.failures.length > 0) {
-        showActionError(failuresError("uninstall", result.failures, state?.items ?? [], source.name));
-      }
-      if (result.backupPaths.length > 0) {
-        setInfo(backupNotice("Removed files were backed up to", result.backupPaths));
-      }
-    } catch (reason) {
-      showActionError(toAppError(reason, `Couldn't remove ${source.name}.`));
-    } finally {
-      setBusySources((current) => marked(current, source.sourceId, null));
-      await refreshAfterOperation();
     }
   }
 
@@ -976,124 +789,127 @@ export default function App(): JSX.Element {
     settle(synchronize());
   }
 
-  const checked = lastCheckedLabel(state);
-  const body = catalogBody(state, offlineHint, filtering);
-  const view = marketplaceView(state, isOffline(state, offlineHint));
-  const noMatches = noMatchesText(deferredQuery, driftOnly, visibleSources.length, catalogFilter !== "all");
-  const matchCount = [...itemsBySource.values()].reduce((total, items) => total + items.length, 0);
-  // With nothing loaded yet, a failure replaces the spinner instead of sitting above it forever.
-  const loadFailed = state === null && error !== null && !syncing;
-  const report = visibleReport(lastReport, dismissedReport);
-  const { items, profiles, promptApps } = catalogLists(state);
-  // Cards are memoized, so everything they receive keeps its identity across renders.
-  const onItemChange = useStableCallback(changeItem);
-  const onManualChange = useStableCallback(changeManualInvocation);
-  const onBulk = useStableCallback(runBulk);
-  const onRunBundle = useStableCallback(runBundle);
-  const onDeleteBundle = useStableCallback(deleteBundle);
-  const onEditBundle = useStableCallback((bundle: BundleState): void => {
-    setBundleEdit({ bundle });
+  // Cards and bundle cards are memoized, so everything they receive keeps its identity across renders.
+  const onItemChange = useStableCallback(async (item: CatalogItem, componentId?: string): Promise<void> => {
+    await changeItem(item, componentId);
   });
-  const onShare = useStableCallback(openShare);
+  const onManualChange = useStableCallback(changeManualInvocation);
+  const onRunBundle = useStableCallback(runBundle);
+  const onExportBundle = useStableCallback(async (bundle: BundleState) => exportCowork(bundle.id, bundle.name));
   const onActionError = useStableCallback(showActionError);
-  const latestExtras = useStableCallback((): CardExtras => cardExtrasFor(view.marketplaceUrl));
-  const hasPortal = view.marketplaceUrl !== null;
+  const onOpenPortal = useStableCallback(openPortal);
+  const onPin = useStableCallback(pin);
+  const onTest = useStableCallback(testConnection);
+  const onExportItem = useStableCallback(async (item: CatalogItem) => exportCowork(item.id, item.name));
+  const onSwitch = useStableCallback((item: CatalogItem, replacement: string): void => {
+    settle(switchTo(item, replacement));
+  });
+  const onSettings = useStableCallback((item: CatalogItem): void => {
+    settle(editConnectorSettings(item));
+  });
+  const hasPortal = screen.marketplaceUrl !== null;
   const cardExtras = useMemo<CardExtras>(
     () => ({
       onDetails: hasPortal
         ? (item) => {
-            latestExtras().onDetails?.(item);
+            onOpenPortal(packagePath(item));
           }
         : null,
-      onKeepMine: async (item) => latestExtras().onKeepMine(item),
-      onForceRemove: async (item, componentId) => latestExtras().onForceRemove(item, componentId),
-      onHold: async (item, held) => latestExtras().onHold(item, held),
+      onPin,
       onApps: (item, componentId) => {
-        latestExtras().onApps(item, componentId);
+        setAppsRequest({ item, componentId });
       },
-      onSettings: (item) => {
-        latestExtras().onSettings(item);
+      onSettings,
+      onTest,
+      onExport: onExportItem,
+      onSwitch
+    }),
+    [hasPortal, onOpenPortal, onPin, onSettings, onTest, onExportItem, onSwitch]
+  );
+  const cardHandlers = useMemo<CardHandlers>(
+    () => ({ busyIds: busyItems, allBusy: resetting, onItemChange, onManualChange, onError: onActionError }),
+    [busyItems, resetting, onItemChange, onManualChange, onActionError]
+  );
+  const bundleActions = useMemo<BundleActions>(
+    () => ({
+      ...cardHandlers,
+      busyBundles,
+      onRun: onRunBundle,
+      onExport: onExportBundle,
+      onOpenPortal: hasPortal
+        ? (bundle) => {
+            onOpenPortal(bundlePath(bundle));
+          }
+        : null
+    }),
+    [cardHandlers, busyBundles, onRunBundle, onExportBundle, hasPortal, onOpenPortal]
+  );
+  const pagingHandlers = useMemo<PagingHandlers>(
+    () => ({
+      onToggleSpace: (namespace, open) => {
+        setSpaceToggles((current) => marked(current, namespace, open));
+        setRevealSpace((current) => (current === namespace ? null : current));
+      },
+      onShowAllSpace: (namespace) => {
+        setShowAllSpaces((current) => toggled(current, namespace, true));
+      },
+      onShowMoreSpaces: () => {
+        setTailShown((current) => current + SPACE_PAGE);
+      },
+      onShowMoreResults: () => {
+        setResultsShown((current) => current + RESULT_PAGE);
       }
     }),
-    [hasPortal, latestExtras]
+    []
   );
+  const onManageBundles = hasPortal
+    ? (): void => {
+        openPortal("/bundles");
+      }
+    : null;
+  const paging: Paging = { toggled: spaceToggles, defaultOpen, showAll: showAllSpaces, tailShown, resultsShown, revealSpace };
+
+  const report = visibleReport(lastReport, dismissedReport);
+  const searching = deferredQuery.trim().length > 0;
   return (
     <main className="app-shell">
       <header className="app-header">
-        <div>
-          <Heading as="h1" size="7">
-            Agent Plugins
-          </Heading>
-        </div>
+        <Heading as="h1" size="7">
+          Agent Plugins
+        </Heading>
         <HeaderActions
-          view={view}
-          canPromptApp={promptApps.length > 0}
+          identity={identity}
+          hasPortal={hasPortal}
+          problems={screen.problems}
           syncing={syncing}
           resetting={resetting}
-          onCreateSkill={() => {
-            setPromptPurpose("create");
-          }}
-          onTeams={() => {
-            setTeamsOpen(true);
-          }}
+          onPortal={openPortal}
           onStatus={() => {
             setStatusDialogOpen(true);
           }}
-          onRefresh={() => {
-            settle(synchronize());
-          }}
-          onError={showActionError}
+          onRefresh={tryNow}
         />
       </header>
       <SyncMeta
-        checked={checked}
-        checking={isChecking(state, syncing)}
-        problems={view.problems}
-        blocked={view.blocked}
-        newVersion={newVersionAvailable(view.preflight)}
+        checked={screen.checked}
+        checking={screen.checking}
+        problems={screen.problems}
+        blocked={screen.blocked}
+        newVersion={screen.newVersion}
         onGetNewVersion={() => {
           handleStatusAction("update");
         }}
       />
-      <CatalogToolbar
-        query={query}
-        matches={matchCount}
-        driftOnly={driftOnly}
-        onQueryChange={setQuery}
-        onClearDrift={() => {
-          setDriftOnly(false);
-        }}
-      >
-        <CatalogFilters
-          filter={catalogFilter}
-          sort={catalogSort}
-          onFilterChange={(filter) => {
-            setCatalogFilter(asFilter(filter));
-          }}
-          onSortChange={(sort) => {
-            setCatalogSort(asSort(sort));
-          }}
-        />
-        <CatalogActions
-          canCreate={view.identity !== null}
-          onOpenLink={() => {
-            setOpenLinkOpen(true);
-          }}
-          onNewBundle={() => {
-            setBundleEdit({ bundle: null });
-          }}
-        />
-      </CatalogToolbar>
       <div className="notices">
-        <OfflineBanner text={offlineBanner(state, offlineHint)} checking={syncing} onTryNow={tryNow} />
+        <OfflineBanner text={screen.offlineBanner} checking={syncing} onTryNow={tryNow} />
         <AgentSetupNotice
-          visible={state !== null && !hasDetectedAgent(state.agentProfiles)}
+          visible={screen.agentMissing}
           onChoose={() => {
             setStatusDialogOpen(true);
           }}
         />
         <Notices
-          error={loadFailed ? null : error}
+          error={noticeError(error, screen.loadFailed)}
           info={info}
           report={report}
           onDismissError={() => {
@@ -1112,139 +928,58 @@ export default function App(): JSX.Element {
           }}
         />
       </div>
-      {/* An invitation, not a notice: it scrolls away with the page instead of staying pinned over it. */}
-      <TutorialNotice
-        visible={state?.tutorialOffered === true && promptApps.length > 0}
-        onStart={() => {
-          setPromptPurpose("tutorial");
+      <CatalogMessage text={screen.catalogMessage} />
+      <Welcome offer={screen.welcome} items={items} actions={bundleActions} />
+      <Tabs.Root
+        value={tab}
+        onValueChange={(value) => {
+          setChosenTab(asTab(value));
+          setResultsShown(RESULT_PAGE);
+          setTailShown(SPACE_PAGE);
         }}
-        onDismiss={() => {
-          settle(dismissTutorial());
-        }}
-      />
-      {body.kind === "empty" ? (
-        <EmptyCatalog text={body.text} offline={body.offline} checking={syncing} onTryNow={tryNow} />
-      ) : body.kind === "loading" ? (
-        <LoadingOrFailed error={loadFailed ? error : null} onRetry={retryLoad} />
-      ) : noMatches !== null ? (
-        <div className="load-failed">
-          <Text color="gray">{noMatches}</Text>
-          <Button
-            onClick={() => {
+      >
+        <CatalogTabs badges={screen.badges} />
+        <CatalogToolbar
+          query={query}
+          matches={matchesLabel(view, deferredQuery)}
+          onQueryChange={(next) => {
+            setQuery(next);
+            setResultsShown(RESULT_PAGE);
+          }}
+        >
+          <SortSelect sort={sort} onSortChange={setSort} />
+        </CatalogToolbar>
+        <Tabs.Content value={tab}>
+          <TabBody
+            body={screen.body}
+            noMatches={screen.noMatches}
+            searching={searching}
+            loadError={screen.loadFailed ? error : null}
+            checking={syncing}
+            onTryNow={tryNow}
+            onRetry={retryLoad}
+            onClearSearch={() => {
               setQuery("");
-              setDriftOnly(false);
-              setCatalogFilter("all");
             }}
           >
-            Show all
-          </Button>
-        </div>
-      ) : (
-        <CardExtrasContext.Provider value={cardExtras}>
-          <div className="sources-list">
-            <BundleGroup
-              bundles={visibleBundles}
-              items={items}
-              identity={view.identity}
-              busyBundles={busyBundles}
-              busyIds={busyItems}
-              allBusy={resetting}
-              onRun={onRunBundle}
-              onEdit={onEditBundle}
-              onDelete={onDeleteBundle}
-              onShare={onShare}
-              onItemChange={onItemChange}
-              onManualChange={onManualChange}
-              onError={onActionError}
-            />
-            {visibleSources.map((source) => (
-              <SourceGroup
-                key={source.sourceKey}
-                source={source}
-                items={itemsBySource.get(source.sourceKey) ?? []}
-                busyIds={busyItems}
-                allBusy={resetting || busySources.has(source.sourceId)}
-                running={busySources.get(source.sourceId) ?? null}
-                filtering={filtering}
-                onItemChange={onItemChange}
-                onManualChange={onManualChange}
-                onBulk={onBulk}
-                onShare={ownsSpace(view.identity, source.sourceId) ? onShare : undefined}
-                onError={onActionError}
-              />
-            ))}
-          </div>
-        </CardExtrasContext.Provider>
-      )}
-      <ManageSourcesDialog
-        open={sourceDialogOpen}
-        state={state}
-        adding={adding}
-        error={sourceDialogOpen ? error : null}
-        removing={busySources}
-        onOpenChange={setSourceDialogOpen}
-        onAddListed={addListedSource}
-        onRemove={removeSource}
-        onError={showActionError}
-      />
-      <TeamsDialog
-        open={teamsOpen}
-        identity={view.identity}
-        onOpenChange={setTeamsOpen}
-        onChanged={() => {
-          settle(synchronize());
-        }}
-        onShare={openShare}
-        onOpenLink={() => {
-          setTeamsOpen(false);
-          setOpenLinkOpen(true);
-        }}
-      />
-      <OpenLinkDialog open={openLinkOpen} onOpenChange={setOpenLinkOpen} onRedeemed={linkRedeemed} />
-      <ShareDialog
-        request={shareTarget}
-        onClose={() => {
-          setShareTarget(null);
-        }}
-        onSaved={() => {
-          settle(synchronize());
-        }}
-      />
-      <BundleDialog
-        request={bundleEdit}
-        identity={view.identity}
-        items={items}
-        onClose={() => {
-          setBundleEdit(null);
-        }}
-        onSaved={() => {
-          settle(synchronize());
-        }}
-      />
-      <LinkInstallDialog
-        request={linkRequest}
-        profiles={profiles}
-        onCancel={() => {
-          setLinkRequest(null);
-        }}
-        onInstall={installFromLink}
-        onShow={reveal}
-      />
-      <ApprovalDialog request={approvalRequest} onResolve={answerConnectors} />
-      <PromptAppDialog
-        purpose={promptPurpose}
-        apps={promptApps}
-        running={promptRunning}
-        onOpen={(purpose, app) => {
-          settle(openWithPrompt(purpose, app));
-        }}
-        onClose={() => {
-          setPromptPurpose(null);
+            <CardExtrasContext.Provider value={cardExtras}>
+              <CatalogView view={view} items={items} paging={paging} pagingHandlers={pagingHandlers} cards={cardHandlers} bundles={bundleActions} onManageBundles={onManageBundles} />
+            </CardExtrasContext.Provider>
+          </TabBody>
+        </Tabs.Content>
+      </Tabs.Root>
+      <ApprovalDialog
+        request={approvalRequest}
+        onResolve={answerConnectors}
+        onOpenUrl={(url) => {
+          openUrl(url).catch((reason: unknown) => {
+            showActionError(toAppError(reason, "Couldn't open the link."));
+          });
         }}
       />
       <AppsDialog
         request={appsRequest}
-        profiles={profiles}
+        profiles={screen.profiles}
         onSave={(request, excluded, added) => {
           settle(saveApps(request, excluded, added));
         }}
@@ -1254,12 +989,8 @@ export default function App(): JSX.Element {
       />
       <SystemStatusDialog
         open={statusDialogOpen}
-        logPath={view.logPath}
+        logPath={screen.logPath}
         resetting={resetting}
-        onManageSources={() => {
-          setStatusDialogOpen(false);
-          setSourceDialogOpen(true);
-        }}
         onReset={() => {
           setStatusDialogOpen(false);
           settle(resetApp());
@@ -1269,10 +1000,10 @@ export default function App(): JSX.Element {
             showActionError(toAppError(reason, "Couldn't open the log folder."));
           });
         }}
-        report={view.preflight}
-        identity={view.identity}
-        marketplaceUrl={view.marketplaceUrl}
-        profiles={profiles}
+        report={screen.preflight}
+        identity={identity}
+        marketplaceUrl={screen.marketplaceUrl}
+        profiles={screen.profiles}
         running={preflightRunning}
         diagnostics={diagnostics}
         onOpenChange={(open) => {
@@ -1290,84 +1021,130 @@ export default function App(): JSX.Element {
   );
 }
 
-/**
- * Header buttons that need a marketplace account: Teams, and a nudge when
- * suggested changes wait for this person in the portal.
- */
-function MarketplaceButtons({
-  identity,
-  marketplaceUrl,
-  disabled,
-  onTeams,
-  onError
-}: Readonly<{ identity: AppIdentity | null; marketplaceUrl: string | null; disabled: boolean; onTeams: () => void; onError: (error: AppError) => void }>): JSX.Element | null {
-  if (identity === null) {
+/** A note the marketplace attached to the catalog, such as planned maintenance. */
+function CatalogMessage({ text }: Readonly<{ text: string | null }>): JSX.Element | null {
+  return text === null ? null : (
+    <Text as="p" color="gray" size="2">
+      {text}
+    </Text>
+  );
+}
+
+/** For someone with nothing installed: the onboarding bundle and their teams' starter kits, one click each. */
+function Welcome({ offer, items, actions }: Readonly<{ offer: readonly LabeledBundle[]; items: readonly CatalogItem[]; actions: BundleActions }>): JSX.Element | null {
+  if (offer.length === 0) {
     return null;
   }
-  // Suggestions and reports for this person's skills, and anything else the marketplace told them.
-  const waiting = identity.suggestionsWaiting + identity.reportsWaiting + identity.unreadNotifications;
+  return (
+    <section className="source-group welcome">
+      <Heading as="h2" size="4">
+        Get started
+      </Heading>
+      <Text as="p" color="gray" size="2">
+        Nothing is installed yet. Start with what your company and your teams recommend: one click installs the whole set.
+      </Text>
+      <div className="skills-list">
+        {offer.map(({ bundle, label }) => (
+          <BundleCard key={bundle.id} bundle={bundle} items={items} label={label} anchor={false} actions={actions} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** The tab's content, or why there is none yet: loading, a failed load, nothing saved offline, or no match. */
+function TabBody({
+  body,
+  noMatches,
+  searching,
+  loadError,
+  checking,
+  onTryNow,
+  onRetry,
+  onClearSearch,
+  children
+}: Readonly<{
+  body: CatalogBody;
+  noMatches: string | null;
+  searching: boolean;
+  loadError: AppError | null;
+  checking: boolean;
+  onTryNow: () => void;
+  onRetry: () => void;
+  onClearSearch: () => void;
+  children: ReactNode;
+}>): JSX.Element {
+  if (body.kind === "empty") {
+    return <EmptyCatalog text={body.text} offline={body.offline} checking={checking} onTryNow={onTryNow} />;
+  }
+  if (body.kind === "loading") {
+    return <LoadingOrFailed error={loadError} onRetry={onRetry} />;
+  }
+  if (noMatches !== null && searching) {
+    return (
+      <div className="load-failed">
+        <Text color="gray">{noMatches}</Text>
+        <Button onClick={onClearSearch}>Clear search</Button>
+      </div>
+    );
+  }
   return (
     <>
-      {waiting === 0 || marketplaceUrl === null ? null : (
-        <Button
-          variant="soft"
-          color="amber"
-          onClick={() => {
-            openUrl(portalUrl(marketplaceUrl, identity.unreadNotifications > 0 ? "/notifications" : "/mine")).catch((reason: unknown) => {
-              onError(toAppError(reason, "Couldn't open the marketplace."));
-            });
-          }}
-        >
-          <Badge color="amber" variant="solid">
-            {String(waiting)}
-          </Badge>
-          waiting for you
-        </Button>
-      )}
-      <Button variant="soft" disabled={disabled} onClick={onTeams}>
-        Teams
-      </Button>
+      {noMatches === null ? null : <Text color="gray">{noMatches}</Text>}
+      {children}
     </>
   );
 }
 
-/** The header's buttons: making a skill, marketplace news and teams, status, help, and refresh. */
+/**
+ * The header's buttons. Teams, publishing, and bundle management live in the
+ * portal, so they open it; news waiting for this person gets a badge.
+ */
 function HeaderActions({
-  view,
-  canPromptApp,
+  identity,
+  hasPortal,
+  problems,
   syncing,
   resetting,
-  onCreateSkill,
-  onTeams,
+  onPortal,
   onStatus,
-  onRefresh,
-  onError
+  onRefresh
 }: Readonly<{
-  view: MarketplaceView;
-  /** Some detected app can be opened with a prompt, so **Create a skill** asks which one. */
-  canPromptApp: boolean;
+  identity: AppIdentity | null;
+  hasPortal: boolean;
+  problems: readonly PreflightCheck[];
   syncing: boolean;
   resetting: boolean;
-  onCreateSkill: () => void;
-  onTeams: () => void;
+  onPortal: (path: string) => void;
   onStatus: () => void;
   onRefresh: () => void;
-  onError: (error: AppError) => void;
 }>): JSX.Element {
-  const portal = view.marketplaceUrl;
+  // Reports and feedback on this person's packages, and anything else the marketplace told them.
+  const waiting = identity === null ? 0 : identity.reportsWaiting + identity.unreadNotifications;
   return (
     <div className="catalog-actions">
-      {canPromptApp ? (
-        <Button variant="soft" onClick={onCreateSkill}>
-          Create a skill
-        </Button>
-      ) : portal === null ? null : (
-        // With no app to open, the skill is written in the portal instead.
-        <PortalButton label="Create a skill" url={portalUrl(portal, "/publish")} onError={onError} />
+      {!hasPortal ? null : (
+        <>
+          {waiting === 0 ? null : (
+            <Button
+              variant="soft"
+              color="amber"
+              onClick={() => {
+                onPortal(identity !== null && identity.unreadNotifications > 0 ? "/notifications" : "/library");
+              }}
+            >
+              <Badge color="amber" variant="solid">
+                {String(waiting)}
+              </Badge>
+              waiting for you
+            </Button>
+          )}
+          <PortalButton label="Publish" path="/publish" onPortal={onPortal} />
+          {identity === null ? null : <PortalButton label="Teams" path="/teams" onPortal={onPortal} />}
+        </>
       )}
-      <MarketplaceButtons identity={view.identity} marketplaceUrl={portal} disabled={resetting} onTeams={onTeams} onError={onError} />
-      <StatusButton problems={view.problems} disabled={resetting} onClick={onStatus} />
-      {portal === null ? null : <PortalButton label="Help" url={portalUrl(portal, "/help/getting-started")} onError={onError} />}
+      <StatusButton problems={problems} disabled={resetting} onClick={onStatus} />
+      {hasPortal ? <PortalButton label="Help" path="/help/getting-started" onPortal={onPortal} /> : null}
       <Button loading={syncing} disabled={syncing || resetting} onClick={onRefresh}>
         Refresh
       </Button>
@@ -1375,50 +1152,18 @@ function HeaderActions({
   );
 }
 
-/** Whether the marketplace says a newer Agent Plugins is out. */
-function newVersionAvailable(report: PreflightReport | null): boolean {
-  return report?.checks.some((check) => check.id === "server.clientVersion" && check.status === "warn") === true;
-}
-
 /** A header button that opens a page of the marketplace portal. */
-function PortalButton({ label, url, onError }: Readonly<{ label: string; url: string; onError: (error: AppError) => void }>): JSX.Element {
+function PortalButton({ label, path, onPortal }: Readonly<{ label: string; path: string; onPortal: (path: string) => void }>): JSX.Element {
   return (
     <Button
       variant="soft"
       onClick={() => {
-        openUrl(url).catch((reason: unknown) => {
-          onError(toAppError(reason, "Couldn't open the marketplace."));
-        });
+        onPortal(path);
       }}
     >
       {label}
     </Button>
   );
-}
-
-function catalogLists(state: AppState | null): Readonly<{ items: readonly CatalogItem[]; profiles: readonly AgentProfile[]; promptApps: readonly PromptApp[] }> {
-  return { items: state?.items ?? [], profiles: state?.agentProfiles ?? [], promptApps: state?.promptApps ?? [] };
-}
-
-/** Beside the search box: open a link someone sent, and start a bundle when signed in to the marketplace. */
-function CatalogActions({ canCreate, onOpenLink, onNewBundle }: Readonly<{ canCreate: boolean; onOpenLink: () => void; onNewBundle: () => void }>): JSX.Element {
-  return (
-    <>
-      <Button size="1" variant="soft" onClick={onOpenLink}>
-        Open a link
-      </Button>
-      {canCreate ? (
-        <Button size="1" variant="soft" onClick={onNewBundle}>
-          New bundle
-        </Button>
-      ) : null}
-    </>
-  );
-}
-
-/** The background-update report, unless the person already dismissed this exact one. */
-function visibleReport(report: ReportNotice | null, dismissed: string | null): ReportNotice | null {
-  return report === null || report.text === dismissed ? null : report;
 }
 
 function LoadingOrFailed({ error, onRetry }: Readonly<{ error: AppError | null; onRetry: () => void }>): JSX.Element {
@@ -1451,60 +1196,4 @@ function EmptyCatalog({ text, offline, checking, onTryNow }: Readonly<{ text: st
       ) : null}
     </div>
   );
-}
-
-function matchesQuery(item: CatalogItem, query: string): boolean {
-  return matchesAllWords([item.id, item.name, item.description, item.sourceName, item.marketplace?.publisher ?? "", ...(item.marketplace?.tags ?? [])].join(" "), query);
-}
-
-function usersOf(item: CatalogItem): number {
-  return item.marketplace?.installedBase ?? 0;
-}
-
-const FILTERS: readonly CatalogFilter[] = ["all", "installed", "updates", "official", "team", "shared"];
-
-function asFilter(value: string): CatalogFilter {
-  return FILTERS.find((filter) => filter === value) ?? "all";
-}
-
-function asSort(value: string): CatalogSort {
-  return value === "used" ? "used" : "name";
-}
-
-function matchesFilter(item: CatalogItem, filter: CatalogFilter): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "installed":
-      return item.status !== "available" && item.status !== "conflict" && item.status !== "sourceConflict";
-    case "updates":
-      return item.status === "updateAvailable" || item.status === "partiallyInstalled";
-    case "official":
-      return item.marketplace?.lane === "official";
-    case "team":
-      return item.marketplace?.lane === "team";
-    case "shared":
-      return item.marketplace?.sharedWithYou === true;
-  }
-}
-
-type MarketplaceView = Readonly<{
-  identity: AppIdentity | null;
-  marketplaceUrl: string | null;
-  preflight: PreflightReport | null;
-  blocked: boolean;
-  problems: readonly PreflightCheck[];
-  logPath: string | null;
-}>;
-
-function marketplaceView(state: AppState | null, offline: boolean): MarketplaceView {
-  const preflight = state?.preflight ?? null;
-  return {
-    identity: state?.identity ?? null,
-    marketplaceUrl: state?.marketplaceUrl ?? null,
-    preflight,
-    blocked: preflight?.blocked === true,
-    problems: headerProblems(seriousProblems(preflight), offline),
-    logPath: state?.logPath ?? null
-  };
 }

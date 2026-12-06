@@ -1,55 +1,6 @@
-import type { AgentProfile, AppIdentity, AppState, BundleState, CatalogComponent, CatalogItem, DeepLink, ItemStatus, TargetId } from "../ipc/schemas";
+import type { AgentProfile, AppState, BundleState, CatalogComponent, CatalogItem, DeepLink, ItemStatus, TargetId } from "../ipc/schemas";
 
-/** A space's name: `source.id`, 2–16 lowercase letters, digits, and single hyphens, starting with a letter. */
-export const NAMESPACE_PATTERN = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){1,15}$/;
-/** A package or bundle id: 1–64 lowercase letters, digits, and single hyphens. */
-export const ID_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$/;
-
-/** Lowercase letters, digits, and single hyphens, accents dropped, at most `max` characters. */
-function slug(text: string, max: number): string {
-  return text
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+/, "")
-    .slice(0, max)
-    .replace(/-+$/, "");
-}
-
-/** A team's space name from its display name, so most people never type one: "Data Team" → "data-team". */
-export function suggestNamespace(displayName: string): string {
-  return slug(slug(displayName, 200).replace(/^[^a-z]+/, ""), 16);
-}
-
-/** A bundle id from its name: "Starter kit" → "starter-kit". */
-export function suggestId(name: string): string {
-  return slug(name, 64);
-}
-
-/** A full account (`CORP\jane`, `jane@corp.example`) can be added even when the directory has never seen it. */
-export function typedAccount(query: string): string | null {
-  const text = query.trim();
-  return /^[^\s\\@]+[\\@][^\s\\@]+$/.test(text) ? text : null;
-}
-
-/** Whether this person may change things in the space: their own, their teams', and any an admin may. */
-export function ownsSpace(identity: AppIdentity | null, namespace: string): boolean {
-  return identity !== null && (identity.admin || identity.namespaces.includes(namespace));
-}
-
-/** How a space reads in a picker: "My space" for one's own, the team's name, or the namespace itself. */
-export function spaceLabel(identity: AppIdentity | null, namespace: string): string {
-  if (identity?.namespace === namespace) {
-    return "My space";
-  }
-  if (namespace === "official") {
-    return "Official";
-  }
-  return identity?.teams.find((team) => team.namespace === namespace)?.displayName ?? namespace;
-}
-
-/** "2 skills", "1 connector": what a package's parts are, in plain words. */
+/** "2 skills", "1 MCP server": what a package's parts are, in plain words. */
 export function partCounts(components: readonly CatalogComponent[]): readonly string[] {
   const skills = components.filter((component) => component.kind === "skill").length;
   const servers = components.filter((component) => component.kind === "mcpServer").length;
@@ -58,7 +9,7 @@ export function partCounts(components: readonly CatalogComponent[]): readonly st
     parts.push(`${String(skills)} skill${skills === 1 ? "" : "s"}`);
   }
   if (servers > 0) {
-    parts.push(`${String(servers)} connector${servers === 1 ? "" : "s"}`);
+    parts.push(`${String(servers)} MCP server${servers === 1 ? "" : "s"}`);
   }
   return parts;
 }
@@ -118,13 +69,13 @@ const USAGE: Readonly<Record<TargetId, (name: string) => string>> = {
 };
 
 /**
- * One line per app that got the install: what to do there to use it. A
- * connector only needs its app restarted.
+ * One line per app that got the install: what to do there to use it. An MCP
+ * server only needs its app restarted.
  */
 export function usageLines(item: CatalogItem, profiles: readonly AgentProfile[], componentId?: string | null): readonly string[] {
   const parts = item.components.filter((component) => (componentId ?? null) === null || component.id === componentId);
   const skill = parts.find((component) => component.kind === "skill");
-  const name = skill === undefined ? item.localId : `${item.sourceId}-${skill.id}`;
+  const name = skill === undefined ? item.packageId : `${item.namespace}-${skill.id}`;
   const targets = new Set(
     item.compatibility
       .filter((report) => parts.some((component) => component.id === report.componentId))
@@ -134,23 +85,28 @@ export function usageLines(item: CatalogItem, profiles: readonly AgentProfile[],
   return profiles.filter((profile) => targets.has(profile.targetId)).map((profile) => `In ${profile.displayName}: ${skill === undefined ? "restart it to connect" : USAGE[profile.targetId](name)}.`);
 }
 
-/** Whether every word of `query` appears somewhere in `text`, ignoring case. */
-export function matchesAllWords(text: string, query: string): boolean {
-  const haystack = text.toLowerCase();
-  return query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word.length > 0)
-    .every((word) => haystack.includes(word));
-}
-
 /** A page of the marketplace portal, such as `/p/ns/id`. */
 export function portalUrl(marketplaceUrl: string, path: string): string {
   return `${marketplaceUrl.replace(/\/+$/, "")}${path}`;
 }
 
-/** What an install link may do with a package (or part) in `status`. A link never uninstalls or restores. */
-export function linkAction(status: ItemStatus): "install" | "installed" | "blocked" {
+/** The portal page of a package, where teams, sharing, and versions are managed. */
+export function packagePath(item: Pick<CatalogItem, "namespace" | "packageId">): string {
+  return `/p/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.packageId)}`;
+}
+
+/** The portal page of a bundle. */
+export function bundlePath(bundle: Pick<BundleState, "namespace" | "bundleId">): string {
+  return `/b/${encodeURIComponent(bundle.namespace)}/${encodeURIComponent(bundle.bundleId)}`;
+}
+
+/** Whether a status means the package (or part) is on this computer. */
+export function isInstalled(status: ItemStatus): boolean {
+  return status !== "available" && status !== "conflict";
+}
+
+/** What an install link may do with a package (or part) in `status`. A link never uninstalls. */
+export function linkAction(status: ItemStatus): "install" | "installed" {
   switch (status) {
     case "available":
     case "updateAvailable":
@@ -160,20 +116,17 @@ export function linkAction(status: ItemStatus): "install" | "installed" | "block
     case "installed":
     case "removed":
     case "missing":
-    case "modified":
       return "installed";
-    case "sourceConflict":
-      return "blocked";
   }
 }
 
 /** A bundle's members this window can show, in the bundle's order. */
 export function bundleMembers(bundle: BundleState, items: readonly CatalogItem[]): readonly CatalogItem[] {
-  return bundle.members.flatMap((id) => items.filter((item) => item.id === id));
-}
-
-function isInstalled(status: ItemStatus): boolean {
-  return !(status === "available" || status === "conflict" || status === "sourceConflict");
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return bundle.members.flatMap((id) => {
+    const item = byId.get(id);
+    return item === undefined ? [] : [item];
+  });
 }
 
 /** How far a bundle is installed, and so which button its card shows. */
@@ -213,4 +166,9 @@ export function resolveLink(link: DeepLink, state: AppState): LinkTarget | null 
 /** The element id a card carries, so a link can scroll to it. */
 export function cardDomId(id: string): string {
   return `card-${id.replace(/[^a-z0-9-]/g, "_")}`;
+}
+
+/** The file name a Claude Cowork export suggests: `<ns>-<id>-cowork.zip`, as the portal names it. */
+export function coworkFileName(id: string): string {
+  return `${id.replace(/[^A-Za-z0-9-]+/g, "-")}-cowork.zip`;
 }

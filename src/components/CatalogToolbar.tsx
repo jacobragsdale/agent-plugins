@@ -1,6 +1,9 @@
 import type { JSX, ReactNode } from "react";
-import { Button, Select, Spinner, Text, TextField, VisuallyHidden } from "@radix-ui/themes";
+import { Badge, Button, Select, Spinner, Tabs, Text, TextField, VisuallyHidden } from "@radix-ui/themes";
 import type { PreflightCheck } from "../ipc/schemas";
+import type { CardSort } from "../lib/feed";
+import { TABS } from "../lib/tabs";
+import type { CatalogTab } from "../lib/tabs";
 
 export function StatusButton({ problems, disabled, onClick }: Readonly<{ problems: readonly PreflightCheck[]; disabled: boolean; onClick: () => void }>): JSX.Element {
   const problem = problems.at(0) ?? null;
@@ -22,76 +25,73 @@ function statusButtonLabel(problems: readonly PreflightCheck[]): string {
   return problems.length === 1 ? problem.title : `${String(problems.length)} problems`;
 }
 
-/** Which cards the catalog shows, and in what order. */
-export function CatalogFilters({
-  filter,
-  sort,
-  onFilterChange,
-  onSortChange
-}: Readonly<{ filter: string; sort: string; onFilterChange: (filter: string) => void; onSortChange: (sort: string) => void }>): JSX.Element {
+/** The order of cards inside a space and of search ties. */
+export function SortSelect({ sort, onSortChange }: Readonly<{ sort: CardSort; onSortChange: (sort: CardSort) => void }>): JSX.Element {
   return (
-    <>
-      <Select.Root size="1" value={filter} onValueChange={onFilterChange}>
-        <Select.Trigger aria-label="Show" />
-        <Select.Content>
-          <Select.Item value="all">Everything</Select.Item>
-          <Select.Item value="installed">Installed</Select.Item>
-          <Select.Item value="updates">Updates</Select.Item>
-          <Select.Item value="official">Official</Select.Item>
-          <Select.Item value="team">Teams</Select.Item>
-          <Select.Item value="shared">Shared with you</Select.Item>
-        </Select.Content>
-      </Select.Root>
-      <Select.Root size="1" value={sort} onValueChange={onSortChange}>
-        <Select.Trigger aria-label="Sort" />
-        <Select.Content>
-          <Select.Item value="name">By name</Select.Item>
-          <Select.Item value="used">Most used</Select.Item>
-        </Select.Content>
-      </Select.Root>
-    </>
+    <Select.Root
+      size="1"
+      value={sort}
+      onValueChange={(value) => {
+        onSortChange(value === "name" ? "name" : "used");
+      }}
+    >
+      <Select.Trigger aria-label="Sort" />
+      <Select.Content>
+        <Select.Item value="used">Most used</Select.Item>
+        <Select.Item value="name">By name</Select.Item>
+      </Select.Content>
+    </Select.Root>
+  );
+}
+
+/** Installed, Skills, MCP Servers, Bundles. Installed's badge counts what needs attention; the others count what they list. */
+export function CatalogTabs({ badges }: Readonly<{ badges: Readonly<Record<CatalogTab, number>> }>): JSX.Element {
+  return (
+    <Tabs.List className="catalog-tabs" aria-label="Sections">
+      {TABS.map(({ value, label }) => (
+        <Tabs.Trigger key={value} value={value}>
+          {label}
+          {badges[value] === 0 ? null : value === "installed" ? (
+            <Badge className="tab-badge" color="amber" variant="solid" title="Updates and packages that need attention">
+              {String(badges[value])}
+            </Badge>
+          ) : (
+            <Text className="tab-badge" color="gray" size="1">
+              {String(badges[value])}
+            </Text>
+          )}
+        </Tabs.Trigger>
+      ))}
+    </Tabs.List>
   );
 }
 
 export function CatalogToolbar({
   query,
   matches,
-  driftOnly,
   onQueryChange,
-  onClearDrift,
   children
-}: Readonly<{ query: string; matches: number; driftOnly: boolean; onQueryChange: (query: string) => void; onClearDrift: () => void; children?: ReactNode }>): JSX.Element {
-  const searching = query.trim().length > 0;
+}: Readonly<{ query: string; matches: string | null; onQueryChange: (query: string) => void; children?: ReactNode }>): JSX.Element {
   return (
     <div className="catalog-toolbar">
       <VisuallyHidden>
-        <label htmlFor="package-search">Search skills and connectors</label>
+        <label htmlFor="package-search">Search skills, MCP servers, and bundles</label>
       </VisuallyHidden>
       <TextField.Root
         id="package-search"
         type="search"
         className="search-field"
-        placeholder="Search skills, connectors, publishers, tags…"
+        placeholder="Search skills, MCP servers, publishers, tags…"
         value={query}
         onChange={(event) => {
           onQueryChange(event.currentTarget.value);
         }}
       />
-      {searching ? (
+      {matches === null ? null : (
         <Text color="gray" size="1">
-          {String(matches)} {matches === 1 ? "match" : "matches"}
+          {matches}
         </Text>
-      ) : null}
-      {driftOnly ? (
-        <>
-          <Text color="amber" size="1">
-            Skills changed on this computer
-          </Text>
-          <Button size="1" variant="soft" onClick={onClearDrift}>
-            Show all
-          </Button>
-        </>
-      ) : null}
+      )}
       <div className="toolbar-actions">{children}</div>
     </div>
   );
@@ -144,7 +144,7 @@ export function SyncMeta({
         <Text as="p" color="red" size="2">
           {plainProblem(problem)}
           {problems.length > 1 ? ` (+${String(problems.length - 1)} more)` : ""}
-          {blocked ? " Agent Plugins can't install or update skills until this is fixed." : ""} Open Status for details.
+          {blocked ? " Agent Plugins can't install or update packages until this is fixed." : ""} Open Status for details.
         </Text>
       )}
     </>

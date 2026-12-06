@@ -2,23 +2,17 @@ import { describe, expect, it } from "vitest";
 import fixture from "../ipc/fixtures/app-state.json";
 import { appStateSchema } from "../ipc/schemas";
 import type { AppState, PreflightCheck } from "../ipc/schemas";
-import { catalogBody, formatEpoch, headerProblems, lastCheckedLabel, missingLinkText, noMatchesText, NOTHING_PUBLISHED, OFFLINE_EMPTY, offlineBanner, savedCopyLabel } from "./connectivity";
+import { catalogBody, formatEpoch, headerProblems, lastCheckedLabel, missingLinkText, noMatchesText, NOTHING_PUBLISHED, OFFLINE_EMPTY, offlineBanner } from "./connectivity";
 
 const base = appStateSchema.parse(fixture);
-const online: AppState = {
-  ...base,
-  connectivity: "online",
-  syncInProgress: false,
-  checkedAtEpochSeconds: 1790000000,
-  repositories: base.repositories.map((repository) => ({ ...repository, status: "fresh" })),
-  sources: base.sources.map((source) => ({ ...source, status: "fresh" }))
-};
+const online: AppState = { ...base, connectivity: "online", syncInProgress: false, checkedAtEpochSeconds: 1790000000 };
 const offline: AppState = { ...online, connectivity: "offline" };
-const empty: AppState = { ...online, sources: [], items: [], repositories: [] };
+const empty: AppState = { ...online, items: [], bundles: [] };
 
 describe("offlineBanner", () => {
-  it("stays hidden while every server answers", () => {
+  it("stays hidden while the marketplace answers", () => {
     expect(offlineBanner(online, false)).toBeNull();
+    expect(offlineBanner({ ...online, connectivity: "degraded" }, false)).toBeNull();
   });
 
   it("shows when the packages on screen are as of the last good check", () => {
@@ -27,14 +21,6 @@ describe("offlineBanner", () => {
 
   it("shows when an action just failed for lack of a connection", () => {
     expect(offlineBanner(online, true)).toContain("Offline — showing skills as of");
-  });
-
-  it("stays hidden while some servers answer; the unreachable sources carry their own badge", () => {
-    const [first, ...rest] = online.sources;
-    if (first === undefined) {
-      throw new Error("The fixture needs a source.");
-    }
-    expect(offlineBanner({ ...online, connectivity: "degraded", sources: [{ ...first, status: "stale" }, ...rest] }, false)).toBeNull();
   });
 
   it("leaves an empty page to say it is offline itself", () => {
@@ -58,9 +44,10 @@ describe("headerProblems", () => {
 });
 
 describe("catalogBody", () => {
-  it("lists packages whenever there are any, or a filter is on", () => {
+  it("lists packages whenever there are any, or a search is on", () => {
     expect(catalogBody(offline, false, false)).toEqual({ kind: "list" });
     expect(catalogBody(empty, false, true)).toEqual({ kind: "list" });
+    expect(catalogBody({ ...empty, bundles: base.bundles }, false, false)).toEqual({ kind: "list" });
   });
 
   it("explains an empty first launch without a connection", () => {
@@ -76,16 +63,13 @@ describe("catalogBody", () => {
 });
 
 describe("noMatchesText", () => {
-  it("names the search, the local-changes filter, or both", () => {
-    expect(noMatchesText(" sql ", false, 0)).toBe("No skills match “sql”.");
-    expect(noMatchesText("", true, 0)).toBe("No skills have local changes.");
-    expect(noMatchesText("", false, 0, true)).toBe("No skills match what Show is set to.");
-    expect(noMatchesText("sql", true, 0)).toBe("No skills with local changes match “sql”.");
+  it("names the search and the tab", () => {
+    expect(noMatchesText(" sql ", 0, "MCP Servers")).toBe("Nothing in MCP Servers matches “sql”.");
+    expect(noMatchesText("", 0, "Installed")).toBe("Nothing in Installed yet.");
   });
 
-  it("says nothing while something matches or no filter is on", () => {
-    expect(noMatchesText("sql", false, 1)).toBeNull();
-    expect(noMatchesText(" ", false, 0)).toBeNull();
+  it("says nothing while something shows", () => {
+    expect(noMatchesText("sql", 1, "Skills")).toBeNull();
   });
 });
 
@@ -94,11 +78,6 @@ describe("time labels", () => {
     expect(lastCheckedLabel({ ...online, checkedAtEpochSeconds: 0 })).toBe("Not yet");
     expect(lastCheckedLabel(null)).toBe("Not yet");
     expect(lastCheckedLabel(online)).toBe(formatEpoch(1790000000));
-  });
-
-  it("dates a saved copy when it knows when it loaded", () => {
-    expect(savedCopyLabel(null)).toBe("Saved copy");
-    expect(savedCopyLabel(1790000000)).toBe(`Saved copy from ${formatEpoch(1790000000)}`);
   });
 });
 

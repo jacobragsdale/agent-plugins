@@ -4,10 +4,10 @@ import { Button, Checkbox, Dialog, Text } from "@radix-ui/themes";
 import type { AgentProfile, CatalogItem } from "../ipc/schemas";
 import { returnFocus } from "../lib/returnFocus";
 
-/** One connector whose apps the person is choosing. */
+/** One MCP server whose apps the person is choosing. */
 export type AppsRequest = Readonly<{ item: CatalogItem; componentId: string }>;
 
-/** The apps here that could take the connector: those it goes to now, and those it was kept out of. */
+/** The apps here that could take the MCP server: those it goes to now, and those it was kept out of. */
 function candidates(request: AppsRequest, profiles: readonly AgentProfile[]): readonly AgentProfile[] {
   const component = request.item.components.find((entry) => entry.id === request.componentId);
   const excluded = component?.excludedApps ?? [];
@@ -52,7 +52,7 @@ export function AppsDialog({
     >
       <Dialog.Content maxWidth="440px" {...returnFocus}>
         <Dialog.Title>Which apps use it?</Dialog.Title>
-        <Dialog.Description size="2">Agent Plugins keeps this connector out of the apps you clear, and leaves it there on later updates.</Dialog.Description>
+        <Dialog.Description size="2">Agent Plugins keeps this MCP server out of the apps you clear, and leaves it there on later updates.</Dialog.Description>
         <div className="manage-section">
           {apps.map((profile) => (
             <Text as="label" size="2" key={profile.targetId} className="apps-choice">
@@ -76,7 +76,7 @@ export function AppsDialog({
         </div>
         {chosen.size === 0 ? (
           <Text as="p" color="amber" size="1">
-            Keep at least one app, or uninstall the connector instead.
+            Keep at least one app, or uninstall the MCP server instead.
           </Text>
         ) : null}
         <div className="dialog-actions">

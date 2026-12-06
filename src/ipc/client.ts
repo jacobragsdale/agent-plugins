@@ -6,50 +6,30 @@ import type { IpcErrorKind } from "./schemas";
 export const SCHEDULED_SYNC_EVENT = "scheduled-sync";
 /** Carries an `agent-plugins://` link the running app was opened with. */
 export const DEEP_LINK_EVENT = "deep-link";
+/** Carries `state.db`'s new revision whenever this window, a sync, or the CLI changed something. */
+export const STATE_CHANGED_EVENT = "state-changed";
 
-/** The commands `lib.rs` registers with `generate_handler!`; keep the two lists the same. */
-export type IpcCommand =
-  | "load_cached_manifest_state"
-  | "run_preflight"
-  | "sync_manifest_state"
-  | "prepare_source"
-  | "confirm_source"
-  | "cancel_prepared_source"
-  | "install_item"
-  | "replace_item"
-  | "set_manual_invocation"
-  | "uninstall_item"
-  | "keep_my_version"
-  | "set_held"
-  | "set_excluded_apps"
-  | "save_connector_settings"
-  | "plan_bulk_items"
-  | "run_bulk_items"
-  | "plan_source_removal"
-  | "remove_manifest_source"
-  | "reset_app"
-  | "run_tutorial"
-  | "dismiss_tutorial"
-  | "create_skill"
-  | "take_pending_link"
-  | "list_teams"
-  | "get_team"
-  | "create_team"
-  | "rename_team"
-  | "add_team_member"
-  | "remove_team_member"
-  | "team_invite"
-  | "delete_team"
-  | "search_directory"
-  | "preview_link"
-  | "redeem_link"
-  | "get_share"
-  | "set_share"
-  | "share_link"
-  | "save_bundle"
-  | "delete_bundle"
-  | "plan_items"
-  | "run_items";
+/** The commands `lib.rs` registers with `generate_handler!`, in its order; a test keeps the two lists the same. */
+export const IPC_COMMANDS = [
+  "load_cached_manifest_state",
+  "run_preflight",
+  "sync_manifest_state",
+  "install_item",
+  "replace_item",
+  "set_pin",
+  "set_manual_invocation",
+  "uninstall_item",
+  "set_excluded_apps",
+  "save_connector_settings",
+  "export_cowork",
+  "test_mcp_connection",
+  "reset_app",
+  "take_pending_link",
+  "plan_items",
+  "run_items"
+] as const;
+
+export type IpcCommand = (typeof IPC_COMMANDS)[number];
 
 export async function invokeParsed<T>(command: IpcCommand, schema: z.ZodType<T>, args?: Record<string, unknown>): Promise<T> {
   const payload = args === undefined ? await invoke<unknown>(command) : await invoke<unknown>(command, args);

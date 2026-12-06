@@ -93,13 +93,18 @@ function actionLabel(action: string): string {
       return "Update Agent Plugins";
     case "sync":
       return "Refresh";
-    case "showDrift":
-      return "Show modified packages";
     case "installPublishSkill":
       return "Install the publish skill";
     default:
       return action;
   }
+}
+
+/** Tier-1 apps by name, then the long tail as "More apps". */
+function detectedSummary(detected: readonly AgentProfile[]): string {
+  const primary = detected.filter((profile) => profile.tier1).map(agentSummary);
+  const more = detected.filter((profile) => !profile.tier1).map(agentSummary);
+  return more.length === 0 ? primary.join(", ") : [...primary, `More apps: ${more.join(", ")}`].join("; ");
 }
 
 function agentSummary(profile: AgentProfile): string {
@@ -185,8 +190,8 @@ function StatusSummary({
           detected.length === 0 && unsure.length > 0
             ? `Couldn't check ${unsure.map((profile) => profile.displayName).join(", ")} just now. Agent Plugins will check again.`
             : detected.length === 0
-              ? "No supported AI app was found. Install GitHub Copilot, Cursor, or Claude (Claude Code or Claude Desktop), or another supported app such as OpenCode, pi, Codex, ChatGPT, or Grok Build, then refresh."
-              : detected.map(agentSummary).join(", ")
+              ? "No supported AI app was found. Install Claude Desktop, Cursor, Grok Build, or GitHub Copilot, or another supported app such as Claude Code, OpenCode, pi, Codex, or ChatGPT, then refresh."
+              : detectedSummary(detected)
         }
         problem={null}
         onAction={onAction}
@@ -251,7 +256,6 @@ export function SystemStatusDialog({
   open,
   logPath,
   resetting,
-  onManageSources,
   onReset,
   onOpenLog,
   report,
@@ -268,7 +272,6 @@ export function SystemStatusDialog({
   /** The app's log file, when it keeps one. */
   logPath: string | null;
   resetting: boolean;
-  onManageSources: () => void;
   onReset: () => void;
   onOpenLog: (path: string) => void;
   report: PreflightReport | null;
@@ -300,12 +303,9 @@ export function SystemStatusDialog({
           <summary>Advanced</summary>
           <div className="status-advanced">
             <Text as="p" color="gray" size="1">
-              Sources are where skills come from; the marketplace adds its own. Reset uninstalls everything Agent Plugins installed and clears its data.
+              Reset uninstalls everything Agent Plugins installed and clears its data on this computer. Edited managed skills are backed up first.
             </Text>
             <div className="status-footer-actions">
-              <Button size="1" variant="soft" onClick={onManageSources}>
-                Manage sources…
-              </Button>
               {logPath === null ? null : (
                 <Button
                   size="1"

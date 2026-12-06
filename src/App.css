@@ -62,7 +62,6 @@ button {
 
 .app-header,
 .source-heading,
-.source-title-row,
 .skill-title-row,
 .callout-content,
 .catalog-actions,
@@ -94,7 +93,6 @@ button {
 .source-group-actions,
 .item-actions,
 .dialog-actions,
-.source-title-row,
 .skill-title-row {
   gap: 10px;
 }
@@ -310,53 +308,6 @@ button {
 
 .manage-section > p {
   margin: 6px 0 0;
-}
-
-.listed-sources {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
-  max-height: 45vh;
-  margin: 16px 0 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.listed-source-card.rt-Card {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 16px;
-  padding: 18px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: none;
-}
-
-.listed-source-card > .rt-CardInner {
-  display: contents;
-}
-
-.listed-sources p {
-  margin: 0;
-}
-
-.listed-source-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.listed-source-copy p + p {
-  margin-top: 4px;
-}
-
-.listed-source-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 
 .dialog-actions {
@@ -586,81 +537,44 @@ button {
   outline-offset: 2px;
 }
 
-.form-grid {
-  display: grid;
-  gap: 14px;
-}
-
-.form-field {
-  display: grid;
-  gap: 6px;
-}
-
-.entry-list,
-.directory-results,
-.bundle-choices {
-  display: grid;
-  gap: 6px;
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.entry-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.entry-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.directory-search {
-  margin-top: 10px;
-}
-
-.directory-results:empty {
-  display: none;
-}
-
-.link-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.link-field {
-  flex: 1;
-  min-width: 0;
-}
-
-.share-options {
-  margin-top: 8px;
-}
-
 .bundle-members {
   display: grid;
   gap: 10px;
   margin-top: 12px;
 }
 
-.bundle-choices {
-  max-height: 16rem;
-  overflow-y: auto;
+.catalog-tabs {
+  margin-bottom: 12px;
 }
 
-.bundle-choice {
+.tab-badge {
+  margin-left: 6px;
+}
+
+.space-summary {
   display: flex;
   align-items: center;
+  gap: 12px;
+  padding: 18px 22px;
+  cursor: pointer;
+  background: var(--surface-raised);
+}
+
+.space-group details[open] > .space-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.show-more {
+  margin: 0 16px 16px;
+}
+
+.welcome {
+  display: grid;
   gap: 8px;
+  padding: 22px 22px 0;
+  margin-bottom: 22px;
+}
+
+.welcome > .skills-list {
+  padding: 0 0 16px;
 }

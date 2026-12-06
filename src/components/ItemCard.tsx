@@ -2,28 +2,29 @@ import { createContext, memo, useContext, useState, type JSX } from "react";
 import { Badge, Button, Card, DropdownMenu, Heading, Text } from "@radix-ui/themes";
 import { toAppError } from "../ipc/client";
 import type { AppError } from "../ipc/client";
-import type { CatalogComponent, CatalogItem } from "../ipc/schemas";
-import { cardDomId, listPhrase, partCounts, unusableReason } from "../lib/marketplace";
+import type { CatalogComponent, CatalogItem, Connector, PackageKind } from "../ipc/schemas";
+import { cardDomId, isInstalled, listPhrase, partCounts, unusableReason } from "../lib/marketplace";
+import { missingRequired, strictestTier, testableConnectors, trustCopy } from "../lib/mcp";
 import { componentLabel, primaryActionColor, primaryActionLabel, statusColor, statusLabel } from "../lib/status";
 
-/** What a card offers beyond its main button, supplied once by the window rather than through every group. */
+/** What a card offers beyond its main button, supplied once by the window rather than through every list. */
 export type CardExtras = Readonly<{
-  /** Opens the package's page in the marketplace portal; null without a marketplace. */
+  /** Opens the package's page in the marketplace portal, where teams, sharing, and versions are managed; null without a marketplace. */
   onDetails: ((item: CatalogItem) => void) | null;
-  onKeepMine: (item: CatalogItem) => Promise<void>;
-  onForceRemove: (item: CatalogItem, componentId?: string) => Promise<void>;
-  onHold: (item: CatalogItem, held: boolean) => Promise<void>;
-  /** Chooses which apps a connector goes to. */
+  /** Pins the installed version, or with null lets it follow the marketplace again. */
+  onPin: (item: CatalogItem, version: string | null) => Promise<void>;
+  /** Chooses which apps an MCP server goes to. */
   onApps: (item: CatalogItem, componentId: string) => void;
-  /** Fills in settings such as an API key an installed connector needs. */
+  /** Fills in settings such as an API key an installed MCP server needs. */
   onSettings: (item: CatalogItem) => void;
+  onTest: (item: CatalogItem, connector: Connector) => Promise<void>;
+  /** Writes a Claude Cowork plugin zip of the package. */
+  onExport: (item: CatalogItem) => Promise<void>;
+  /** Shows the package that replaces a deprecated one. */
+  onSwitch: (item: CatalogItem, replacement: string) => void;
 }>;
 
 export const CardExtrasContext = createContext<CardExtras | null>(null);
-
-function isInstalled(status: CatalogItem["status"]): boolean {
-  return status === "installed" || status === "updateAvailable" || status === "partiallyInstalled" || status === "modified" || status === "missing";
-}
 
 export const ItemCard = memo(function ItemCard({
   item,
@@ -31,7 +32,6 @@ export const ItemCard = memo(function ItemCard({
   allBusy,
   onChange,
   onManualChange,
-  onShare,
   anchor,
   onError
 }: Readonly<{
@@ -40,16 +40,12 @@ export const ItemCard = memo(function ItemCard({
   allBusy: boolean;
   onChange: (item: CatalogItem, componentId?: string) => Promise<void>;
   onManualChange: (item: CatalogItem, manual: boolean, componentId?: string) => Promise<void>;
-  /** Set when this person may change who sees the package. */
-  onShare?: ((item: CatalogItem) => void) | undefined;
   /** The one copy of a card a link scrolls to; a bundle's copy of it has none. */
   anchor: boolean;
   onError: (error: AppError) => void;
 }>): JSX.Element {
-  // A package another source installed is not this one's to touch.
-  const protectedItem = item.status === "sourceConflict";
-  // A package its source no longer publishes has no skill to reinstall.
-  const manualLocked = busy || allBusy || protectedItem || item.status === "removed";
+  // A package the marketplace no longer offers has no skill to reinstall.
+  const manualLocked = busy || allBusy || item.status === "removed";
   const changeManual = (manual: boolean, componentId?: string): void => {
     onManualChange(item, manual, componentId).catch((reason: unknown) => {
       onError(toAppError(reason));
@@ -58,7 +54,7 @@ export const ItemCard = memo(function ItemCard({
   const expandable = item.components.length > 1;
   const [componentsOpen, setComponentsOpen] = useState(true);
   const extras = useContext(CardExtrasContext);
-  const unusable = availableButUnusable(item);
+  const unusable = item.status === "available" ? unusableReason(item) : null;
   const run = (task: Promise<void>): void => {
     task.catch((reason: unknown) => {
       onError(toAppError(reason));
@@ -72,9 +68,9 @@ export const ItemCard = memo(function ItemCard({
             <Heading as="h3" size="3">
               {item.name}
             </Heading>
-            {uniqueKinds(item.components).map((kind) => (
-              <KindBadge key={kind} kind={kind} />
-            ))}
+            <Badge color="gray" variant="soft">
+              {kindLabel(item.kind)}
+            </Badge>
             <StatusBadges item={item} />
             {item.components.some((component) => component.kind === "skill") ? (
               <ManualInvocationToggle
@@ -85,42 +81,20 @@ export const ItemCard = memo(function ItemCard({
                 }}
               />
             ) : null}
-            <MarketplaceBadges meta={item.marketplace} />
           </div>
           <Text as="p" color="gray" size="2">
             {item.description}
           </Text>
+          <DeprecationNote item={item} extras={extras} />
           <CardNotes item={item} unusable={unusable} extras={extras} />
-          {item.marketplace === null ? null : (
-            <div className="marketplace-meta">
-              <Text color="gray" size="1">
-                {item.marketplace.publisher} · v{item.marketplace.version} · {String(item.marketplace.installs)} install{item.marketplace.installs === 1 ? "" : "s"} ·{" "}
-                {String(item.marketplace.installedBase)} active user{item.marketplace.installedBase === 1 ? "" : "s"}
-              </Text>
-              {item.marketplace.tags.map((tag) => (
-                <Badge key={tag} color="gray" variant="outline" size="1">
-                  {tag}
-                </Badge>
-              ))}
-            </div>
-          )}
+          <ProvenanceNote item={item} />
+          <MetaLine item={item} />
         </div>
         <div className="item-actions">
-          {onShare === undefined ? null : (
-            <Button
-              variant="soft"
-              color="gray"
-              onClick={() => {
-                onShare(item);
-              }}
-            >
-              Share…
-            </Button>
-          )}
           <Button
             className="skill-action skill-action-primary"
             color={primaryActionColor(item.status)}
-            disabled={busy || allBusy || protectedItem || unusable !== null}
+            disabled={busy || allBusy || unusable !== null}
             loading={busy}
             onClick={() => {
               onChange(item).catch((reason: unknown) => {
@@ -142,29 +116,22 @@ export const ItemCard = memo(function ItemCard({
           }}
         >
           <summary>
-            {String(item.components.length)} parts · {componentSummary(item.components)}
+            {String(item.components.length)} parts · {partCounts(item.components).join(" · ")}
           </summary>
           <ul>
             {item.components.map((component) => (
               <li key={`${component.kind}:${component.id}`}>
                 <ComponentRow
+                  item={item}
                   component={component}
-                  busy={busy}
-                  allBusy={allBusy}
-                  protectedItem={protectedItem}
+                  busy={busy || allBusy}
                   manualLocked={manualLocked}
-                  onApps={
-                    extras === null || component.kind !== "mcpServer" || !isInstalled(component.status)
-                      ? null
-                      : () => {
-                          extras.onApps(item, component.id);
-                        }
-                  }
+                  extras={extras}
                   onChange={() => onChange(item, component.id)}
                   onManualToggle={() => {
                     changeManual(!component.manualInvocation, component.id);
                   }}
-                  onError={onError}
+                  run={run}
                 />
               </li>
             ))}
@@ -175,36 +142,114 @@ export const ItemCard = memo(function ItemCard({
   );
 });
 
-function availableButUnusable(item: CatalogItem): string | null {
-  return item.status === "available" ? unusableReason(item) : null;
+export function kindLabel(kind: PackageKind): string {
+  switch (kind) {
+    case "skill":
+      return "Skill";
+    case "mcp":
+      return "MCP server";
+    case "mixed":
+      return "Skill + MCP server";
+  }
 }
 
 function StatusBadges({ item }: Readonly<{ item: CatalogItem }>): JSX.Element {
+  const tier = item.trustTier ?? strictestTier(item.connectors.map((connector) => connector.trustTier));
+  const trust = tier === null ? null : trustCopy(tier);
+  const meta = item.marketplace;
   return (
     <>
       {item.status === "available" || item.status === "installed" ? null : <Badge color={statusColor(item.status)}>{statusLabel(item.status)}</Badge>}
-      {item.held ? <Badge color="gray">Updates held</Badge> : null}
+      {item.deprecated === null ? null : <Badge color="orange">Deprecated</Badge>}
+      {item.pinnedVersion === null ? null : <Badge color="gray">Pinned at {item.pinnedVersion}</Badge>}
+      {trust === null ? null : (
+        <Badge color={trust.color} variant="outline" title={trust.explanation}>
+          {trust.label}
+        </Badge>
+      )}
+      {item.origin === "local" ? <Badge color="gray">From a folder</Badge> : null}
+      {meta?.sharedWithYou === true ? <Badge color="blue">Shared with you</Badge> : meta?.restricted === true ? <Badge color="orange">Private</Badge> : null}
     </>
   );
 }
 
-/** Which of the less common actions apply to `item`. */
-function menuChoices(item: CatalogItem, extras: CardExtras): Readonly<{ details: boolean; soleConnector: string | null; settings: boolean; hold: boolean; modified: boolean }> {
-  const installed = isInstalled(item.status);
-  const [only] = item.components;
-  return {
-    details: extras.onDetails !== null && item.marketplace !== null,
-    soleConnector: item.components.length === 1 && only?.kind === "mcpServer" && installed ? only.id : null,
-    settings: installed && item.connectors.some((connector) => connector.environment.length > 0),
-    hold: installed && item.status !== "modified",
-    modified: item.status === "modified"
-  };
+/** A deprecated package says why, and offers the one that replaces it. */
+function DeprecationNote({ item, extras }: Readonly<{ item: CatalogItem; extras: CardExtras | null }>): JSX.Element | null {
+  const { deprecated } = item;
+  if (deprecated === null) {
+    return null;
+  }
+  const replacement = deprecated.replacedBy;
+  const lead = replacement === null ? "Its publisher no longer recommends it." : `Its publisher recommends ${replacement} instead.`;
+  return (
+    <div className="skill-title-row">
+      <Text color="orange" size="2">
+        {lead}
+        {deprecated.message === null ? "" : ` ${deprecated.message}`}
+      </Text>
+      {replacement === null || extras === null ? null : (
+        <Button
+          size="1"
+          variant="soft"
+          color="orange"
+          onClick={() => {
+            extras.onSwitch(item, replacement);
+          }}
+        >
+          Switch to replacement
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** A package CI publishes from Git changes only through its repository; the portal and this window can't edit it. */
+function ProvenanceNote({ item }: Readonly<{ item: CatalogItem }>): JSX.Element | null {
+  const provenance = item.provenance;
+  if (provenance?.managedByGit !== true) {
+    return null;
+  }
+  const where = [provenance.sourceRepoUrl, provenance.sourceBranch === null ? null : `branch ${provenance.sourceBranch}`, provenance.sourcePath].filter((part) => part !== null).join(", ");
+  return (
+    <Text as="p" color="gray" size="1">
+      Managed in Git{where.length === 0 ? "" : `: ${where}`}. Changes come from that repository.
+    </Text>
+  );
+}
+
+function MetaLine({ item }: Readonly<{ item: CatalogItem }>): JSX.Element | null {
+  const meta = item.marketplace;
+  const versions = [item.version === null ? null : `v${item.version}`, item.installedVersion !== null && item.installedVersion !== item.version ? `v${item.installedVersion} installed` : null].filter(
+    (part) => part !== null
+  );
+  const parts = [
+    meta?.publisher ?? null,
+    meta?.teamName ?? null,
+    ...versions,
+    meta === null ? null : `${String(meta.installs)} install${meta.installs === 1 ? "" : "s"}`,
+    meta === null ? null : `${String(meta.activeUsers)} active user${meta.activeUsers === 1 ? "" : "s"}`
+  ].filter((part) => part !== null);
+  if (parts.length === 0 && item.tags.length === 0) {
+    return null;
+  }
+  return (
+    <div className="marketplace-meta">
+      <Text color="gray" size="1">
+        {parts.join(" · ")}
+      </Text>
+      {item.tags.map((tag) => (
+        <Badge key={tag} color="gray" variant="outline" size="1">
+          {tag}
+        </Badge>
+      ))}
+    </div>
+  );
 }
 
 /** What stands between the person and using the item: no app here can take it, a missing program, or a setting to fill in. */
 function CardNotes({ item, unusable, extras }: Readonly<{ item: CatalogItem; unusable: string | null; extras: CardExtras | null }>): JSX.Element {
   const installed = isInstalled(item.status);
-  const missingSettings = installed ? [...new Set(item.connectors.flatMap((connector) => connector.missingEnvironment))] : [];
+  const missingSettings = installed ? [...new Set(item.connectors.flatMap(missingRequired))] : [];
   const missingPrograms = installed ? [...new Set(item.connectors.flatMap((connector) => (connector.missingProgram === null ? [] : [connector.missingProgram])))] : [];
   return (
     <>
@@ -215,7 +260,7 @@ function CardNotes({ item, unusable, extras }: Readonly<{ item: CatalogItem; unu
       )}
       {missingPrograms.length === 0 ? null : (
         <Text as="p" color="amber" size="2">
-          Needs {listPhrase(missingPrograms)}, which isn't on this computer. Install it, or ask IT to, before the connector will work.
+          Needs {listPhrase(missingPrograms)}, which isn't on this computer. Install it, or ask IT to, before the MCP server will work.
         </Text>
       )}
       {missingSettings.length === 0 || extras === null ? null : (
@@ -239,14 +284,32 @@ function CardNotes({ item, unusable, extras }: Readonly<{ item: CatalogItem; unu
   );
 }
 
+/** Which of the less common actions apply to `item`. */
+function menuChoices(
+  item: CatalogItem,
+  extras: CardExtras
+): Readonly<{ details: boolean; soleConnector: string | null; settings: boolean; pin: string | null; unpin: boolean; tests: readonly Connector[] }> {
+  const installed = isInstalled(item.status);
+  const [only] = item.components;
+  const followsMarketplace = installed && item.origin === "marketplace" && item.pinnedVersion === null;
+  return {
+    details: extras.onDetails !== null && item.marketplace !== null,
+    soleConnector: item.components.length === 1 && only?.kind === "mcpServer" && installed ? only.id : null,
+    settings: installed && item.connectors.some((connector) => connector.environment.length > 0),
+    pin: followsMarketplace ? item.installedVersion : null,
+    unpin: item.pinnedVersion !== null,
+    // A package with several parts tests each server from its own row.
+    tests: item.components.length === 1 ? testableConnectors(item) : []
+  };
+}
+
 /** The card's less common actions, kept behind one button so the main one stays obvious. */
 function MoreMenu({ item, extras, disabled, run }: Readonly<{ item: CatalogItem; extras: CardExtras | null; disabled: boolean; run: (task: Promise<void>) => void }>): JSX.Element | null {
   if (extras === null) {
     return null;
   }
   const choices = menuChoices(item, extras);
-  const { soleConnector } = choices;
-  const nothing = !choices.details && soleConnector === null && !choices.settings && !choices.hold && !choices.modified;
+  const { soleConnector, pin } = choices;
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger disabled={disabled}>
@@ -262,7 +325,33 @@ function MoreMenu({ item, extras, disabled, run }: Readonly<{ item: CatalogItem;
               extras.onDetails?.(item);
             }}
           >
-            Details and what changed
+            Open in portal
+          </DropdownMenu.Item>
+        ) : null}
+        <DropdownMenu.Item
+          onSelect={() => {
+            run(extras.onExport(item));
+          }}
+        >
+          Export for Claude Cowork…
+        </DropdownMenu.Item>
+        {choices.tests.map((connector) => (
+          <DropdownMenu.Item
+            key={connector.componentId}
+            onSelect={() => {
+              run(extras.onTest(item, connector));
+            }}
+          >
+            Test connection
+          </DropdownMenu.Item>
+        ))}
+        {choices.settings ? (
+          <DropdownMenu.Item
+            onSelect={() => {
+              extras.onSettings(item);
+            }}
+          >
+            MCP server settings…
           </DropdownMenu.Item>
         ) : null}
         {soleConnector === null ? null : (
@@ -274,68 +363,26 @@ function MoreMenu({ item, extras, disabled, run }: Readonly<{ item: CatalogItem;
             Choose apps…
           </DropdownMenu.Item>
         )}
-        {choices.settings ? (
+        {pin === null ? null : (
           <DropdownMenu.Item
             onSelect={() => {
-              extras.onSettings(item);
+              run(extras.onPin(item, pin));
             }}
           >
-            Connector settings…
+            Pin at {pin}
           </DropdownMenu.Item>
-        ) : null}
-        {choices.hold ? (
+        )}
+        {choices.unpin ? (
           <DropdownMenu.Item
             onSelect={() => {
-              run(extras.onHold(item, !item.held));
+              run(extras.onPin(item, null));
             }}
           >
-            {item.held ? "Resume automatic updates" : "Hold updates"}
+            Unpin and follow updates
           </DropdownMenu.Item>
         ) : null}
-        {choices.modified ? <ModifiedItems item={item} extras={extras} run={run} /> : null}
-        {nothing ? <DropdownMenu.Item disabled>Nothing else to do</DropdownMenu.Item> : null}
       </DropdownMenu.Content>
     </DropdownMenu.Root>
-  );
-}
-
-/** A changed copy can be kept as the person's own, or removed with a backup. */
-function ModifiedItems({ item, extras, run }: Readonly<{ item: CatalogItem; extras: CardExtras; run: (task: Promise<void>) => void }>): JSX.Element {
-  return (
-    <>
-      <DropdownMenu.Item
-        onSelect={() => {
-          run(extras.onKeepMine(item));
-        }}
-      >
-        Keep my version…
-      </DropdownMenu.Item>
-      <DropdownMenu.Item
-        color="red"
-        onSelect={() => {
-          run(extras.onForceRemove(item));
-        }}
-      >
-        Remove…
-      </DropdownMenu.Item>
-    </>
-  );
-}
-
-function uniqueKinds(components: readonly CatalogComponent[]): readonly string[] {
-  return [...new Set(components.map((component) => component.kind))];
-}
-
-function MarketplaceBadges({ meta }: Readonly<{ meta: CatalogItem["marketplace"] }>): JSX.Element | null {
-  if (meta === null) {
-    return null;
-  }
-  return (
-    <>
-      {meta.lane === "official" ? <Badge color="violet">Official</Badge> : null}
-      {meta.lane === "team" ? <Badge color="teal">Team</Badge> : null}
-      {meta.sharedWithYou ? <Badge color="blue">Shared with you</Badge> : meta.restricted ? <Badge color="orange">Private</Badge> : null}
-    </>
   );
 }
 
@@ -357,15 +404,6 @@ function ManualInvocationToggle({ manual, disabled, onToggle }: Readonly<{ manua
   );
 }
 
-function KindBadge({ kind }: Readonly<{ kind: string }>): JSX.Element | null {
-  const label = componentLabel(kind);
-  return label === null ? null : (
-    <Badge color="gray" variant="soft">
-      {label}
-    </Badge>
-  );
-}
-
 function packageActionLabel(item: CatalogItem): string {
   if (item.status === "partiallyInstalled" && item.components.some((component) => component.status === "available")) {
     return "Install remaining";
@@ -373,42 +411,39 @@ function packageActionLabel(item: CatalogItem): string {
   return primaryActionLabel(item.status);
 }
 
-function componentSummary(components: readonly CatalogComponent[]): string {
-  return partCounts(components).join(" · ");
-}
-
 function ComponentRow({
+  item,
   component,
   busy,
-  allBusy,
-  protectedItem,
   manualLocked,
-  onApps,
+  extras,
   onChange,
   onManualToggle,
-  onError
+  run
 }: Readonly<{
+  item: CatalogItem;
   component: CatalogComponent;
   busy: boolean;
-  allBusy: boolean;
-  protectedItem: boolean;
   manualLocked: boolean;
-  onApps: (() => void) | null;
+  extras: CardExtras | null;
   onChange: () => Promise<void>;
   onManualToggle: () => void;
-  onError: (error: AppError) => void;
+  run: (task: Promise<void>) => void;
 }>): JSX.Element {
-  const blocked = protectedItem || component.status === "sourceConflict";
+  const label = componentLabel(component.kind);
+  const server = component.kind === "mcpServer" && isInstalled(component.status) ? (item.connectors.find((connector) => connector.componentId === component.id) ?? null) : null;
   return (
     <div className="component-row">
       <div className="component-copy">
         <div className="skill-title-row">
           <Text size="2">{component.id}</Text>
-          <KindBadge kind={component.kind} />
+          {label === null ? null : (
+            <Badge color="gray" variant="soft">
+              {label}
+            </Badge>
+          )}
           {component.status === "available" || component.status === "installed" ? null : <Badge color={statusColor(component.status)}>{statusLabel(component.status)}</Badge>}
-          {component.kind === "skill" ? (
-            <ManualInvocationToggle manual={component.manualInvocation} disabled={manualLocked || component.status === "sourceConflict"} onToggle={onManualToggle} />
-          ) : null}
+          {component.kind === "skill" ? <ManualInvocationToggle manual={component.manualInvocation} disabled={manualLocked} onToggle={onManualToggle} /> : null}
         </div>
         <Text as="p" color="gray" size="2">
           {component.description}
@@ -419,21 +454,42 @@ function ComponentRow({
           </Text>
         )}
       </div>
-      {onApps === null ? null : (
-        <Button size="1" variant="soft" color="gray" disabled={busy || allBusy} onClick={onApps}>
-          Apps…
-        </Button>
+      {server === null || extras === null ? null : (
+        <>
+          {server.installedApps.length === 0 ? null : (
+            <Button
+              size="1"
+              variant="soft"
+              color="gray"
+              disabled={busy}
+              onClick={() => {
+                run(extras.onTest(item, server));
+              }}
+            >
+              Test
+            </Button>
+          )}
+          <Button
+            size="1"
+            variant="soft"
+            color="gray"
+            disabled={busy}
+            onClick={() => {
+              extras.onApps(item, component.id);
+            }}
+          >
+            Apps…
+          </Button>
+        </>
       )}
       <Button
         className="skill-action"
         size="1"
         color={primaryActionColor(component.status)}
-        disabled={busy || allBusy || blocked}
+        disabled={busy}
         loading={busy}
         onClick={() => {
-          onChange().catch((reason: unknown) => {
-            onError(toAppError(reason));
-          });
+          run(onChange());
         }}
       >
         {primaryActionLabel(component.status)}

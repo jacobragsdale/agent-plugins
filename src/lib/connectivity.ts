@@ -9,11 +9,6 @@ export function lastCheckedLabel(state: AppState | null): string {
   return state === null || state.checkedAtEpochSeconds === 0 ? "Not yet" : formatEpoch(state.checkedAtEpochSeconds);
 }
 
-/** When a source or catalog last loaded; its saved copy is what the window shows until the next good check. */
-export function savedCopyLabel(lastSuccessAtEpochSeconds: number | null): string {
-  return lastSuccessAtEpochSeconds === null ? "Saved copy" : `Saved copy from ${formatEpoch(lastSuccessAtEpochSeconds)}`;
-}
-
 /** A sync is running, started here or by the backend on its own. */
 export function isChecking(state: AppState | null, syncing: boolean): boolean {
   return syncing || state?.syncInProgress === true;
@@ -25,15 +20,9 @@ export function isOffline(state: AppState | null, offlineHint: boolean): boolean
 }
 
 function hasPackages(state: AppState): boolean {
-  return state.sources.length > 0 || state.items.length > 0;
+  return state.items.length > 0 || state.bundles.length > 0;
 }
 
-/**
- * The one calm banner for a missing connection. None while the page itself
- * says it is offline (nothing saved yet), and none while any server answers:
- * a source that alone could not be reached says so with its own grey badge,
- * and the next check retries it without anyone doing anything.
- */
 /** Why an `agent-plugins://` link found nothing: offline, nothing new could be checked, so access isn't the reason. */
 export function missingLinkText(state: AppState | null, offlineHint: boolean): string {
   return isOffline(state, offlineHint)
@@ -41,6 +30,10 @@ export function missingLinkText(state: AppState | null, offlineHint: boolean): s
     : "That isn't available to you. Ask whoever sent it to check that it's shared with you.";
 }
 
+/**
+ * The one calm banner for a missing connection. None while the page itself
+ * says it is offline (nothing saved yet), and none while the marketplace answers.
+ */
 export function offlineBanner(state: AppState | null, offlineHint: boolean): string | null {
   if (state === null || !hasPackages(state) || !isOffline(state, offlineHint)) {
     return null;
@@ -63,18 +56,15 @@ export function headerProblems(problems: readonly PreflightCheck[], offline: boo
 }
 
 export const OFFLINE_EMPTY = "You're offline, and no skills are saved on this computer yet. They'll appear here once Agent Plugins can reach the server. It will keep trying on its own.";
-export const NOTHING_PUBLISHED = "No skills published yet.";
+export const NOTHING_PUBLISHED = "Nothing is published in the marketplace yet.";
 
-/** Why a search, the local-changes filter, or the Show filter shows nothing, or null when it shows something (or no filter is on). */
-export function noMatchesText(query: string, driftOnly: boolean, shown: number, showFiltered = false): string | null {
-  const needle = query.trim();
-  if (shown > 0 || (needle.length === 0 && !driftOnly && !showFiltered)) {
+/** Why a search or a tab shows nothing, or null when it shows something. `tab` names the tab in the sentence. */
+export function noMatchesText(query: string, shown: number, tab: string): string | null {
+  if (shown > 0) {
     return null;
   }
-  if (needle.length === 0) {
-    return driftOnly ? "No skills have local changes." : "No skills match what Show is set to.";
-  }
-  return driftOnly ? `No skills with local changes match “${needle}”.` : `No skills match “${needle}”.`;
+  const needle = query.trim();
+  return needle.length === 0 ? `Nothing in ${tab} yet.` : `Nothing in ${tab} matches “${needle}”.`;
 }
 
 /** What fills the page: the spinner, a sentence saying why it is empty, or the package list. */

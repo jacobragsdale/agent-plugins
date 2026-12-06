@@ -44,6 +44,20 @@ function DismissButton({ onClick }: Readonly<{ onClick: () => void }>): JSX.Elem
   );
 }
 
+function FolderButton({ path, onOpenFolder }: Readonly<{ path: string; onOpenFolder: (path: string) => void }>): JSX.Element {
+  return (
+    <Button
+      className="callout-action"
+      size="1"
+      onClick={() => {
+        onOpenFolder(path);
+      }}
+    >
+      Open folder
+    </Button>
+  );
+}
+
 export function Notices({
   error,
   info,
@@ -78,17 +92,7 @@ export function Notices({
           role="status"
           actions={
             <>
-              {folder === null ? null : (
-                <Button
-                  className="callout-action"
-                  size="1"
-                  onClick={() => {
-                    onOpenFolder(folder);
-                  }}
-                >
-                  Open folder
-                </Button>
-              )}
+              {folder === null ? null : <FolderButton path={folder} onOpenFolder={onOpenFolder} />}
               <DismissButton onClick={onDismissInfo} />
             </>
           }
@@ -97,7 +101,16 @@ export function Notices({
         </NoticeCallout>
       )}
       {report === null ? null : (
-        <NoticeCallout color="green" role="status" actions={<DismissButton onClick={onDismissReport} />}>
+        <NoticeCallout
+          color="green"
+          role="status"
+          actions={
+            <>
+              {report.folder === null ? null : <FolderButton path={report.folder} onOpenFolder={onOpenFolder} />}
+              <DismissButton onClick={onDismissReport} />
+            </>
+          }
+        >
           <Callout.Text>{report.text}</Callout.Text>
         </NoticeCallout>
       )}
