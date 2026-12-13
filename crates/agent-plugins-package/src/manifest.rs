@@ -5,6 +5,7 @@
 //! [`SourceManifest::from_slice_tolerant`], which ignores fields a newer
 //! publisher added and drops only the packages it cannot use.
 
+#[cfg(feature = "schema")]
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -13,52 +14,62 @@ pub const SOURCE_MANIFEST_FILE: &str = "agent-plugins.json";
 pub const SOURCE_MANIFEST_VERSION: u8 = 2;
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(untagged)]
 pub enum SourceManifest {
     V2(ManifestV2),
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ManifestV2 {
-    #[schemars(with = "i64", range(min = 2, max = 2))]
+    #[cfg_attr(feature = "schema", schemars(with = "i64", range(min = 2, max = 2)))]
     pub version: u8,
     pub source: ManifestSource,
-    #[schemars(length(min = 1))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub packages: Vec<ManifestPackage>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ManifestSource {
-    #[schemars(
-        length(min = 2, max = 16),
-        regex(pattern = r"^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){1,15}$")
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            length(min = 2, max = 16),
+            regex(pattern = r"^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){1,15}$")
+        )
     )]
     pub id: String,
-    #[schemars(length(min = 1, max = 120))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 120)))]
     pub name: String,
-    #[schemars(length(min = 1, max = 1024))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
     pub description: String,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ManifestPackage {
-    #[schemars(
-        length(min = 1, max = 64),
-        regex(pattern = r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$")
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            length(min = 1, max = 64),
+            regex(pattern = r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$")
+        )
     )]
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 120))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 120)))]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 1024))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ManifestComponent>,
@@ -73,21 +84,23 @@ pub struct ManifestPackage {
     pub deprecated: Option<Deprecation>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct Deprecation {
     /// The package to switch to, as `namespace/package`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 1024))]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
     pub message: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase", tag = "kind")]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub enum ManifestComponent {
     Skill {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,6 +388,7 @@ pub fn validate_package_id(value: &str, label: &str) -> Result<(), String> {
         .ok_or_else(|| format!("Invalid {label} id: {value}"))
 }
 
+#[cfg(feature = "schema")]
 pub fn source_manifest_schema_json() -> Result<String, String> {
     let generator = SchemaSettings::draft2020_12().into_generator();
     let schema = generator.into_root_schema_for::<SourceManifest>();
@@ -557,6 +571,7 @@ mod tests {
         assert!(strict.contains("unknown field"), "{strict}");
     }
 
+    #[cfg(feature = "schema")]
     #[test]
     fn schema_matches_the_published_golden_file() {
         let generated = source_manifest_schema_json().expect("generated schema");

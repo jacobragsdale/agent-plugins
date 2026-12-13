@@ -54,15 +54,16 @@ pub async fn run_preflight(
     };
     run_blocking("Preflight", move || {
         let cache = super::project::cache_dir(&paths);
-        let (report, findings) = crate::preflight::run(&crate::preflight::PreflightInput {
+        let input = crate::preflight::PreflightInput {
             paths: &paths,
             profiles: &state.agent_profiles,
             items: &state.items,
             catalog_age_seconds: catalog_age(&paths),
             ledger_error,
             marketplace_unreachable: false,
-        });
-        report.write_cache(&cache);
+        };
+        let (report, findings) = crate::preflight::run(&input);
+        report.write_cache(&cache, &input);
         super::project::remember_identity(&cache, &report, findings.identity);
         Ok(report)
     })
@@ -193,6 +194,30 @@ async fn synchronize(runtime: &RuntimeState) -> Result<AppState, String> {
     .await
 }
 
+/// The last live preflight and identity, when this sync need not spawn `uv`
+/// and probe the host and server again. Syncs run every 15 minutes and on
+/// focus; on a throttled VDI each live run is a visible CPU spike.
+fn reused_preflight(
+    cache: &std::path::Path,
+    input: &crate::preflight::PreflightInput<'_>,
+) -> Option<(
+    crate::preflight::PreflightReport,
+    Option<crate::app_state::MarketplaceIdentity>,
+)> {
+    let report =
+        crate::preflight::PreflightReport::reusable(cache, input, current_epoch_seconds())?;
+    let identity = super::project::read_identity_cache(cache);
+    // A report that signed in vouches for an identity; ask again if it is gone.
+    let signed_in = report.checks.iter().any(|check| {
+        check.id == "auth.identity"
+            && matches!(
+                check.status,
+                crate::preflight::CheckStatus::Ok | crate::preflight::CheckStatus::Warn
+            )
+    });
+    (identity.is_some() || !signed_in).then_some((report, identity))
+}
+
 /// Changes what is installed to match the catalog and builds the state.
 /// Runs under `operation_lock`.
 fn apply(paths: &SystemPaths, fetch: CatalogFetch, fetched: &Fetched) -> Result<AppState, String> {
@@ -240,16 +265,24 @@ fn enrich_with_marketplace(paths: &SystemPaths, mut state: AppState) -> AppState
     }
     let cache = super::project::cache_dir(paths);
     let unreachable = state.connectivity == Connectivity::Offline;
-    let (report, findings) = crate::preflight::run(&crate::preflight::PreflightInput {
+    let input = crate::preflight::PreflightInput {
         paths,
         profiles: &state.agent_profiles,
         items: &state.items,
         catalog_age_seconds: catalog_age(paths),
         ledger_error: ledger_problem(paths),
         marketplace_unreachable: unreachable,
-    });
-    report.write_cache(&cache);
-    state.identity = super::project::remember_identity(&cache, &report, findings.identity);
+    };
+    let (report, identity) = match reused_preflight(&cache, &input) {
+        Some(reused) => reused,
+        None => {
+            let (report, findings) = crate::preflight::run(&input);
+            report.write_cache(&cache, &input);
+            let identity = super::project::remember_identity(&cache, &report, findings.identity);
+            (report, identity)
+        }
+    };
+    state.identity = identity;
     if crate::WINDOW_RUNNING.load(Ordering::Relaxed) && state.identity.is_some() && !unreachable {
         match crate::marketplace::new_notifications(&cache) {
             Ok(news) => state.notifications = news,
@@ -291,4 +324,79 @@ fn enrich_with_marketplace(paths: &SystemPaths, mut state: AppState) -> AppState
     }
     crate::marketplace::send_events_background(events);
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preflight::{CheckStatus, PreflightCheck, PreflightInput, PreflightReport};
+
+    fn signed_in_report(status: CheckStatus) -> PreflightReport {
+        PreflightReport {
+            started_at_epoch_seconds: current_epoch_seconds(),
+            duration_millis: 0,
+            blocked: false,
+            auth_mode: crate::marketplace::auth_mode().describe(),
+            checks: vec![PreflightCheck {
+                id: "auth.identity".to_string(),
+                group: "auth".to_string(),
+                title: "Marketplace sign-in".to_string(),
+                status,
+                detail: String::new(),
+                remediation: None,
+                blocking: false,
+                duration_millis: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_reused_sign_in_needs_its_cached_identity() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = crate::state::tests::test_paths(root.path());
+        let cache = super::super::project::cache_dir(&paths);
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &[],
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        signed_in_report(CheckStatus::Ok).write_cache(&cache, &input);
+        assert!(reused_preflight(&cache, &input).is_none());
+
+        let identity = serde_json::json!({
+            "account": "CONTOSO\\pat",
+            "namespace": "pat",
+            "displayName": "Pat",
+            "admin": false,
+            "authMode": "test",
+        });
+        std::fs::write(
+            cache.join(super::super::project::IDENTITY_CACHE_FILE),
+            identity.to_string(),
+        )
+        .expect("identity");
+        let (_, identity) = reused_preflight(&cache, &input).expect("reused");
+        assert_eq!(identity.expect("identity").account, "CONTOSO\\pat");
+    }
+
+    #[test]
+    fn a_report_that_never_signed_in_is_reused_without_an_identity() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = crate::state::tests::test_paths(root.path());
+        let cache = super::super::project::cache_dir(&paths);
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &[],
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        signed_in_report(CheckStatus::Skipped).write_cache(&cache, &input);
+        let (_, identity) = reused_preflight(&cache, &input).expect("reused");
+        assert!(identity.is_none());
+    }
 }

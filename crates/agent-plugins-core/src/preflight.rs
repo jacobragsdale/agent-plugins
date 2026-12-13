@@ -6,7 +6,7 @@
 //! fixed; nothing else enforces it. The report is shown in the app and
 //! summarized in the heartbeat. See `docs/cli.md` (doctor).
 
-use crate::agent_profiles::AgentProfileState;
+use crate::agent_profiles::{AgentProfileState, TargetId};
 use crate::app_state::CatalogItemState;
 use crate::host_identity::{self, JoinState};
 use crate::install::ItemStatus;
@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const PREFLIGHT_CACHE_FILE: &str = "preflight.json";
+const PREFLIGHT_CONTEXT_FILE: &str = "preflight-context.json";
+/// How long a background sync shows the last live report instead of probing
+/// the host again (`uv`, `uvx`, write probes, the server).
+const PREFLIGHT_REUSE_SECONDS: u64 = 30 * 60;
 const CLOCK_WARN_SECONDS: u64 = 60;
 const CLOCK_FAIL_SECONDS: u64 = 300;
 const DISK_WARN_BYTES: u64 = 1024 * 1024 * 1024;
@@ -87,10 +91,18 @@ impl PreflightReport {
             .collect()
     }
 
-    pub fn write_cache(&self, cache_base: &Path) {
+    /// Stores a live report and what it ran against, for [`Self::reusable`].
+    pub fn write_cache(&self, cache_base: &Path, input: &PreflightInput<'_>) {
+        let context = ContextCache {
+            report_started_at: self.started_at_epoch_seconds,
+            context: PreflightContext::new(input, locator::marketplace_base_url(), &self.auth_mode),
+        };
+        let _ = std::fs::create_dir_all(cache_base);
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = std::fs::create_dir_all(cache_base);
             let _ = crate::fs_retry::replace_file(&cache_base.join(PREFLIGHT_CACHE_FILE), &json);
+        }
+        if let Ok(json) = serde_json::to_vec(&context) {
+            let _ = crate::fs_retry::replace_file(&cache_base.join(PREFLIGHT_CONTEXT_FILE), &json);
         }
     }
 
@@ -98,6 +110,116 @@ impl PreflightReport {
         let bytes = std::fs::read(cache_base.join(PREFLIGHT_CACHE_FILE)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
+
+    /// The cached report, for a background sync that need not probe the host
+    /// again. `None` asks for a live run: nothing cached, older than
+    /// [`PREFLIGHT_REUSE_SECONDS`], a change in what it ran against, or a
+    /// failure worth retrying. The checks computed from `input` alone are
+    /// refreshed; the host, server, sign-in, and `uv` checks are reused.
+    /// An explicit preflight never calls this.
+    pub fn reusable(cache_base: &Path, input: &PreflightInput<'_>, now: u64) -> Option<Self> {
+        let mut report = Self::read_cache(cache_base)?;
+        let bytes = std::fs::read(cache_base.join(PREFLIGHT_CONTEXT_FILE)).ok()?;
+        let cached = serde_json::from_slice::<ContextCache>(&bytes).ok()?;
+        let current = PreflightContext::new(
+            input,
+            locator::marketplace_base_url(),
+            &marketplace::auth_mode().describe(),
+        );
+        if !may_reuse(&report, &cached, &current, now) {
+            return None;
+        }
+        report.refresh_input_checks(input);
+        Some(report)
+    }
+
+    /// Recomputes the checks that read only `input` and the file system.
+    fn refresh_input_checks(&mut self, input: &PreflightInput<'_>) {
+        let mut out = Collector { checks: Vec::new() };
+        catalog_check(&mut out, input.catalog_age_seconds);
+        agent_checks(&mut out, input);
+        dependency_checks(&mut out, input);
+        for fresh in out.checks {
+            match self.checks.iter_mut().find(|check| check.id == fresh.id) {
+                Some(check) => *check = fresh,
+                None => self.checks.push(fresh),
+            }
+        }
+        self.blocked = self.checks.iter().any(|check| check.blocking);
+    }
+}
+
+/// What a live preflight ran against. A cached report is reused only while
+/// this is unchanged.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreflightContext {
+    marketplace_url: Option<String>,
+    auth_mode: String,
+    marketplace_unreachable: bool,
+    ledger_error: Option<String>,
+    agents: Vec<AgentContext>,
+}
+
+/// The parts of an agent profile the host checks read.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentContext {
+    target_id: TargetId,
+    enabled: bool,
+    detected: bool,
+}
+
+impl PreflightContext {
+    fn new(input: &PreflightInput<'_>, marketplace_url: Option<&str>, auth_mode: &str) -> Self {
+        let mut agents = input
+            .profiles
+            .iter()
+            .map(|profile| AgentContext {
+                target_id: profile.target_id,
+                enabled: profile.enabled,
+                detected: profile.detected,
+            })
+            .collect::<Vec<_>>();
+        agents.sort_by_key(|agent| agent.target_id);
+        Self {
+            marketplace_url: marketplace_url.map(ToOwned::to_owned),
+            auth_mode: auth_mode.to_string(),
+            marketplace_unreachable: input.marketplace_unreachable,
+            ledger_error: input.ledger_error.clone(),
+            agents,
+        }
+    }
+}
+
+/// `preflight-context.json`. `report_started_at` ties it to one report, so a
+/// write interrupted between the two files never vouches for the wrong one.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextCache {
+    report_started_at: u64,
+    context: PreflightContext,
+}
+
+fn may_reuse(
+    report: &PreflightReport,
+    cached: &ContextCache,
+    current: &PreflightContext,
+    now: u64,
+) -> bool {
+    let started = report.started_at_epoch_seconds;
+    let fresh = started <= now && now - started < PREFLIGHT_REUSE_SECONDS;
+    // While the marketplace is unreachable its checks fail without a probe;
+    // a failure from a reachable server or sign-in is worth asking again.
+    let server_failed = !current.marketplace_unreachable
+        && report.checks.iter().any(|check| {
+            check.status == CheckStatus::Fail && matches!(check.group.as_str(), "server" | "auth")
+        });
+    fresh
+        && !report.blocked
+        && !server_failed
+        && cached.report_started_at == started
+        && cached.context == *current
 }
 
 /// What the preflight needs from the rest of the app.
@@ -1142,7 +1264,7 @@ fn same_dir(left: &Path, right: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_profiles::TargetId;
+    use crate::state::tests::test_paths;
 
     #[test]
     fn report_status_map_uses_stable_ids() {
@@ -1229,6 +1351,272 @@ mod tests {
             agent_skill_directories(&input),
             [paths.home.join(".agents/skills")]
         );
+    }
+
+    fn check(id: &str, status: CheckStatus, blocking: bool) -> PreflightCheck {
+        PreflightCheck {
+            id: id.to_string(),
+            group: id.split('.').next().unwrap_or("host").to_string(),
+            title: id.to_string(),
+            status,
+            detail: "cached".to_string(),
+            remediation: None,
+            blocking,
+            duration_millis: 0,
+        }
+    }
+
+    fn cached_report(started: u64, checks: Vec<PreflightCheck>) -> PreflightReport {
+        PreflightReport {
+            started_at_epoch_seconds: started,
+            duration_millis: 0,
+            blocked: checks.iter().any(|check| check.blocking),
+            auth_mode: "test".to_string(),
+            checks,
+        }
+    }
+
+    const STARTED: u64 = 1_000_000;
+
+    fn reuse_case(
+        report: &PreflightReport,
+        cached: &PreflightInput<'_>,
+        current: &PreflightInput<'_>,
+        now: u64,
+    ) -> bool {
+        let cached = ContextCache {
+            report_started_at: report.started_at_epoch_seconds,
+            context: PreflightContext::new(cached, Some("https://contoso.example"), "test"),
+        };
+        let current = PreflightContext::new(current, Some("https://contoso.example"), "test");
+        may_reuse(report, &cached, &current, now)
+    }
+
+    #[test]
+    fn a_fresh_report_for_the_same_machine_is_reused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let profiles = [profile_state(TargetId::ClaudeCode, true)];
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &profiles,
+            items: &[],
+            catalog_age_seconds: Some(60),
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        let report = cached_report(
+            STARTED,
+            vec![check("dependencies.uv", CheckStatus::Warn, false)],
+        );
+        assert!(reuse_case(&report, &input, &input, STARTED));
+        assert!(reuse_case(
+            &report,
+            &input,
+            &input,
+            STARTED + PREFLIGHT_REUSE_SECONDS - 1
+        ));
+    }
+
+    #[test]
+    fn an_old_or_future_report_runs_live() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &[],
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        let report = cached_report(STARTED, Vec::new());
+        assert!(!reuse_case(
+            &report,
+            &input,
+            &input,
+            STARTED + PREFLIGHT_REUSE_SECONDS
+        ));
+        // The clock went back: the age is unknown.
+        assert!(!reuse_case(&report, &input, &input, STARTED - 1));
+    }
+
+    #[test]
+    fn a_blocked_report_runs_live() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &[],
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        let report = cached_report(
+            STARTED,
+            vec![check("host.directories", CheckStatus::Fail, true)],
+        );
+        assert!(report.blocked);
+        assert!(!reuse_case(&report, &input, &input, STARTED + 1));
+    }
+
+    #[test]
+    fn a_change_in_what_the_preflight_read_runs_live() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let claude = [profile_state(TargetId::ClaudeCode, true)];
+        let both = [
+            profile_state(TargetId::ClaudeCode, true),
+            profile_state(TargetId::Codex, true),
+        ];
+        let base = PreflightInput {
+            paths: &paths,
+            profiles: &claude,
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        let report = cached_report(STARTED, Vec::new());
+        let offline = PreflightInput {
+            marketplace_unreachable: true,
+            ledger_error: None,
+            ..base
+        };
+        assert!(!reuse_case(&report, &base, &offline, STARTED + 1));
+        let ledger = PreflightInput {
+            ledger_error: Some("The ledger is corrupt.".to_string()),
+            ..base
+        };
+        assert!(!reuse_case(&report, &base, &ledger, STARTED + 1));
+        let agents = PreflightInput {
+            profiles: &both,
+            ledger_error: None,
+            ..base
+        };
+        assert!(!reuse_case(&report, &base, &agents, STARTED + 1));
+        let disabled = [profile_state(TargetId::ClaudeCode, false)];
+        let disabled = PreflightInput {
+            profiles: &disabled,
+            ledger_error: None,
+            ..base
+        };
+        assert!(!reuse_case(&report, &base, &disabled, STARTED + 1));
+        // Only the checks it refreshes read the catalog age and the items.
+        let older_catalog = PreflightInput {
+            catalog_age_seconds: Some(7200),
+            ledger_error: None,
+            ..base
+        };
+        assert!(reuse_case(&report, &base, &older_catalog, STARTED + 1));
+
+        let cached = ContextCache {
+            report_started_at: STARTED,
+            context: PreflightContext::new(&base, Some("https://contoso.example"), "test"),
+        };
+        let other_server =
+            PreflightContext::new(&base, Some("https://other.contoso.example"), "test");
+        assert!(!may_reuse(&report, &cached, &other_server, STARTED + 1));
+        let other_auth = PreflightContext::new(&base, Some("https://contoso.example"), "token");
+        assert!(!may_reuse(&report, &cached, &other_auth, STARTED + 1));
+        let current = PreflightContext::new(&base, Some("https://contoso.example"), "test");
+        let other_report = ContextCache {
+            report_started_at: STARTED - 1,
+            ..cached
+        };
+        assert!(!may_reuse(&report, &other_report, &current, STARTED + 1));
+    }
+
+    #[test]
+    fn a_failed_server_check_is_retried_unless_the_marketplace_is_unreachable() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let online = PreflightInput {
+            paths: &paths,
+            profiles: &[],
+            items: &[],
+            catalog_age_seconds: None,
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        let offline = PreflightInput {
+            marketplace_unreachable: true,
+            ledger_error: None,
+            ..online
+        };
+        let health = cached_report(
+            STARTED,
+            vec![check("server.health", CheckStatus::Fail, false)],
+        );
+        assert!(!reuse_case(&health, &online, &online, STARTED + 1));
+        assert!(reuse_case(&health, &offline, &offline, STARTED + 1));
+        let identity = cached_report(
+            STARTED,
+            vec![check("auth.identity", CheckStatus::Fail, false)],
+        );
+        assert!(!reuse_case(&identity, &online, &online, STARTED + 1));
+        // A failing host or environment check is the expensive part to repeat.
+        let uv = cached_report(
+            STARTED,
+            vec![check("dependencies.uv", CheckStatus::Fail, false)],
+        );
+        assert!(reuse_case(&uv, &online, &online, STARTED + 1));
+    }
+
+    #[test]
+    fn a_reused_report_refreshes_the_checks_that_read_only_the_input() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let cache = temp.path().join("cache").join("agent-plugins");
+        let profiles = [profile_state(TargetId::ClaudeCode, true)];
+        let input = PreflightInput {
+            paths: &paths,
+            profiles: &profiles,
+            items: &[],
+            catalog_age_seconds: Some(60),
+            ledger_error: None,
+            marketplace_unreachable: false,
+        };
+        assert!(PreflightReport::reusable(&cache, &input, STARTED).is_none());
+        let now = marketplace::epoch_seconds_now();
+        let report = PreflightReport {
+            auth_mode: marketplace::auth_mode().describe(),
+            ..cached_report(
+                now,
+                vec![
+                    check("dependencies.uv", CheckStatus::Ok, false),
+                    check("server.catalog", CheckStatus::Ok, false),
+                ],
+            )
+        };
+        report.write_cache(&cache, &input);
+        let stale_catalog = PreflightInput {
+            catalog_age_seconds: Some(CATALOG_STALE_SECONDS + 1),
+            ledger_error: None,
+            ..input
+        };
+        let reused =
+            PreflightReport::reusable(&cache, &stale_catalog, now + 1).expect("reused report");
+        assert_eq!(reused.started_at_epoch_seconds, now);
+        let uv = reused
+            .checks
+            .iter()
+            .find(|check| check.id == "dependencies.uv")
+            .expect("uv");
+        assert_eq!(uv.detail, "cached");
+        assert_eq!(reused.checks[1].id, "server.catalog");
+        assert_eq!(reused.checks[1].status, CheckStatus::Warn);
+        assert!(reused
+            .checks
+            .iter()
+            .any(|check| check.id == "agents.ledger"));
+        assert!(!reused.blocked);
+
+        let later = now + PREFLIGHT_REUSE_SECONDS;
+        assert!(PreflightReport::reusable(&cache, &input, later).is_none());
+        std::fs::remove_file(cache.join(PREFLIGHT_CONTEXT_FILE)).expect("remove context");
+        assert!(PreflightReport::reusable(&cache, &input, now + 1).is_none());
     }
 
     #[test]

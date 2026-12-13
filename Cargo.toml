@@ -21,12 +21,20 @@ license = "MIT"
 [workspace.lints.rust]
 warnings = "deny"
 
-# Agent Plugins spends its time hashing skill directories, so the release build
-# is tuned for throughput and a small installer. `panic` is deliberately left
+# The release build is optimized for size: a smaller installer and binary
+# load faster on throttled VDIs, and almost none of the code is hot. The two
+# exceptions keep full speed below: `sha2` hashes every skill directory and
+# `flate2` decompresses every downloaded archive. `panic` is deliberately left
 # unwinding: catalog work runs on blocking worker threads, and a panic there
 # has to surface as an error rather than take the whole application down.
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3

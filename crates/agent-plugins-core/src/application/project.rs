@@ -593,7 +593,7 @@ fn program_to_install(command: &str) -> String {
     }
 }
 
-const IDENTITY_CACHE_FILE: &str = "marketplace-identity.json";
+pub(super) const IDENTITY_CACHE_FILE: &str = "marketplace-identity.json";
 
 /// Stores what the marketplace said about the caller and returns the identity
 /// to show. Only a 401 or 403 means the identity is gone; when the server
@@ -636,7 +636,7 @@ pub(super) fn remember_identity(
     }
 }
 
-fn read_identity_cache(cache: &Path) -> Option<crate::app_state::MarketplaceIdentity> {
+pub(super) fn read_identity_cache(cache: &Path) -> Option<crate::app_state::MarketplaceIdentity> {
     let bytes = std::fs::read(cache.join(IDENTITY_CACHE_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
