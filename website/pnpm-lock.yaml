@@ -322,7 +322,7 @@ packages:
         optional: true
 
   '@basis/ui@file:../../basis-ui-dist/basis-ui.tgz':
-    resolution: {integrity: sha512-o1MsE0+rbxdmZW/o6On4WfuqUQGZmZWk95CNb7nF1k1gQd0va2f8Ct7S4aA+IZhOkVxr5DsiwLo62CDXiSAG3w==, tarball: file:../../basis-ui-dist/basis-ui.tgz}
+    resolution: {integrity: sha512-LvY5RJsOai/PXsXD7bfe96Q1G5d7e8g/uZjLjEhTnU6rb97ApRYUQRmJ6mAjSiwWKmFi3cRuPqTVc+5IyAKk+Q==, tarball: file:../../basis-ui-dist/basis-ui.tgz}
     version: 0.1.0
     engines: {node: '>=26.0.0'}
     peerDependencies:
