@@ -1,7 +1,12 @@
 //! Thin Tauri command surface for the desktop UI. Every command rejects with
 //! an [`IpcError`], classified here from the internal message. Packages are
 //! named by their canonical id, `namespace/package`.
+//!
+//! Commands that start programs or reach the network wait until host
+//! preparation has run (see [`Startup`]); those that change state also drop
+//! the preloaded catalog. Showing the cached catalog never waits.
 
+use crate::startup::Startup;
 use agent_plugins_core::app_state::{AppState, BulkAction, BulkResult, ItemsPlan};
 use agent_plugins_core::application::{self, RuntimeState};
 use agent_plugins_core::install::OperationOutcome;
@@ -11,16 +16,36 @@ use tauri::State;
 #[tauri::command]
 pub(crate) async fn load_cached_manifest_state(
     runtime: State<'_, RuntimeState>,
+    startup: State<'_, Startup>,
 ) -> Result<Option<AppState>, IpcError> {
+    if let Some(Ok(Some(state))) = startup.take_cached().await {
+        if preload_is_current(&state).await {
+            return Ok(Some(state));
+        }
+    }
     application::load_cached_app_state(runtime.inner())
         .await
         .map_err(IpcError::from)
 }
 
+/// Whether the catalog read at startup still matches `state.db`: another
+/// process (the CLI, say) may have changed it since.
+async fn preload_is_current(state: &AppState) -> bool {
+    let shown = state.state_revision;
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_plugins_core::paths::SystemPaths::from_system()
+            .is_ok_and(|paths| agent_plugins_core::state_revision(&paths) == shown)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tauri::command]
 pub(crate) async fn run_preflight(
     runtime: State<'_, RuntimeState>,
+    startup: State<'_, Startup>,
 ) -> Result<agent_plugins_core::preflight::PreflightReport, IpcError> {
+    startup.prepared().await;
     application::run_preflight(runtime.inner())
         .await
         .map_err(IpcError::from)
@@ -29,7 +54,9 @@ pub(crate) async fn run_preflight(
 #[tauri::command]
 pub(crate) async fn sync_manifest_state(
     runtime: State<'_, RuntimeState>,
+    startup: State<'_, Startup>,
 ) -> Result<AppState, IpcError> {
+    startup.prepared_for_change().await;
     application::sync_app_state(runtime.inner())
         .await
         .map_err(IpcError::from)
@@ -42,7 +69,9 @@ pub(crate) async fn install_item(
     trust_approved: bool,
     shown: Option<application::Shown>,
     component_id: Option<String>,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::install_item(
         runtime.inner(),
         id,
@@ -61,7 +90,9 @@ pub(crate) async fn replace_item(
     trust_approved: bool,
     shown: Option<application::Shown>,
     component_id: Option<String>,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::replace_item(
         runtime.inner(),
         id,
@@ -82,7 +113,9 @@ pub(crate) async fn set_pin(
     version: Option<String>,
     trust_approved: Option<bool>,
     shown: Option<application::Shown>,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::set_pin(
         runtime.inner(),
         id,
@@ -100,7 +133,9 @@ pub(crate) async fn set_manual_invocation(
     id: &str,
     component_id: Option<String>,
     manual: bool,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::set_manual_invocation(runtime.inner(), id, component_id.as_deref(), manual)
         .await
         .map_err(IpcError::from)
@@ -111,7 +146,9 @@ pub(crate) async fn uninstall_item(
     runtime: State<'_, RuntimeState>,
     id: &str,
     component_id: Option<String>,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::uninstall_item(runtime.inner(), id, component_id.as_deref())
         .await
         .map_err(IpcError::from)
@@ -125,7 +162,9 @@ pub(crate) async fn set_excluded_apps(
     excluded: Vec<String>,
     trust_approved: bool,
     shown: Option<application::Shown>,
+    startup: State<'_, Startup>,
 ) -> Result<OperationOutcome, IpcError> {
+    startup.prepared_for_change().await;
     application::set_excluded_apps(
         runtime.inner(),
         id,
@@ -154,7 +193,9 @@ pub(crate) async fn save_connector_settings(
 #[tauri::command]
 pub(crate) async fn test_mcp_connection(
     server: String,
+    startup: State<'_, Startup>,
 ) -> Result<agent_plugins_core::mcp_bridge::McpTestReport, IpcError> {
+    startup.prepared().await;
     tauri::async_runtime::spawn_blocking(move || {
         let paths = agent_plugins_core::paths::SystemPaths::from_system()?;
         tauri::async_runtime::block_on(agent_plugins_core::mcp_bridge::test_installed(
@@ -178,7 +219,11 @@ pub(crate) async fn export_cowork(
 }
 
 #[tauri::command]
-pub(crate) async fn reset_app(runtime: State<'_, RuntimeState>) -> Result<BulkResult, IpcError> {
+pub(crate) async fn reset_app(
+    runtime: State<'_, RuntimeState>,
+    startup: State<'_, Startup>,
+) -> Result<BulkResult, IpcError> {
+    startup.prepared_for_change().await;
     application::reset_app(runtime.inner())
         .await
         .map_err(IpcError::from)
@@ -209,7 +254,9 @@ pub(crate) async fn run_items(
     action: BulkAction,
     trust_approved: bool,
     shown: Option<application::Shown>,
+    startup: State<'_, Startup>,
 ) -> Result<BulkResult, IpcError> {
+    startup.prepared_for_change().await;
     application::run_items(
         runtime.inner(),
         &ids,

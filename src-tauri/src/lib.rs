@@ -4,10 +4,15 @@
 //! portal and the `agent-plugins` CLI.
 
 mod ipc;
+#[cfg(desktop)]
+mod main_window;
 mod notify;
 mod scheduler;
+mod startup;
 #[cfg(desktop)]
 mod tray;
+#[cfg(any(windows, test))]
+mod webview_tuning;
 
 use agent_plugins_core::{application, deep_link, host_setup, WINDOW_RUNNING};
 
@@ -20,13 +25,18 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         // A second launch is often a portal link; the running window gets it.
-        if let Some(link) = deep_link::from_args(&args) {
+        // Open (or resume) the window before handing it the link. One being
+        // built takes the pending link when it starts.
+        let link = deep_link::from_args(&args);
+        if let Some(link) = &link {
             deep_link::set_pending(link.clone());
+        }
+        crate::main_window::open(app);
+        if let Some(link) = link {
             if let Err(error) = tauri::Emitter::emit(app, deep_link::EVENT, link) {
                 eprintln!("Could not hand the link to the window: {error}");
             }
         }
-        crate::tray::open_main_window(app);
     }));
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
@@ -35,19 +45,40 @@ pub fn run() {
 
     builder
         .manage(runtime_state)
+        .manage(startup::Startup::new())
+        .manage(scheduler::StateWake::default())
         .setup(|app| {
             // Plugins set up first, so a second launch has already handed
-            // over to the running app. Nothing here touches the network, and
-            // the event loop runs no command until setup returns, so every
-            // sync sees the prepared environment.
+            // over to the running app. Nothing here waits on the disk, the
+            // registry, or WebView2: the window opens at once, and commands
+            // that start programs or sync wait for host preparation.
             // A link that started the app waits until the window asks for it.
             if let Some(link) = deep_link::from_args(std::env::args()) {
                 deep_link::set_pending(link);
             }
-            host_setup::prepare_host();
-            register_link_handler();
+            // A start at login builds no window, and so runs no WebView2 and
+            // reads no catalog for one, until someone opens it.
             #[cfg(desktop)]
-            crate::tray::setup(app)?;
+            let foreground = !crate::tray::is_background_launch();
+            #[cfg(not(desktop))]
+            let foreground = true;
+            // The cached catalog loads while WebView2 starts.
+            if foreground {
+                startup::preload_cached_state(app.handle());
+            }
+            #[cfg(desktop)]
+            let launch_at_login_item = crate::tray::setup(app)?;
+            // The tray icon is up, so a window that cannot be shown now can
+            // still be opened from it.
+            #[cfg(desktop)]
+            if foreground {
+                crate::main_window::open(app.handle());
+            }
+            startup::prepare_host(app.handle(), move || {
+                register_link_handler();
+                #[cfg(desktop)]
+                crate::tray::settle_launch_at_login(&launch_at_login_item);
+            });
             let _scheduler =
                 tauri::async_runtime::spawn(scheduler::run_scheduled_sync(app.handle().clone()));
             let _watcher =
@@ -57,19 +88,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             #[cfg(desktop)]
             {
-                if window.label() != "main" {
+                if window.label() != crate::main_window::LABEL {
                     return;
                 }
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        if let Err(error) = window.hide() {
-                            eprintln!("Could not hide Agent Plugins in the system tray: {error}");
-                        }
-                        crate::tray::explain_first_close(tauri::Manager::app_handle(window));
+                        crate::main_window::hide_to_tray(window);
                     }
                     tauri::WindowEvent::Focused(true) => {
-                        scheduler::sync_on_focus(tauri::Manager::app_handle(window));
+                        let app = tauri::Manager::app_handle(window);
+                        scheduler::sync_on_focus(app);
+                        scheduler::wake_state_watch(app);
                     }
                     _ => {}
                 }
@@ -93,8 +123,21 @@ pub fn run() {
             ipc::plan_items,
             ipc::run_items
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Tauri application")
+        .run(|_app, _event| {
+            // Destroying the idle hidden window, the last one, asks to exit;
+            // the app lives on in the tray. Quit passes an exit code.
+            #[cfg(desktop)]
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = _event
+            {
+                if crate::main_window::take_idle_destroy() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
 /// Points `agent-plugins://` links, which the portal's Install buttons open,

@@ -6,14 +6,17 @@ use agent_plugins_core::application::{
     self, current_epoch_seconds, focus_wants_sync, scheduled_sync_delay, sync_app_state,
     RuntimeState,
 };
-use std::time::{Duration, SystemTime};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tokio::sync::Notify;
 
 const SCHEDULED_SYNC_EVENT: &str = "scheduled-sync";
 /// Emitted with `state.db`'s new revision whenever any process (this window,
 /// a sync, or the CLI) changed what is installed or a setting.
 const STATE_CHANGED_EVENT: &str = "state-changed";
-/// How often the window looks for changes made by another process.
+/// How often the visible window looks at `state.db`'s files for changes made
+/// by another process.
 const STATE_POLL: Duration = Duration::from_secs(2);
 /// How often the scheduler looks at the clock.
 const SCHEDULER_TICK: Duration = Duration::from_secs(30);
@@ -39,10 +42,14 @@ pub(crate) async fn run_scheduled_sync<R: Runtime>(app: AppHandle<R>) {
         if !resumed && !due {
             continue;
         }
-        let Some(runtime) = app.try_state::<RuntimeState>() else {
+        let (Some(runtime), Some(startup)) = (
+            app.try_state::<RuntimeState>(),
+            app.try_state::<crate::startup::Startup>(),
+        ) else {
             eprintln!("Scheduled source sync stopped because runtime state is unavailable.");
             return;
         };
+        startup.prepared_for_change().await;
         let result = sync_app_state(runtime.inner()).await;
         if let Ok(state) = &result {
             crate::notify::after_sync(&app, state);
@@ -95,9 +102,13 @@ pub(crate) fn sync_on_focus<R: Runtime>(app: &AppHandle<R>) {
 
 pub(crate) fn spawn_app_sync<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
-        let Some(runtime) = app.try_state::<RuntimeState>() else {
+        let (Some(runtime), Some(startup)) = (
+            app.try_state::<RuntimeState>(),
+            app.try_state::<crate::startup::Startup>(),
+        ) else {
             return;
         };
+        startup.prepared_for_change().await;
         // Report a failed manual check the same way the scheduler does, so
         // "Check for Updates Now" is never silent.
         let result = sync_app_state(runtime.inner()).await;
@@ -111,27 +122,187 @@ pub(crate) fn spawn_app_sync<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Polls `state.db`'s revision and emits `state-changed` with it when it
-/// moves, so a change made by the CLI (or a sync) shows without a refresh.
-/// Reading the revision is one indexed row, cheap enough every 2 seconds.
+/// Wakes [`watch_state_revision`] when the main window opens, shows, or takes
+/// focus.
+#[derive(Default)]
+pub(crate) struct StateWake(Notify);
+
+pub(crate) fn wake_state_watch<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(wake) = app.try_state::<StateWake>() {
+        // Stores a permit when the watcher is busy, so no wake is lost.
+        wake.0.notify_one();
+    }
+}
+
+fn main_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(crate::main_window::LABEL)
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+}
+
+/// Modified time and length of `state.db` and its WAL, `None` for a missing
+/// file. Any committed change moves one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StateStamp([Option<(SystemTime, u64)>; 2]);
+
+impl StateStamp {
+    fn read(database: &Path, wal: &Path) -> Self {
+        let stamp = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|metadata| (metadata.modified().unwrap_or(UNIX_EPOCH), metadata.len()))
+        };
+        Self([stamp(database), stamp(wal)])
+    }
+}
+
+/// When to open `state.db` for its revision, and when the revision moved.
+#[derive(Default)]
+struct RevisionWatch {
+    stamp: Option<StateStamp>,
+    seen: Option<u64>,
+}
+
+impl RevisionWatch {
+    /// Read when `forced` (the window just came forward) or when the files
+    /// changed since the last look. The stamp is taken before the read, so a
+    /// write during the read shows up as another change.
+    fn wants_read(&mut self, stamp: StateStamp, forced: bool) -> bool {
+        let changed = self.stamp.replace(stamp) != Some(stamp);
+        forced || changed
+    }
+
+    /// Records a revision read; returns it when it moved past the last one.
+    fn record(&mut self, revision: u64) -> Option<u64> {
+        let moved = self.seen.is_some_and(|seen| revision > seen);
+        self.seen = Some(revision);
+        moved.then_some(revision)
+    }
+}
+
+/// Emits `state-changed` with `state.db`'s revision when it moves, so a change
+/// made by the CLI (or a sync) shows without a refresh. Only while the main
+/// window is visible: hidden in the tray it sleeps until woken and never
+/// opens the database. While visible it looks at the files' metadata every 2
+/// seconds and reads the revision only when they changed, or when the window
+/// just opened, showed, or took focus.
 pub(crate) async fn watch_state_revision<R: Runtime>(app: AppHandle<R>) {
     let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() else {
         eprintln!("State changes are not watched: the app's folders could not be found.");
         return;
     };
-    let mut seen = None;
+    let Some(wake) = app.try_state::<StateWake>() else {
+        eprintln!("State changes are not watched: the wake signal is unavailable.");
+        return;
+    };
+    let database = agent_plugins_core::state::path(&paths);
+    let wal = database.with_extension("db-wal");
+    let mut watch = RevisionWatch::default();
+    let mut forced = true;
     loop {
-        let read = paths.clone();
-        let revision =
-            tauri::async_runtime::spawn_blocking(move || agent_plugins_core::state_revision(&read))
-                .await
-                .unwrap_or_default();
-        if seen.is_some_and(|seen| revision > seen) {
-            if let Err(error) = app.emit(STATE_CHANGED_EVENT, revision) {
-                eprintln!("Could not publish a state change: {error}");
+        if !main_window_visible(&app) {
+            wake.0.notified().await;
+            forced = true;
+            continue;
+        }
+        if watch.wants_read(StateStamp::read(&database, &wal), forced) {
+            let read = paths.clone();
+            let revision = tauri::async_runtime::spawn_blocking(move || {
+                agent_plugins_core::state_revision(&read)
+            })
+            .await
+            .unwrap_or_default();
+            if let Some(revision) = watch.record(revision) {
+                if let Err(error) = app.emit(STATE_CHANGED_EVENT, revision) {
+                    eprintln!("Could not publish a state change: {error}");
+                }
             }
         }
-        seen = Some(revision);
-        tokio::time::sleep(STATE_POLL).await;
+        forced = tokio::time::timeout(STATE_POLL, wake.0.notified())
+            .await
+            .is_ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn stamp(wal: Option<(u64, u64)>) -> StateStamp {
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        StateStamp([
+            Some((at(100), 4096)),
+            wal.map(|(seconds, len)| (at(seconds), len)),
+        ])
+    }
+
+    #[test]
+    fn reads_the_revision_only_when_the_files_change() {
+        let mut watch = RevisionWatch::default();
+        assert!(watch.wants_read(stamp(None), false), "first look");
+        assert!(!watch.wants_read(stamp(None), false));
+        assert!(
+            watch.wants_read(stamp(Some((101, 0))), false),
+            "WAL appeared"
+        );
+        assert!(!watch.wants_read(stamp(Some((101, 0))), false));
+        assert!(
+            watch.wants_read(stamp(Some((101, 8192))), false),
+            "WAL grew"
+        );
+        assert!(
+            watch.wants_read(stamp(Some((102, 8192))), false),
+            "rewritten in place"
+        );
+        assert!(watch.wants_read(stamp(None), false), "checkpointed away");
+    }
+
+    #[test]
+    fn coming_forward_forces_a_read() {
+        let mut watch = RevisionWatch::default();
+        assert!(watch.wants_read(stamp(None), false));
+        assert!(watch.wants_read(stamp(None), true));
+        assert!(!watch.wants_read(stamp(None), false));
+    }
+
+    #[test]
+    fn reports_only_a_revision_that_moved_forward() {
+        let mut watch = RevisionWatch::default();
+        assert_eq!(watch.record(5), None, "the first read is the baseline");
+        assert_eq!(watch.record(5), None);
+        assert_eq!(watch.record(7), Some(7));
+        assert_eq!(watch.record(3), None);
+        assert_eq!(watch.record(4), Some(4));
+    }
+
+    #[test]
+    fn stamp_follows_writes_to_the_state_files() {
+        let folder = std::env::temp_dir().join(format!(
+            "agent-plugins-app-stamp-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&folder).expect("temporary folder");
+        let database = folder.join("state.db");
+        let wal = folder.join("state.db-wal");
+        let missing = StateStamp::read(&database, &wal);
+        assert_eq!(missing, StateStamp([None, None]));
+
+        std::fs::write(&database, b"db").expect("database file");
+        let written = StateStamp::read(&database, &wal);
+        assert_ne!(written, missing);
+        assert_eq!(StateStamp::read(&database, &wal), written, "stable at rest");
+
+        let mut log = std::fs::File::create(&wal).expect("WAL file");
+        let created = StateStamp::read(&database, &wal);
+        assert_ne!(created, written);
+        log.write_all(b"frame").expect("WAL write");
+        drop(log);
+        assert_ne!(StateStamp::read(&database, &wal), created);
+
+        std::fs::remove_dir_all(&folder).expect("remove temporary folder");
     }
 }

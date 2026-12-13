@@ -5,7 +5,7 @@
   "mainBinaryName": "agent-plugins-app",
   "identifier": "dev.jacobragsdale.agentplugins",
   "build": { "beforeDevCommand": "pnpm dev", "devUrl": "http://localhost:1420", "beforeBuildCommand": "pnpm build", "frontendDist": "../dist" },
-  "app": { "windows": [{ "title": "Agent Plugins", "width": 920, "height": 680, "minWidth": 720, "minHeight": 540, "visible": false, "focus": false }], "security": { "csp": null } },
+  "app": { "windows": [], "security": { "csp": null } },
   "bundle": {
     "active": true,
     "targets": "all",
