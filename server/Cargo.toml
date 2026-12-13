@@ -24,15 +24,13 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml_ng = "0.10"
 sha2 = "0.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "derive", "json", "chrono", "uuid"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
-tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -43,6 +41,9 @@ zip = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 libgssapi = { version = "0.9", optional = true }
 ldap3 = { version = "0.12", optional = true, default-features = false, features = ["gssapi", "tls-rustls-aws-lc-rs"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

@@ -14,7 +14,7 @@ name = "agent-plugins"
 path = "src/main.rs"
 bench = false
 
-# The marketplace server image runs this to validate, stage, and inspect uploads.
+# Standalone validator for scripts. The server uses the package crate directly.
 [[bin]]
 name = "validate-source"
 path = "src/bin/validate-source.rs"

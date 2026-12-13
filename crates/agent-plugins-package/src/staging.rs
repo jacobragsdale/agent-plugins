@@ -1,6 +1,6 @@
 //! Turns what a publisher has into a one-package source the marketplace accepts: a skill
 //! directory, a directory of skill directories (a skill pack), an MCP document, or an existing
-//! source tree. The CLI and the server's browser uploads (`validate-source stage`) share it.
+//! source tree. The CLI and the server's browser uploads share it.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

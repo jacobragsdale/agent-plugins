@@ -8,7 +8,8 @@ use axum::{
     Extension, Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
@@ -37,34 +38,109 @@ pub fn routes() -> Router<AppState> {
         .fallback(files)
 }
 
-pub async fn me(
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeView {
+    account: String,
+    namespace: String,
+    display_name: String,
+    namespaces: Vec<String>,
+    admin: bool,
+    groups: Vec<String>,
+    teams: Vec<crate::auth::Team>,
+    token: Option<crate::auth::Token>,
+    app: Option<Value>,
+    reports_waiting: i64,
+    open_feedback: i64,
+    unread_notifications: i64,
+}
+
+pub(crate) async fn me(
     State(s): State<AppState>,
     Extension(user): Extension<Identity>,
-) -> Result<Json<Value>> {
-    let counts:(i64,i64,i64)=sqlx::query_as(r#"SELECT
-        (SELECT count(*) FROM "Reports" r JOIN "Packages" p ON p."Id"=r."PackageId" WHERE r."ResolvedAt" IS NULL AND p."Namespace"=ANY($1)),
-        (SELECT count(*) FROM "Feedback" f JOIN "Packages" p ON p."Id"=f."PackageId" WHERE f."Status"='Open' AND p."Namespace"=ANY($1)),
-        (SELECT count(*) FROM "Notifications" WHERE "ReadAt" IS NULL AND "UserId"=$2)"#)
-        .bind(&user.namespaces).bind(user.user_id).fetch_one(&s.db).await?;
-    let app:Option<Value>=sqlx::query_scalar(r#"WITH latest AS (
-        SELECT * FROM "Heartbeats" WHERE "UserId"=$1 AND "OccurredAt">now()-interval '30 days' ORDER BY "OccurredAt" DESC LIMIT 1),
-        changes AS (
-            SELECT DISTINCT ON ("PackageId") "PackageId","Kind","OccurredAt" FROM "Events"
-            WHERE "UserId"=$1 AND "OccurredAt">(SELECT "OccurredAt" FROM latest) AND "Kind" IN ('install','uninstall')
-            ORDER BY "PackageId","OccurredAt" DESC)
-        SELECT jsonb_build_object('os',"OsBuild",'version',"ClientVersion",'environment',"Environment",'lastSeenAt',"OccurredAt",
-            'installed',array(SELECT x FROM unnest("Installed") x WHERE NOT EXISTS (SELECT FROM changes WHERE "PackageId"=x))
-            || array(SELECT "PackageId" FROM changes WHERE "Kind"='install' ORDER BY "OccurredAt")) FROM latest"#).bind(user.user_id).fetch_optional(&s.db).await?;
-    Ok(Json(
-        json!({"account":user.account,"namespace":user.namespace,"displayName":user.display_name,
-        "namespaces":user.namespaces,"admin":user.is_admin,"groups":user.groups,"teams":user.teams,"token":user.token,
-        "app":app,"reportsWaiting":counts.0,"openFeedback":counts.1,"unreadNotifications":counts.2}),
-    ))
+) -> Result<Json<MeView>> {
+    let (reports_waiting, open_feedback, unread_notifications) = sqlx::query_as(
+        r#"SELECT
+            (SELECT count(*) FROM "Reports" r JOIN "Packages" p ON p."Id" = r."PackageId"
+             WHERE r."ResolvedAt" IS NULL AND p."Namespace" = ANY($1)),
+            (SELECT count(*) FROM "Feedback" f JOIN "Packages" p ON p."Id" = f."PackageId"
+             WHERE f."Status" = 'Open' AND p."Namespace" = ANY($1)),
+            (SELECT count(*) FROM "Notifications" WHERE "ReadAt" IS NULL AND "UserId" = $2)"#,
+    )
+    .bind(&user.namespaces)
+    .bind(user.user_id)
+    .fetch_one(&s.db)
+    .await?;
+
+    // Apply installs and uninstalls since the last heartbeat to its inventory.
+    let app = sqlx::query_scalar(
+        r#"WITH latest AS (
+            SELECT * FROM "Heartbeats"
+            WHERE "UserId" = $1 AND "OccurredAt" > now() - interval '30 days'
+            ORDER BY "OccurredAt" DESC LIMIT 1
+        ), changes AS (
+            SELECT DISTINCT ON ("PackageId") "PackageId", "Kind", "OccurredAt" FROM "Events"
+            WHERE "UserId" = $1 AND "OccurredAt" > (SELECT "OccurredAt" FROM latest)
+                AND "Kind" IN ('install', 'uninstall')
+            ORDER BY "PackageId", "OccurredAt" DESC
+        )
+        SELECT jsonb_build_object(
+            'os', "OsBuild", 'version', "ClientVersion", 'environment', "Environment", 'lastSeenAt', "OccurredAt",
+            'installed', array(SELECT x FROM unnest("Installed") x WHERE NOT EXISTS (SELECT FROM changes WHERE "PackageId" = x))
+                || array(SELECT "PackageId" FROM changes WHERE "Kind" = 'install' ORDER BY "OccurredAt")
+        ) FROM latest"#,
+    )
+    .bind(user.user_id)
+    .fetch_optional(&s.db)
+    .await?;
+    Ok(Json(MeView {
+        account: user.account,
+        namespace: user.namespace,
+        display_name: user.display_name,
+        namespaces: user.namespaces,
+        admin: user.is_admin,
+        groups: user.groups,
+        teams: user.teams,
+        token: user.token,
+        app,
+        reports_waiting,
+        open_feedback,
+        unread_notifications,
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Health {
+    server_version: &'static str,
+    minimum_client_version: String,
+    latest_client_version: String,
+    environment: &'static str,
+    auth_schemes: Vec<String>,
+    ad_groups: bool,
+    artifact_store: ProbeStatus,
+    ldap: ProbeStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProbeStatus {
+    Ok,
+    Error,
+    Off,
+}
+
+fn probe_status(healthy: bool) -> ProbeStatus {
+    if healthy {
+        ProbeStatus::Ok
+    } else {
+        ProbeStatus::Error
+    }
 }
 
 #[derive(Default)]
 pub struct Probes(tokio::sync::Mutex<Option<(Instant, bool, bool)>>);
-async fn health(State(s): State<AppState>) -> Result<Json<Value>> {
+async fn health(State(s): State<AppState>) -> Result<Json<Health>> {
     sqlx::query("SELECT 1").execute(&s.db).await?;
     let c = &s.config;
     let mut cached = s.probes.0.lock().await;
@@ -101,12 +177,24 @@ async fn health(State(s): State<AppState>) -> Result<Json<Value>> {
             *cached = Some(entry);
             entry
         };
-    Ok(Json(
-        json!({"serverVersion":env!("CARGO_PKG_VERSION"),"minimumClientVersion":c.value("Client__MinimumVersion","2.0.0"),
-        "latestClientVersion":c.value("Client__LatestVersion","2.0.0"),"environment":if c.development{"Development"}else{"Production"},
-        "authSchemes":schemes,"adGroups":domain.is_some(),"artifactStore":if store{"ok"}else{"error"},
-        "ldap":if domain.is_none(){"off"}else if ldap{"ok"}else{"error"}}),
-    ))
+    Ok(Json(Health {
+        server_version: env!("CARGO_PKG_VERSION"),
+        minimum_client_version: c.value("Client__MinimumVersion", "2.0.0"),
+        latest_client_version: c.value("Client__LatestVersion", "2.0.0"),
+        environment: if c.development {
+            "Development"
+        } else {
+            "Production"
+        },
+        auth_schemes: schemes,
+        ad_groups: domain.is_some(),
+        artifact_store: probe_status(store),
+        ldap: if domain.is_some() {
+            probe_status(ldap)
+        } else {
+            ProbeStatus::Off
+        },
+    }))
 }
 
 fn web_root(c: &Config) -> PathBuf {

@@ -76,8 +76,7 @@ pub async fn needs_review(conn: &mut PgConnection, ns: &str, id: &str) -> Result
             },
         );
     }
-    let (is_private, lists) = effective(&rules, ns, item_id);
-    Ok(!is_private || lists.iter().any(|r| !r.groups.is_empty()))
+    Ok(super::rule_needs_review(&rules, ns, item_id))
 }
 
 /// Sets a package's own visibility as part of a publish; runs on the caller's transaction connection.

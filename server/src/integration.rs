@@ -140,6 +140,20 @@ async fn portal_identity_permissions_policies_and_metrics() {
         return;
     };
     let app = router(h.state.clone());
+    let health = doc(call(&app, "GET", "/api/health", &[], Value::Null).await).await;
+    assert_eq!(
+        health,
+        json!({
+            "serverVersion": env!("CARGO_PKG_VERSION"),
+            "minimumClientVersion": "2.0.0",
+            "latestClientVersion": "2.0.0",
+            "environment": "Development",
+            "authSchemes": ["ApiToken", "DevHeader", "UserJwt"],
+            "adGroups": false,
+            "artifactStore": "ok",
+            "ldap": "off"
+        })
+    );
     let person = [("x-dev-user", r"TEST\Jane")];
     let response = call(&app, "GET", "/api/v2/auth/token", &person, Value::Null).await;
     assert_eq!(response.status(), 200);
@@ -149,6 +163,12 @@ async fn portal_identity_permissions_policies_and_metrics() {
     let bearer = [("authorization", authorization.as_str())];
     let me = doc(call(&app, "GET", "/api/v2/me", &bearer, Value::Null).await).await;
     assert_eq!(me["namespace"], "jane");
+    for field in ["app", "token"] {
+        assert_eq!(me.get(field), Some(&Value::Null), "{field}");
+    }
+    for field in ["reportsWaiting", "openFeedback", "unreadNotifications"] {
+        assert_eq!(me[field], 0, "{field}");
+    }
     let invalid = call(
         &app,
         "GET",

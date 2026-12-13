@@ -841,7 +841,7 @@ async fn pg_publish_version_idempotency_dry_run_and_validation() {
     assert_eq!(vis, "Private");
 
     // 4. Idempotent retry with identical archive -> 200 OK.
-    let (status, _, retry_body) = h
+    let (status, headers, retry_body) = h
         .post_publish(
             &alice,
             "pubone",
@@ -854,6 +854,25 @@ async fn pg_publish_version_idempotency_dry_run_and_validation() {
         .await;
     assert_eq!(status, StatusCode::OK, "{retry_body}");
     assert_eq!(retry_body["version"], "1.0.0");
+
+    assert!(!headers.contains_key(header::LOCATION));
+    assert_eq!(retry_body["archiveDigest"], expected_digest);
+
+    // A preview of a reused version conflicts even when the bytes are identical.
+    let (status, _, preview) = h
+        .post_publish(
+            &alice,
+            "pubone",
+            "greet",
+            &[
+                ("archive", Some("pkg.zip"), &v1),
+                ("version", None, b"1.0.0"),
+                ("dryRun", None, b"true"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{preview}");
+    assert_eq!(preview["suggestedVersion"], "1.0.1");
 
     // 5. Conflicting bytes for 1.0.0 -> 409 with suggestedVersion 1.0.1.
     let v2 = make_skill_package(
@@ -896,6 +915,9 @@ async fn pg_publish_version_idempotency_dry_run_and_validation() {
         .await
         .unwrap();
     assert_eq!(version_count, 1);
+
+    assert!(h.state.store.get("pubone/greet/1.0.1.zip").await.is_err());
+    assert_eq!(publish_events(&h).await, 1);
 
     // 7. Auto next patch -> 1.0.1, then lower version 0.9.0 -> 409.
     let (status, _, body2) = h
@@ -1041,6 +1063,16 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     assert_eq!(body["waitingForPublicReview"], true);
     assert!(!body["warnings"].as_array().unwrap().is_empty());
 
+    sqlx::query(
+        r#"INSERT INTO "Heartbeats" ("OccurredAt", "ClientVersion", "OsBuild", "Agents", "Installed",
+            "ChecksJson", "ReceivedAt", "Device", "InstalledVersionsJson", "UserId")
+           VALUES (now(), '2.0.0', 'win', '{}', ARRAY['mcpdev/dbtool'], '{}', now(), 'pc1', '{}', $1),
+                  (now() - interval '45 days', '2.0.0', 'win', '{}', ARRAY['mcpdev/dbtool'], '{}', now(), 'pc2', '{}', $2)"#,
+    )
+    .bind(owner.user_id)
+    .bind(admin.user_id)
+    .execute(&h.state.db).await.unwrap();
+
     // Admin sees it in GET /admin/reviews; non-admin gets 403.
     let req = Request::builder()
         .uri("/admin/reviews")
@@ -1060,6 +1092,7 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     assert_eq!(review["id"], "mcpdev/dbtool");
     assert_eq!(review["version"], "1.0.0");
     assert_eq!(review["audience"], "Everyone");
+    assert_eq!(review["installedBase"], 1);
     assert_eq!(review["mcpServers"][0]["remote"], true);
 
     // Reject without note -> 422.
@@ -1750,5 +1783,37 @@ async fn pg_publish_skill_discovery_rules_and_concurrent_race() {
         .unwrap()
         .contains_key("agent-plugins.json"));
 
+    h.cleanup().await;
+}
+
+async fn publish_events(h: &TestHarness) -> i64 {
+    sqlx::query_scalar(r#"SELECT count(*) FROM "AuditEvents" WHERE "Action" = 'publish'"#)
+        .fetch_one(&h.state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pg_identical_publishers_adopt_an_existing_archive_once() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let user = h.seed_person(r"TEST\garden", "garden", false).await;
+    let archive = make_skill_package("garden", "seed", "Seeds.", None);
+    // Simulate an upload whose database transaction rolled back.
+    let path = "garden/seed/1.0.0.zip";
+    h.state.store.put(path, archive.clone()).await.unwrap();
+    let parts = [
+        ("archive", Some("pkg.zip"), archive.as_slice()),
+        ("version", None, b"1.0.0".as_slice()),
+    ];
+    let publish = || h.post_publish(&user, "garden", "seed", &parts);
+    let (a, b) = tokio::join!(publish(), publish());
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    assert_eq!(a.2["archiveDigest"], b.2["archiveDigest"]);
+    assert_eq!(h.state.store.get(path).await.unwrap(), archive);
+    assert_eq!(publish_events(&h).await, 1);
     h.cleanup().await;
 }

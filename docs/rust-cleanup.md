@@ -23,3 +23,10 @@ A clean clone needs no machine-local pnpm settings. Existing users retain their 
 - Preserve explicit null fields in identity responses and leave the PostgreSQL JSON projection for the installed app intact. Verify both pinned OpenAPI files remain unchanged.
 - Report release sizes from CI. Remove confirmed unused runtime dependencies. Keep the archive codecs for compatibility with existing packages, the deployed environment variable names and the Windows installer layout.
 - Use the native contract, migration, integration and concurrency tests as the permanent gate. Compare with the independent pre-port HTTP suite where available. This pass needs no schema changes. If a regression appears, revert the affected commit and redeploy the previous image with the same data.
+
+## Where to make changes
+
+- `server/src/publish/service.rs` owns the package and skill entry points, file comparisons and shared row lookups. Its `commit.rs` prepares the input, runs the same checks before upload and under the lock, and writes the transaction. `lifecycle.rs` handles changes to existing releases. `review.rs` handles the approval queue and decisions.
+- `server/src/access` owns visibility, review eligibility and 30-day active counts. The review queue loads rules once for all packages. Publishing checks visibility within the transaction so it sees a change made by that request.
+- `server/src/host.rs` defines the health and identity response types. The integration suite checks the health payload, identity counters and explicit nulls.
+- The current Basis UI pin can generate two different import orders in the screenshot tool. CI restores the order in the locked archive before packing. Remove that step when updating to a reproducible Basis UI build. Keep the frozen install and verify a cache miss when changing the pin.

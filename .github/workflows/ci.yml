@@ -128,7 +128,9 @@ jobs:
 
       - name: Read pinned basis-ui commit
         id: basis
-        run: echo "sha=$(tr -d '[:space:]' < website/.basis-ui-commit)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "tarball=$(realpath -m ../basis-ui-dist/basis-ui.tgz)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(tr -d '[:space:]' < website/.basis-ui-commit)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -141,7 +143,7 @@ jobs:
         id: basis-cache
         uses: actions/cache@v4
         with:
-          path: ../basis-ui-dist/basis-ui.tgz
+          path: ${{ steps.basis.outputs.tarball }}
           key: basis-ui-tarball-v2-${{ steps.basis.outputs.sha }}
 
       # PORT: replace this checkout/pack block with a normal internal npm feed install once @basis/ui is published there.
@@ -195,7 +197,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: basis-ui-dist
-          path: ../basis-ui-dist/basis-ui.tgz
+          path: ${{ steps.basis.outputs.tarball }}
           if-no-files-found: error
           retention-days: 1
 
@@ -229,10 +231,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: basis-ui-dist
-          path: ../basis-ui-dist
+          path: ${{ runner.temp }}/basis-ui-dist
 
       - name: Build the server image
-        run: docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t marketplace-api:ci .
+        run: docker build -f server/Dockerfile --build-context basis-dist="$RUNNER_TEMP/basis-ui-dist" -t marketplace-api:ci .
 
       - name: Cold start with the image user and a read-only root
         run: |

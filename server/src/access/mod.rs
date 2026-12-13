@@ -445,26 +445,28 @@ pub async fn counts(db: &PgPool) -> Result<HashMap<String, (u64, u64)>> {
     .fetch_all(db)
     .await?;
 
-    let active: Vec<(String, i64)> = sqlx::query_as(
-        r#"SELECT pkg, COUNT(DISTINCT "UserId")::bigint
-           FROM "Heartbeats" CROSS JOIN LATERAL unnest("Installed") AS pkg
-           WHERE "OccurredAt" >= now() - interval '30 days'
-           GROUP BY pkg"#,
-    )
-    .fetch_all(db)
-    .await?;
-
     let mut result: HashMap<String, (u64, u64)> = HashMap::new();
     for (id, count) in installs {
         result.insert(id, (count.max(0) as u64, 0));
     }
-    for (id, count) in active {
+    for (id, count) in active_counts(db).await? {
         result
             .entry(id)
             .and_modify(|entry| entry.1 = count.max(0) as u64)
             .or_insert((0, count.max(0) as u64));
     }
     Ok(result)
+}
+
+pub(crate) async fn active_counts(db: &PgPool) -> Result<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT pkg, COUNT(DISTINCT "UserId")::bigint
+           FROM "Heartbeats" CROSS JOIN LATERAL unnest("Installed") AS pkg
+           WHERE "OccurredAt" >= now() - interval '30 days'
+           GROUP BY pkg"#,
+    )
+    .fetch_all(db)
+    .await?)
 }
 
 /// Loads every access rule, overriding blocked personal publishers' namespaces and items to empty private rules.
