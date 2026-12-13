@@ -40,7 +40,7 @@ tauri-plugin-single-instance = "2.4.3"
 # The same versions Tauri's own WebView2 runtime uses, so nothing is built twice.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38.2"
-windows = { version = "0.61.3", features = ["Win32_Graphics_Dxgi"] }
+windows = "0.61.3"
 
 [lints]
 workspace = true

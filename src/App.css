@@ -927,12 +927,11 @@ select {
   border-radius: 9px;
   background: #111518;
   /*
-    A card scrolled out of view skips style, layout, and paint. The browser
-    remembers each card's last real height (`auto`), so the scroll bar holds
-    still; 150px is only the guess for a card never yet on screen.
+    Spaces are already paginated, so laying cards out up front costs only ~10ms
+    with this stylesheet while avoiding mid-scroll style/layout work that
+    `content-visibility: auto` triggers on software-rendered Windows VMs.
   */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 150px;
+  contain: layout style;
 }
 
 .skill-card-main {
