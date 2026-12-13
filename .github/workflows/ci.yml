@@ -193,9 +193,16 @@ jobs:
           PY
           pnpm --filter @basis/ui pack --out ../../basis-ui-dist/basis-ui.tgz
 
+      # The tarball was packed above from the commit .basis-ui-commit pins, which is what pins @basis/ui here. Its bytes
+      # can differ from the copy packed on a developer's machine until basis-ui's pack is reproducible (basis-ui step
+      # 9.31), so the lockfile's sha512 for it is replaced by this tarball's before the frozen install verifies it.
+      # PORT: drop this with the pack block once @basis/ui installs from the firm's npm feed.
       - name: Install portal dependencies
         run: |
           cd website
+          integrity="sha512-$(openssl dgst -sha512 -binary '${{ steps.basis.outputs.tarball }}' | base64 -w0)"
+          sed -i -E "s#integrity: sha512-[A-Za-z0-9+/=]+, tarball: file:../../basis-ui-dist/basis-ui.tgz#integrity: ${integrity}, tarball: file:../../basis-ui-dist/basis-ui.tgz#" pnpm-lock.yaml
+          grep -q "integrity: ${integrity}, tarball: file:../../basis-ui-dist/basis-ui.tgz" pnpm-lock.yaml
           pnpm install --frozen-lockfile --config.pnpmfile=../scripts/website-pnpmfile.cjs
 
       - name: Install Chromium for Vitest browser & budget tests
