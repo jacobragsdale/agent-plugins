@@ -2,6 +2,10 @@
 
 This guide takes a platform or IT admin from nothing to a marketplace that a Windows fleet, CI pipelines, and Linux containers use, and covers upgrading from V1, telemetry, incidents, and backups. Every setting below can be an environment variable named `Section__Key`, such as `Mcp__AllowedRemoteDomains__0`.
 
+## Discovery pilot
+
+Ship the API and CLI together and apply the `AgentDiscovery` migration. Follow [Company guidance](discovery.md) for the opt-in Claude Desktop plugin, app setup, browser sign-in checks and rollback. `Server__DiscoveryEnabled=false` pauses automatic reads and lookups. `Auth__WorkloadReaders__operations__0=app:<object-id>` maps a configured OIDC machine account to read as a member of the operations team. Use a separate identity with no publisher bindings.
+
 ## What you need
 
 - A Linux host or Kubernetes cluster that runs containers, reachable from PCs at one DNS name, for example `marketplace.contoso.internal`, behind a reverse proxy or ingress that terminates TLS.
@@ -40,21 +44,21 @@ People sign in with their Windows logon (`Negotiate`, which is Kerberos on Linux
        .contoso.internal = CONTOSO.INTERNAL
    ```
 
-4. Mount `marketplace.keytab` and `krb5.conf` into the container (the compose file below does). The image runs as the `app` user (UID 1654 in the .NET images), so the keytab must be readable by that UID and by no one else on the host. `KRB5_KTNAME` points the server at the keytab to accept tickets. `KRB5_CLIENT_KTNAME` lets the server look up AD groups over LDAP with the same keytab; set `Auth__LdapMachineAccountName` and `Auth__LdapMachineAccountPassword` instead to bind with a password.
+4. Mount `marketplace.keytab` and `krb5.conf` into the container (the compose file below does). The image runs as the `app` user (UID 1654), so the keytab must be readable by that UID and by no one else on the host. `KRB5_KTNAME` points the server at the keytab to accept tickets. `KRB5_CLIENT_KTNAME` lets the server look up AD groups over LDAP with the same keytab; set `Auth__LdapMachineAccountName` and `Auth__LdapMachineAccountPassword` for a password bind over LDAPS. Give the container a writable private `/tmp` for the MIT Kerberos replay cache and temporary files.
 
 AD groups are optional. With `Auth:LdapDomain` set, a group can grant admin (`Auth:AdminGroup`) or be bound to a team role.
 
 ## 2. Run the server
 
-The image holds the .NET 10 API, the web portal, the `validate-source` validator, and the static Linux CLI. Build it from the repository root:
+The image holds the Rust API with in-process validation, the Basis portal and the static Linux CLI. With the packed UI in `../basis-ui-dist`, build from the repository root.
 
 ```bash
-docker build -f server/Dockerfile -t registry.contoso.internal/marketplace-api:2.0.0 .
+docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t registry.contoso.internal/marketplace-api:2.0.0 .
 ```
 
 Push it to your registry, or build it on the host that runs it.
 
-`server/compose.yaml` is the development stack: it runs in Development mode, which trusts an `X-Dev-User` header that lets anyone claim any account. Never deploy it. A production stack looks like this. Put `DB_PASSWORD`, `ARTIFACT_KEEPER_PASSWORD`, and `METRICS_TOKEN` in a `.env` file beside it, readable only by the account that runs Compose; Compose reads it automatically.
+`server/compose.yaml` is the development stack: it runs in Development mode, which trusts an `X-Dev-User` header that lets anyone claim any account. Never deploy it. A production stack looks like this. Put `DB_PASSWORD`, `ARTIFACT_KEEPER_PASSWORD`, `PORTAL_SIGNING_KEY`, and `METRICS_TOKEN` in a `.env` file beside it, readable only by the account that runs Compose; Compose reads it automatically.
 
 ```yaml
 name: marketplace
@@ -67,13 +71,14 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Marketplace: Host=db;Port=5432;Database=marketplace;Username=marketplace;Password=${DB_PASSWORD}
       Server__PublicBaseUrl: https://marketplace.contoso.internal
-      Server__TrustedProxies__0: 10.20.0.5 # the reverse proxy
       ArtifactKeeper__BaseUrl: https://artifacts.contoso.internal
       ArtifactKeeper__Repository: files
       ArtifactKeeper__Prefix: marketplace
       ArtifactKeeper__Username: svc-marketplace-store
       ArtifactKeeper__Password: ${ARTIFACT_KEEPER_PASSWORD}
+      Auth__UserJwt__SigningKey: ${PORTAL_SIGNING_KEY}
       Auth__LdapDomain: contoso.internal
+      Auth__LdapServer: dc1.contoso.internal
       Auth__AdminGroup: Marketplace-Admins
       Auth__OfficialPublishers__0: CONTOSO\platform-bot
       Mcp__AllowedRemoteDomains__0: "*.contoso.internal"
@@ -110,7 +115,7 @@ volumes:
 
 Then:
 
-1. **Reverse proxy.** Firewall port 8080 so only the proxy reaches it. Forward `https://marketplace.contoso.internal` to port 8080, pass the `Authorization` header unchanged, and set `X-Forwarded-For` and `X-Forwarded-Proto`. List the proxy's address, as the container sees it, in `Server__TrustedProxies` (addresses or CIDR ranges); with the list empty the server trusts any sender and logs a warning. Allow request bodies of at least 51 MB.
+1. **Reverse proxy.** Firewall port 8080 so only the proxy reaches it. Terminate TLS there and preserve `Authorization` and `WWW-Authenticate` in both directions. The configured public URL determines external links. Forwarded headers cannot supply an identity. Allow request bodies of at least 51 MB.
 2. **Admins.** Use `Auth__AdminGroup`, or `Auth__AdminAccounts__0`, `__1`, and so on. An entry with a domain (`CONTOSO\alex`) matches that account only; a bare `alex` matches that user name in any domain.
 3. **Check it.** `curl https://marketplace.contoso.internal/api/health` shows the server version, the client versions, the sign-in schemes, `"artifactStore": "ok"`, and `"ldap": "ok"` when a domain is set. Then open the portal in Edge on a domain PC: it knows who you are without asking.
 
@@ -120,20 +125,20 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 
 | Setting                                                     | Default                                               | Meaning                                                                                                                                                                   |
 | ----------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConnectionStrings:Marketplace`                             | a local database                                      | PostgreSQL connection string.                                                                                                                                             |
+| `ConnectionStrings:Marketplace`                             | required                                              | PostgreSQL connection string.                                                                                                                                             |
 | `Server:PublicBaseUrl`                                      | always set it                                         | Required. The HTTPS base clients reach; every link and download URL is built from it.                                                                                     |
-| `Server:TrustedProxies`                                     | empty                                                 | Reverse proxies whose `X-Forwarded-*` headers are trusted.                                                                                                                |
 | `Server:DownloadsPath`                                      | `/srv/downloads` in the image                         | Folder served at `/downloads`: the installer `manifest.json` and `releases/`.                                                                                             |
 | `Server:CliDownloadsPath`                                   | `/app/downloads` in the image                         | Folder baked into the image holding `linux-x64/agent-plugins`, served at `/downloads` after `DownloadsPath`, so a mounted downloads volume never hides it.                |
 | `ArtifactKeeper:BaseUrl`, `Repository`, `Prefix`            | `http://artifact-keeper:8080`, `files`, `marketplace` | Where package versions are stored.                                                                                                                                        |
 | `ArtifactKeeper:Username`, `Password`                       | empty                                                 | The service account.                                                                                                                                                      |
-| `Auth:EnableNegotiate`                                      | `true`                                                | Kerberos sign-in. Only the integration tests turn it off.                                                                                                                 |
-| `Auth:LdapDomain`                                           | unset                                                 | Enables AD group lookups.                                                                                                                                                 |
+| `Auth:EnableNegotiate`                                      | `true`                                                | Kerberos sign-in in production. Development disables it by default.                                                                                                       |
+| `Auth:LdapDomain`, `Auth:LdapServer`                        | unset                                                 | AD DNS domain and controller FQDN. Group lookup uses SASL GSSAPI by default. A failed lookup prevents Windows sign-in.                                                    |
 | `Auth:LdapMachineAccountName`, `LdapMachineAccountPassword` | unset                                                 | Bind LDAP with a password instead of the client keytab.                                                                                                                   |
 | `Auth:AdminAccounts`, `Auth:AdminGroup`                     | empty                                                 | Who may use `/api/v2/admin` and the Admin page.                                                                                                                           |
 | `Auth:OfficialPublishers`                                   | empty                                                 | Who may publish to `official`.                                                                                                                                            |
 | `Auth:Machines`                                             | empty                                                 | OIDC issuers pipelines and workloads sign in with: `{ Authority, Audience, AccountClaim, Prefix }` each. See [Publish from Git](ci.md#an-oidc-identity-no-stored-secret). |
-| `Auth:AllowDevHeader`                                       | `false`                                               | Trusts `X-Dev-User`. Only for a network without a domain; it logs a warning beside Negotiate.                                                                             |
+| `Auth:UserJwt:SigningKey`                                   | unset                                                 | Required for Windows portal sign-in. Supply a random secret of at least 32 bytes shared across replicas.                                                                  |
+| `Auth:UserJwt:Authority`, `Audience`, `AccountClaim`        | unset                                                 | Optional external delegated user issuer. Tokens must include a delegated scope.                                                                                           |
 | `Client:MinimumVersion`, `LatestVersion`                    | `2.0.0`, `2.0.0`                                      | Older desktop apps and CLIs get `426 Update Agent Plugins` from everything except `/api/v2/me` and `/api/v2/events`. Below `LatestVersion`, the app offers the update.    |
 | `Mcp:AllowedRemoteDomains`                                  | empty                                                 | Hosts of internal remote MCP servers: `*.contoso.internal` (any subdomain) or an exact host. A remote server elsewhere is `external-remote`.                              |
 | `Mcp:AutoApproveInternalRemote`                             | `true`                                                | A version whose servers are all internal remote needs no admin review.                                                                                                    |
@@ -141,10 +146,16 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 | `Metrics:BearerToken`                                       | unset                                                 | When set, a `/metrics` scrape must send `Authorization: Bearer <token>`; unset leaves `/metrics` open.                                                                    |
 | `Notifications:WebhookUrl`                                  | unset                                                 | Receives `POST { text, link }` for each new MCP review and problem report, for example a Teams incoming webhook.                                                          |
 | `RateLimits:WritesPerMinute`, `UploadsPerHour`              | `120`, `60`                                           | Per-account limits on changes and on publishes. Reads are never limited.                                                                                                  |
-| `Validator:Path`, `TimeoutSeconds`                          | `/app/bin/validate-source`, `60`                      | The Rust validator the server runs once per upload.                                                                                                                       |
-| `Database:MigrateOnStartup`                                 | `true`                                                | Applies EF Core migrations at startup.                                                                                                                                    |
+| `Database:MigrateOnStartup`                                 | `true`                                                | Applies ordered SQL migrations using the existing EF history table.                                                                                                       |
 
-`server/openapi.json` documents every endpoint.
+[`server/openapi.json`](../server/openapi.json) documents the REST contract. The [discovery pilot](discovery.md) covers the MCP endpoint and review flow.
+
+### Switch an existing V2 service to Rust
+
+1. Save a database dump, the previous image digest and configuration, and a consistent copy of the artifact repository. Rehearse the restore and upgrade on a disposable copy. The new server reads the existing migration history. A missing or unknown history entry stops startup.
+2. Supply the shared portal signing key, public origin, controller name, trusted roots and a keytab readable by UID 1654. Check the database connection string against the [supported formats](../server/README.md). Remove obsolete external validator and forwarded-proxy settings. Set a writable private temporary directory for downloads and Kerberos replay protection.
+3. Pause writes and replace the API. Confirm health, Kerberos group access, the portal exchange, the CLI, an existing private download and workload sign-in through the ingress. Compare permissions and archive hashes before resuming writes.
+4. On failure, keep writes paused. Return to the previous image and configuration, restoring the paired backups if the previous image cannot read the upgraded schema. If writes have resumed, preserve and reconcile them before restoring backups. See the [verification record](rust-api.md#verification-record) for checks that still require the target environment.
 
 ## 3. Upgrade from V1
 

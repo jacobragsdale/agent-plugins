@@ -23,6 +23,20 @@ codes: 0 ok, 1 internal, 2 usage, 3 approval required, 4 not found,
 with `--json` or when it is not attached to a terminal: it fails and names
 the flag it needs instead (`error.details.flag`).
 
+## Set up discovery when asked
+
+Run `agent-plugins onboard --json` and explain both choices. Keep the current
+mode unless the user asks for a change. Use `preferences show` and
+`preferences set --mode automatic|manual`. For exit 3 with a review URL, give
+the person that link and wait for them to approve. Never approve it yourself.
+
+For an explicitly enabled Automatic workflow, use `discover <topic words>`,
+then `use <namespace/package/component> --selection <selection>`. Add
+`--reference <listed-path>` only when needed. Send only short, nonsensitive
+keywords. If blocked or empty, stop. Keep the user's pins and invocation choices.
+Use existing approved connections only. For an explicit marketplace request
+in either mode, use search and show below.
+
 ## Find something
 
 ```

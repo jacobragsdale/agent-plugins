@@ -4,23 +4,24 @@ Practical routes through this repository: getting it running, the verification l
 
 ## Layout
 
-| Path                        | What it is                                                                                                                                                                                                                                                                                           |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Cargo.toml`                | The Cargo workspace. Shared version (`2.0.0`), lints (`[workspace.lints.rust] warnings = "deny"`), and the release profile.                                                                                                                                                                          |
-| `crates/agent-plugins-core` | The library with no GUI dependencies: manifest parsing and validation, the credential scan, adapters, planner, transactional executor, ledger, marketplace client, Cowork exporter, and the `mcp-bridge` engine.                                                                                     |
-| `crates/agent-plugins-env`  | Host environment setup and `doctor`: bundled `uv` on `PATH`, `UV_SYSTEM_CERTS`, the internal PyPI index in `uv.toml` and `UV_DEFAULT_INDEX`, proxy variables, the user environment, and deep-link registration. It depends on nothing else in the workspace, so it can move into a separate program. |
-| `crates/agent-plugins-cli`  | The `agent-plugins` binary, plus `validate-source` (which the server image runs on every upload) and `generate-schema`.                                                                                                                                                                              |
-| `src-tauri`                 | The Tauri 2 desktop shell, package `agent-plugins-app`: window, tray, scheduler, notifications, and the IPC commands.                                                                                                                                                                                |
-| `src/`                      | The React window: presentation and Zod validation only.                                                                                                                                                                                                                                              |
-| `website/`                  | The Angular web portal, built into the server image. See [website/README.md](../website/README.md).                                                                                                                                                                                                  |
-| `server/`                   | The .NET 10 marketplace API and its integration tests. See [server/README.md](../server/README.md).                                                                                                                                                                                                  |
-| `schemas/`                  | JSON Schemas generated from the Rust manifest types.                                                                                                                                                                                                                                                 |
-| `ci/`                       | Pipeline templates teams copy. See [Publish from Git](ci.md).                                                                                                                                                                                                                                        |
-| `marketplace/skills/`       | The `official` skills: `agent-plugins` (teaches agents the CLI), `feedback`, and `publish`.                                                                                                                                                                                                          |
+| Path                           | What it is                                                                                                                                                                                                                                                                                           |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Cargo.toml`                   | The Cargo workspace. Shared version (`2.0.0`), lints (`[workspace.lints.rust] warnings = "deny"`), and the release profile.                                                                                                                                                                          |
+| `crates/agent-plugins-package` | Shared manifests, archive extraction, validation, inspection, catalog types and Cowork export.                                                                                                                                                                                                       |
+| `crates/agent-plugins-core`    | Adapters, planner, transactional executor, ledger, marketplace client and the `mcp-bridge` engine.                                                                                                                                                                                                   |
+| `crates/agent-plugins-env`     | Host environment setup and `doctor`: bundled `uv` on `PATH`, `UV_SYSTEM_CERTS`, the internal PyPI index in `uv.toml` and `UV_DEFAULT_INDEX`, proxy variables, the user environment, and deep-link registration. It depends on nothing else in the workspace, so it can move into a separate program. |
+| `crates/agent-plugins-cli`     | The `agent-plugins` binary, plus `validate-source` and `generate-schema`.                                                                                                                                                                                                                            |
+| `src-tauri`                    | The Tauri 2 desktop shell, package `agent-plugins-app`: window, tray, scheduler, notifications, and the IPC commands.                                                                                                                                                                                |
+| `src/`                         | The React window: presentation and Zod validation only.                                                                                                                                                                                                                                              |
+| `website/`                     | The standalone `@basis/ui` + React 19 web portal (Vite+, Node 26), built into the server image. See [website/README.md](../website/README.md).                                                                                                                                                       |
+| `server/`                      | The Rust marketplace API and its integration tests. See [server/README.md](../server/README.md).                                                                                                                                                                                                     |
+| `schemas/`                     | JSON Schemas generated from the Rust manifest types.                                                                                                                                                                                                                                                 |
+| `ci/`                          | Pipeline templates teams copy. See [Publish from Git](ci.md).                                                                                                                                                                                                                                        |
+| `marketplace/skills/`          | The `official` skills: `agent-plugins` (teaches agents the CLI), `feedback`, and `publish`.                                                                                                                                                                                                          |
 
 ## Set up and run
 
-Install Rust, Node.js 22, pnpm 11.9.0, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Server work also needs the .NET 10 SDK and Docker.
+Install Rust, Node.js 22, pnpm 11.9.0, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Server work also needs PostgreSQL or Docker. The Linux Kerberos build uses libkrb5-dev and libclang-dev.
 
 ```bash
 pnpm install
@@ -59,10 +60,8 @@ pnpm test                      # vitest
 pnpm format:check              # prettier, whole repository
 pnpm build
 
-# Web portal (website/)
-pnpm --filter website lint
-pnpm --filter website test
-pnpm --filter website build
+# Web portal (website/ — standalone Vite+ / Node 26 app, detached from root pnpm-workspace.yaml)
+cd website && vp run verify
 ```
 
 Lints are denied workspace-wide, so `cargo check`, `cargo test`, and rust-analyzer fail on a warning locally, not only in CI. Don't land dead code or unused fields.
@@ -109,7 +108,7 @@ Settings files are edited through their syntax tree (`managed_documents.rs`): th
 
 The Rust types are authoritative and the JSON Schemas are generated from them.
 
-1. Change the types in `crates/agent-plugins-core/src/manifest.rs` (or `mcp.rs` for the MCP document).
+1. Change the types in `crates/agent-plugins-package/src/manifest.rs` (or `mcp.rs` for the MCP document).
 2. Regenerate the checked-in schemas, then format them:
 
    ```bash
@@ -118,7 +117,7 @@ The Rust types are authoritative and the JSON Schemas are generated from them.
    ```
 
 3. Update [Publish from Git](ci.md#agent-pluginsjson) in the same commit. Publishing refuses unknown fields, so an undocumented field is unusable.
-4. The server reaches the contract only through the `validate-source` binary (`server/src/Marketplace.Api/Packages/PackageValidator.cs` runs `stage`, `discover`, and `inspect --json`), never through a second implementation. `inspect` also reads the V2 fields the strict parser doesn't know yet (`tags` and `deprecated` on a package, `auth` and `envMetadata` on an MCP server) and strips them before validating. Moving a field into the types means removing it from that list in `crates/agent-plugins-cli/src/bin/validate-source.rs`.
+4. Keep the upload checks and offline `validate-source` command aligned. Both call `agent-plugins-package` directly. Cover any V2 metadata changes in the inspection tests and the shared manifest tests.
 
 Fetched manifests are parsed tolerantly (unknown fields ignored, a bad package dropped alone) so an older client keeps working with a newer publisher; publishing and the validators are strict.
 
@@ -154,29 +153,17 @@ Then update `src/ipc/schemas.ts` until `pnpm test` passes. The comparison is by 
 
 ## Work on the marketplace server
 
-```bash
-cargo build -p agent-plugins-cli --bin validate-source
-dotnet build server/Marketplace.slnx -warnaserror
-MARKETPLACE_VALIDATOR=$PWD/target/debug/validate-source dotnet run --project server/tests/Marketplace.Api.Tests --no-build
-```
-
-The suite starts PostgreSQL through Testcontainers, replaces Artifact Keeper with an in-memory store, and runs the real validator. `docker compose -f server/compose.yaml up --build` runs the API in Development mode on `http://localhost:8080`, where `X-Dev-User` stands in for Windows sign-in:
+See [server setup and verification](../server/README.md) and the [design and upgrade plan](rust-api.md). Use a dedicated disposable PostgreSQL database with permission to create databases. CI runs the portable workspace and the Linux Kerberos build.
 
 ```bash
-curl -H 'X-Dev-User: CONTOSO\alex' http://localhost:8080/api/v2/me
+export CARGO_BUILD_JOBS=4
+export TEST_DATABASE_URL=postgres://marketplace:marketplace@127.0.0.1:5432/marketplace
+cargo clippy -p agent-plugins-server --features kerberos --all-targets -- -D warnings
+cargo test -p agent-plugins-server --features kerberos -- --test-threads=4
+docker compose -f server/compose.yaml up --build
 ```
 
-After changing an endpoint, regenerate `server/openapi.json` the way CI does, from the repository root. CI fails when the checked-in copy differs.
-
-```bash
-ASPNETCORE_ENVIRONMENT=Development Database__MigrateOnStartup=false Kestrel__Endpoints__Http__Url=http://127.0.0.1:5088 \
-  dotnet run --project server/src/Marketplace.Api --no-build --no-launch-profile > /dev/null &
-curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o server/openapi.json http://127.0.0.1:5088/openapi/v1.json
-kill $!
-pnpm exec prettier --write server/openapi.json
-```
-
-Keep port 5088: the document records the URL it was served from. A schema change also needs an EF Core migration under `server/src/Marketplace.Api/Data/Migrations`; the server applies it at startup.
+For a REST change, edit `server/openapi.json` and [refresh the portal client](../website/README.md#regenerating-the-api-client). Add a new SQL migration for a database change. Keep all applied scripts and the existing migration history intact.
 
 ## Where documentation goes
 

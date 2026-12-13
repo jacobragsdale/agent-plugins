@@ -14,6 +14,16 @@
       }
     },
     "/metrics": { "get": { "tags": ["Marketplace.Api"], "operationId": "Metrics", "responses": { "200": { "description": "OK" } } } },
+    "/api/v2/auth/token": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "AuthToken",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthTokenView" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
+        }
+      }
+    },
     "/api/v2/me": {
       "get": {
         "tags": ["Marketplace.Api"],
@@ -122,6 +132,31 @@
           "403": { "description": "Forbidden", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
           "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
         }
+      }
+    },
+    "/api/v2/packages/{ns}/{packageId}/versions/{version}/file": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "PackageFileQuery",
+        "parameters": [
+          { "name": "ns", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "packageId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "OK" },
+          "403": { "description": "Forbidden", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "404": { "description": "Not Found", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } },
+          "422": { "description": "Unprocessable Entity", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } } }
+        }
+      }
+    },
+    "/api/v2/downloads/manifest": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "DownloadsManifest",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DownloadsManifestView" } } } } }
       }
     },
     "/api/v2/packages/{ns}/{packageId}/export/cowork": {
@@ -766,6 +801,13 @@
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminSummary" } } } } }
       }
     },
+    "/api/v2/admin/telemetry": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "AdminTelemetry",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminTelemetryView" } } } } }
+      }
+    },
     "/api/v2/admin/reports": {
       "get": {
         "tags": ["Marketplace.Api"],
@@ -797,6 +839,17 @@
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/InstallView" } } } } } }
       }
     },
+    "/api/v2/admin/packages/{ns}/{packageId}/installs/csv": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "PackageInstallsCsv",
+        "parameters": [
+          { "name": "ns", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "packageId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
     "/api/v2/admin/audit": {
       "get": {
         "tags": ["Marketplace.Api"],
@@ -807,6 +860,17 @@
           { "name": "format", "in": "query", "schema": { "type": "string" } }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/AuditView" } } } } } }
+      }
+    },
+    "/api/v2/admin/audit/csv": {
+      "get": {
+        "tags": ["Marketplace.Api"],
+        "operationId": "AuditCsv",
+        "parameters": [
+          { "name": "before", "in": "query", "schema": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" } },
+          { "name": "limit", "in": "query", "schema": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
       }
     },
     "/api/v2/admin/blocks": {
@@ -919,6 +983,21 @@
           "openReports": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" }
         }
       },
+      "AdminTelemetryView": {
+        "required": ["calls", "errors", "successRate", "p50Ms", "p95Ms", "environments", "apps", "servers", "errorKinds"],
+        "type": "object",
+        "properties": {
+          "calls": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" },
+          "errors": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" },
+          "successRate": { "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$", "type": ["null", "number", "string"], "format": "double" },
+          "p50Ms": { "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$", "type": ["null", "number", "string"], "format": "double" },
+          "p95Ms": { "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$", "type": ["null", "number", "string"], "format": "double" },
+          "environments": { "type": "array", "items": { "$ref": "#/components/schemas/TelemetryBucket" } },
+          "apps": { "type": "array", "items": { "$ref": "#/components/schemas/TelemetryBucket" } },
+          "servers": { "type": "array", "items": { "$ref": "#/components/schemas/TelemetryBucket" } },
+          "errorKinds": { "type": "array", "items": { "$ref": "#/components/schemas/TelemetryBucket" } }
+        }
+      },
       "AppView": {
         "required": ["version", "os", "environment", "lastSeenAt", "installed"],
         "type": "object",
@@ -942,6 +1021,7 @@
           "detail": { "type": ["null", "string"] }
         }
       },
+      "AuthTokenView": { "required": ["token"], "type": "object", "properties": { "token": { "type": "string" } } },
       "BlockView": {
         "required": ["account", "blockedBy", "blockedAt", "reason"],
         "type": "object",
@@ -1172,6 +1252,32 @@
         "required": ["people", "teams"],
         "type": "object",
         "properties": { "people": { "type": "array", "items": { "$ref": "#/components/schemas/PersonView" } }, "teams": { "type": "array", "items": { "$ref": "#/components/schemas/TeamRef" } } }
+      },
+      "DownloadPlatformView": {
+        "required": ["id", "name", "format", "architecture", "file", "sizeBytes", "sha256"],
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "format": { "type": "string" },
+          "architecture": { "type": "string" },
+          "file": { "type": ["null", "string"] },
+          "sizeBytes": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["null", "integer", "string"], "format": "int64" },
+          "sha256": { "type": ["null", "string"] }
+        }
+      },
+      "DownloadReleaseView": {
+        "required": ["version", "platforms"],
+        "type": "object",
+        "properties": { "version": { "type": "string" }, "platforms": { "type": "array", "items": { "$ref": "#/components/schemas/DownloadPlatformView" } } }
+      },
+      "DownloadsManifestView": {
+        "required": ["schemaVersion", "release"],
+        "type": "object",
+        "properties": {
+          "schemaVersion": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int32" },
+          "release": { "oneOf": [{ "type": "null" }, { "$ref": "#/components/schemas/DownloadReleaseView" }] }
+        }
       },
       "DryRunFile": { "required": ["path", "status"], "type": "object", "properties": { "path": { "type": "string" }, "status": { "type": "string" } } },
       "DryRunView": {
@@ -1669,6 +1775,11 @@
           "oidcPublishers": { "type": "array", "items": { "$ref": "#/components/schemas/OidcPublisherView" } },
           "starterKit": { "type": ["null", "string"] }
         }
+      },
+      "TelemetryBucket": {
+        "required": ["key", "count"],
+        "type": "object",
+        "properties": { "key": { "type": "string" }, "count": { "pattern": "^-?(?:0|[1-9]\\d*)$", "type": ["integer", "string"], "format": "int64" } }
       },
       "TokenAccess": {
         "required": ["id", "name", "scope", "namespace", "bundle"],

@@ -1,0 +1,17 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "PackageFileQuery",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/packages/official/sql-review/versions/1.2.0/file",
+    "query": {
+      "path": ["skills/sql-review/SKILL.md"]
+    }
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/octet-stream",
+    "body_base64": "LS0tCm5hbWU6IHNxbC1yZXZpZXcKZGVzY3JpcHRpb246IFJldmlld3MgU1FMIHF1ZXJpZXMgYW5kIG1pZ3JhdGlvbnMgYmVmb3JlIG1lcmdlLgotLS0KCiMgU1FMIFJldmlldwoKPiBbIU5PVEVdCj4gQWx3YXlzIHJ1biBgRVhQTEFJTiAoQU5BTFlaRSwgQlVGRkVSUylgIGFnYWluc3Qgc3RhZ2luZyBiZWZvcmUgYXBwcm92aW5nIGEgc2NoZW1hIGNoYW5nZS4KCiMjIENoZWNrbGlzdAoKLSBbIF0gVmVyaWZ5IGluZGV4IGNvdmVyYWdlIGZvciBuZXcgYFdIRVJFYCBwcmVkaWNhdGVzCi0gWyBdIFByZWZlciBgQ1JFQVRFIElOREVYIENPTkNVUlJFTlRMWWAgb24gbGl2ZSB0YWJsZXMKLSBbeF0gU2VlIHRoZSBbc2FtcGxlIHF1ZXJ5XSguL2V4YW1wbGVzL3F1ZXJ5LnNxbCkKCiMjIEV4YW1wbGUKCmBgYHNxbApTRUxFQ1QgaWQsIG5hbWUKRlJPTSBvcmRlcnMKV0hFUkUgY3JlYXRlZF9hdCA+PSBOT1coKSAtIElOVEVSVkFMICc3IGRheXMnOwpgYGAK"
+  }
+}

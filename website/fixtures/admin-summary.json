@@ -1,0 +1,44 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "AdminSummary",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/admin/summary"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "activeUsers": {
+        "day": 48,
+        "week": 136,
+        "month": 214
+      },
+      "publishers": 28,
+      "packages": 64,
+      "clientVersions": {
+        "2.0.1": 168,
+        "2.0.0": 46
+      },
+      "agentMix": {
+        "claude-code": 142,
+        "cursor": 89,
+        "copilot": 64
+      },
+      "environments": {
+        "windows-vdi": 154,
+        "wsl": 42,
+        "linux-container": 18
+      },
+      "topPackages": [
+        { "id": "official/sql-review", "activeUsers": 84 },
+        { "id": "data-team/warehouse-mcp", "activeUsers": 61 }
+      ],
+      "preflightFailures": {
+        "tls-proxy": 3
+      },
+      "openReports": 1
+    }
+  }
+}

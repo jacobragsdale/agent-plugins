@@ -1,5 +1,7 @@
 # Port Agent Plugins to work: agent runbook
 
+> The [Rust API plan](docs/rust-api.md), [server instructions](server/README.md) and [rollout guide](docs/rollout.md) supersede the .NET, NuGet, EF tooling and separate validator steps in this historical plan. The current portal uses Basis and React.
+
 > [!NOTE]
 > This runbook predates V2 (2.0.0) and has not been rewritten for it. Read it with these changes in mind; [V2_PLAN.md](V2_PLAN.md) has the full picture.
 >
@@ -9,7 +11,8 @@
 > - **CLI downloads.** The server image carries the static Linux CLI and serves it at `/downloads/linux-x64/agent-plugins` (`Server:CliDownloadsPath`).
 > - **CI.** `ci/publish-skills` is replaced by the templates in `ci/` (`agent-plugins validate --repo`, `agent-plugins publish-repo`). Pipelines sign in with team-scoped tokens (`ap_pub_…`, `POST /api/v2/tokens`) or as OIDC publishers bound to a team (`PUT /api/v2/teams/{ns}/oidc-publishers`) instead of `app:`/`github:` team members.
 > - **New configuration:** `Server:CliDownloadsPath`, `Mcp:AllowedRemoteDomains`, `Mcp:AutoApproveInternalRemote`, `Catalog:OnboardingBundle`, `Metrics:BearerToken`; `Client:MinimumVersion` and `LatestVersion` default to `2.0.0`. New fleet policy values `PyPIIndex` and `AllowedAuthDomains`, and the build variable `AGENT_PLUGINS_PYPI_INDEX`.
-> - **Docs.** `docs/rollout-guide.md` and the configuration table of `docs/marketplace-api.md` are now [docs/rollout.md](docs/rollout.md), where Kerberos is still §1 and the Windows fleet §4, but incidents moved to §7 and backups to §8; endpoints are in `server/openapi.json`; `docs/publish-from-ci.md` is now [docs/ci.md](docs/ci.md).
+> - **Web portal (`website/`).** Replaced the Angular 22 portal with a standalone `@basis/ui` + React 19 + Vite+ (Node 26) app detached from root `pnpm-workspace.yaml`. It signs in via `windowsSignIn({ tokenUrl: "/api/v2/auth/token" })` (backed by `Auth:UserJwt` on the API; set `Auth:UserJwt:Authority` / `Audience` for corporate OIDC). `PortalHosting.cs` computes the inline theme `headScript` SHA-256 CSP hash at startup and serves precompressed `.br`/`.gz` assets. Replace `scripts/website-pnpmfile.cjs` + the `basis-dist` Docker context once `@basis/ui` is published to the internal npm feed.
+> - **Docs.** `docs/rollout-guide.md` and the configuration table of `docs/marketplace-api.md` are now [docs/rollout.md](docs/rollout.md), where Kerberos is still §1 and the Windows fleet §4, but incidents moved to §7 and backups to §8; endpoints are in `server/openapi.json` (and `website/openapi.json` for the portal); `docs/publish-from-ci.md` is now [docs/ci.md](docs/ci.md).
 
 You are an agent moving this repository from Jacob's home lab onto company infrastructure: Azure DevOps (repo and pipelines), AKS (runtime), the `deployments` repo (Kubernetes config), the company artifact repository, and the `rangular` Angular framework. Jacob builds the Windows installers on his own workstation.
 

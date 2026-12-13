@@ -1,0 +1,168 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Catalog",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/catalog"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "generatedAt": "2026-12-06T12:00:00Z",
+      "packages": [
+        {
+          "id": "official/sql-review",
+          "namespace": "official",
+          "packageId": "sql-review",
+          "kind": "skill",
+          "name": "SQL Review",
+          "description": "Reviews SQL queries for index usage, partition pruning, and safe migrations.",
+          "version": "1.2.0",
+          "archiveDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "archiveUrl": "/api/v2/packages/official/sql-review/versions/1.2.0/archive",
+          "tags": ["sql", "database", "review"],
+          "publisher": {
+            "account": "CONTOSO\\alex.rivera",
+            "displayName": "Alex Rivera"
+          },
+          "teamName": "Official",
+          "components": [
+            {
+              "kind": "skill",
+              "name": "sql-review",
+              "description": "Checks SQL migrations and query plans.",
+              "transport": null
+            }
+          ],
+          "mcpServers": [],
+          "trustTier": null,
+          "provenance": {
+            "sourceRepoUrl": "https://git.contoso.internal/platform/agent-skills",
+            "sourceBranch": "main",
+            "sourcePath": "skills/sql-review",
+            "sourceCommit": "1a2b3c4d5e6f7890",
+            "managedByGit": true
+          },
+          "deprecated": null,
+          "installs": 142,
+          "activeUsers": 84,
+          "publishedAt": "2026-12-04T15:30:00Z",
+          "restricted": false,
+          "sharedWithYou": false,
+          "hasScripts": false
+        },
+        {
+          "id": "data-team/warehouse-mcp",
+          "namespace": "data-team",
+          "packageId": "warehouse-mcp",
+          "kind": "mcp",
+          "name": "Warehouse MCP",
+          "description": "Read-only analytical query server for the firm data warehouse.",
+          "version": "2.1.0",
+          "archiveDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "archiveUrl": "/api/v2/packages/data-team/warehouse-mcp/versions/2.1.0/archive",
+          "tags": ["warehouse", "analytics", "mcp"],
+          "publisher": {
+            "account": "CONTOSO\\priya.patel",
+            "displayName": "Priya Patel"
+          },
+          "teamName": "Data Platform",
+          "components": [
+            {
+              "kind": "mcp",
+              "name": "warehouse",
+              "description": "Remote warehouse MCP server.",
+              "transport": "streamable-http"
+            }
+          ],
+          "mcpServers": [
+            {
+              "name": "warehouse",
+              "transport": "streamable-http",
+              "url": "https://mcp.contoso.internal/warehouse",
+              "command": null,
+              "args": [],
+              "auth": "oauth",
+              "runtime": null,
+              "headerNames": ["X-Contoso-Team"],
+              "env": [],
+              "remote": true
+            }
+          ],
+          "trustTier": "internal_remote",
+          "provenance": null,
+          "deprecated": null,
+          "installs": 96,
+          "activeUsers": 61,
+          "publishedAt": "2026-12-05T10:15:00Z",
+          "restricted": true,
+          "sharedWithYou": true,
+          "hasScripts": false
+        },
+        {
+          "id": "alex-rivera/release-notes",
+          "namespace": "alex-rivera",
+          "packageId": "release-notes",
+          "kind": "skill",
+          "name": "Release Notes Helper",
+          "description": "Summarizes merged commits into concise customer-ready release notes.",
+          "version": "0.4.0",
+          "archiveDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "archiveUrl": "/api/v2/packages/alex-rivera/release-notes/versions/0.4.0/archive",
+          "tags": ["release", "docs"],
+          "publisher": {
+            "account": "CONTOSO\\alex.rivera",
+            "displayName": "Alex Rivera"
+          },
+          "teamName": null,
+          "components": [
+            {
+              "kind": "skill",
+              "name": "release-notes",
+              "description": "Drafts changelog entries from git history.",
+              "transport": null
+            }
+          ],
+          "mcpServers": [],
+          "trustTier": null,
+          "provenance": null,
+          "deprecated": null,
+          "installs": 18,
+          "activeUsers": 12,
+          "publishedAt": "2026-11-29T09:00:00Z",
+          "restricted": false,
+          "sharedWithYou": false,
+          "hasScripts": false
+        }
+      ],
+      "bundles": [
+        {
+          "id": "official/onboarding",
+          "namespace": "official",
+          "bundleId": "onboarding",
+          "name": "First-Day Starter Kit",
+          "description": "Essential skills and MCP connections for every engineer at the firm.",
+          "members": ["official/sql-review", "data-team/warehouse-mcp"],
+          "composition": {
+            "skills": 1,
+            "mcpServers": 1
+          },
+          "restricted": false,
+          "sharedWithYou": false,
+          "updatedAt": "2026-12-05T14:00:00Z"
+        }
+      ],
+      "starterKits": [
+        {
+          "namespace": "data-team",
+          "teamName": "Data Platform",
+          "bundle": "official/onboarding"
+        }
+      ],
+      "onboardingBundle": "official/onboarding",
+      "revoked": []
+    }
+  }
+}

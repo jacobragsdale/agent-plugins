@@ -1,39 +1,43 @@
 {
-  "name": "website",
-  "private": true,
+  "name": "agent-plugins-website",
   "version": "2.0.0",
+  "private": true,
   "type": "module",
+  "imports": {
+    "#*": "./src/*"
+  },
   "scripts": {
-    "start": "ng serve --proxy-config proxy.conf.json",
-    "build": "ng build",
-    "test": "ng test --watch=false",
-    "lint": "eslint . --max-warnings 0"
+    "preinstall": "node -e \"if (Math.sign(26 - parseInt(process.versions.node)) === 1) { console.error('ERROR this app needs Node 26 or later, and the Node on the PATH is ' + process.version + ': run vp env on, so Vite+ runs the Node that .node-version pins rather than an older one on the PATH, then open a new terminal and run vp install again.'); process.exit(1) }\"",
+    "dev": "vp dev",
+    "build": "vp build",
+    "test": "vp test"
   },
   "dependencies": {
-    "@angular/cdk": "^22.1.7",
-    "@angular/common": "^22.1.0",
-    "@angular/compiler": "^22.1.0",
-    "@angular/core": "^22.1.0",
-    "@angular/forms": "^22.1.0",
-    "@angular/material": "^22.1.7",
-    "@angular/platform-browser": "^22.1.0",
-    "@angular/router": "^22.1.0",
-    "marked": "18.0.13",
-    "rxjs": "~7.8.0",
-    "tslib": "^2.3.0",
-    "zod": "^4.4.3"
+    "@basis/ui": "0.1.0",
+    "@tanstack/react-form": "1.33.5",
+    "@tanstack/react-query": "5.106.1",
+    "@tanstack/react-router": "1.170.46",
+    "mermaid": "12.4.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@angular/build": "^22.1.8",
-    "@angular/cli": "^22.1.8",
-    "@angular/compiler-cli": "^22.1.0",
-    "@eslint/js": "^10.0.1",
-    "angular-eslint": "^22.5.0",
-    "eslint": "^10.7.0",
-    "eslint-config-prettier": "^10.1.8",
-    "jsdom": "^28.0.0",
-    "typescript": "~6.0.2",
-    "typescript-eslint": "^8.70.1",
-    "vitest": "^4.0.8"
+    "@faker-js/faker": "10.6.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "msw": "3.0.4",
+    "typescript": "7.0.2",
+    "vite-plus": "1.5.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.18.0",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=26.0.0"
   }
 }

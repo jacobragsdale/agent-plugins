@@ -25,6 +25,9 @@ fn run(args: Vec<std::ffi::OsString>) -> i32 {
     };
     // The bridge speaks JSON-RPC on stdout to the AI app that started it,
     // so nothing else may print there.
+    if let Command::DiscoveryBridge = &cli.command {
+        return commands::guidance::bridge();
+    }
     if let Command::McpBridge(bridge) = &cli.command {
         return agent_plugins_core::mcp_bridge::run_installed(&bridge.server, &bridge.app);
     }

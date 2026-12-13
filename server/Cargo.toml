@@ -1,0 +1,48 @@
+[package]
+name = "agent-plugins-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+kerberos = ["dep:libgssapi", "dep:ldap3"]
+
+[dependencies]
+agent-plugins-package = { path = "../crates/agent-plugins-package" }
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "derive", "json", "chrono", "uuid"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libgssapi = { version = "0.9", optional = true }
+ldap3 = { version = "0.12", optional = true, default-features = false, features = ["gssapi", "tls-rustls-aws-lc-rs"] }
+
+[lints]
+workspace = true

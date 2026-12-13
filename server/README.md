@@ -1,69 +1,52 @@
 # Marketplace server
 
-The .NET 10 API that the Agent Plugins app and CLI talk to. It keeps users, teams, the package index, MCP reviews, feedback, and usage in PostgreSQL, and stores every published version immutably in Artifact Keeper. Every route is under `/api/v2`, plus `/api/health` and the Prometheus `/metrics`. [`openapi.json`](openapi.json) documents the endpoints, and [Roll out Agent Plugins](../docs/rollout.md) covers a production deployment.
-
-## Layout
-
-| Path                                  | Purpose                                                                  |
-| ------------------------------------- | ------------------------------------------------------------------------ |
-| `src/Marketplace.Api`                 | The API: auth, data model, Artifact Keeper client, publish, events.      |
-| `src/Marketplace.Api/Data/Migrations` | EF Core migrations; applied at startup (`Database:MigrateOnStartup`).    |
-| `tests/Marketplace.Api.Tests`         | Integration tests against a throwaway PostgreSQL container.              |
-| `Dockerfile`                          | Multi-stage image: Rust validator, .NET publish, ASP.NET runtime + krb5. |
-| `compose.yaml`                        | Local Development stack with the `X-Dev-User` header enabled.            |
-| `openapi.json`                        | Generated from `/openapi/v1.json`; regenerate after changing endpoints.  |
-| `releases/`                           | Installers and `manifest.json` for the portal's download page.           |
+The Axum API, static portal and downloads run in one container. SQLx connects to PostgreSQL. Artifact Keeper holds immutable package archives. The CLI and API share validation and export through `agent-plugins-package`. See the [design and migration plan](../docs/rust-api.md) and [rollout guide](../docs/rollout.md).
 
 ## Run locally
 
-```bash
-cargo build -p agent-plugins-cli --bin validate-source
-dotnet run --project src/Marketplace.Api      # Development: DevHeader enabled, PostgreSQL on localhost
-curl -H 'X-Dev-User: CONTOSO\jane' http://localhost:8080/api/v2/me
+From the repository root, with the packed Basis UI at `../basis-ui-dist/basis-ui.tgz`, run
+
+```sh
+docker compose -f server/compose.yaml up --build
+curl -H 'X-Dev-User: CONTOSO\jane' http://127.0.0.1:8080/api/v2/me
 ```
 
-Or `docker compose up --build` from this directory. Publishing needs a reachable Artifact Keeper (`ArtifactKeeper__*`).
+The local stack binds to loopback, uses a persistent development volume for uploads and creates its own PostgreSQL database. For a fast edit loop, provide a local PostgreSQL database URL in `DATABASE_URL` and run the server directly.
 
-The image also carries the web portal (`website/`, built in the Dockerfile's `web` stage) under `wwwroot` and the JSON Schemas under `wwwroot/schema`, and serves installers from `Server__DownloadsPath` at `/downloads` (`releases/` in the compose file). Running with `dotnet run` serves the API only unless you copy a portal build into `src/Marketplace.Api/wwwroot`; for portal work use the Angular dev server ([website/README.md](../website/README.md)).
-
-## Authentication
-
-Production registers only `Negotiate` (Kerberos). The container needs:
-
-1. An AD service account with the SPN `HTTP/<server fqdn>` (`setspn -S HTTP/marketplace.contoso.internal svc-marketplace`).
-2. A keytab for that account (`ktpass`), mounted at `/etc/krb5.keytab` with `KRB5_KTNAME` pointing at it, and a `krb5.conf` for the realm.
-3. `Auth__LdapDomain=contoso.internal` if group-based admin or AD groups in share lists are wanted. Groups arrive as the AD group's CN. LDAP binds with the Kerberos client keytab named by `KRB5_CLIENT_KTNAME` (usually the same keytab), or with `Auth__LdapMachineAccountName` and `Auth__LdapMachineAccountPassword`; `/api/health` reports `"ldap": "ok"` once a bind works. Teams need no directory: anyone creates one in the portal, the app, or the CLI.
-
-Negotiate on Linux is Kerberos-only: clients must use the fully qualified name in the URL, and clocks must agree within five minutes. The app's preflight checks both.
-
-CI pipelines sign in with a bearer token from an issuer listed in `Auth__Machines__N__*` (Entra ID or GitHub Actions), and publish to the teams whose owners added their subject as an OIDC publisher. A team owner can instead issue a scoped token (`ap_pub_…` to publish, `ap_read_…` to read, optionally narrowed to one bundle); only its SHA-256 is stored. Pipelines and tokens can only read, publish, and report usage; see [Publish from Git](../docs/ci.md).
-
-`Auth__AllowDevHeader=true` trusts `X-Dev-User`; use it only where a domain is unavailable (the home lab). `ASPNETCORE_ENVIRONMENT=Development` turns it on regardless. Outside Development beside Negotiate the server logs a startup warning, because anyone who can reach it can then claim any account. `Auth__EnableNegotiate=false` exists for the test host.
-
-## Configuration
-
-Every setting in [the configuration table](../docs/rollout.md#configuration) can be supplied as a `Section__Key` environment variable. [Roll out Agent Plugins](../docs/rollout.md) walks through a production deployment: Kerberos, a compose file without the development header, the reverse proxy, upgrading from V1, pointing the desktop fleet at the server by policy, telemetry, backups, and responding to an incident.
-
-## Tests
-
-```bash
-dotnet run --project tests/Marketplace.Api.Tests
+```sh
+ASPNETCORE_ENVIRONMENT=Development MARKETPLACE_LISTEN=127.0.0.1:8080 \
+  ArtifactKeeper__LocalPath="$HOME/.cache/agent-plugins-dev" \
+  CARGO_BUILD_JOBS=4 cargo run -p agent-plugins-server
 ```
 
-The suite starts PostgreSQL through Testcontainers, replaces Artifact Keeper with an in-memory store, and needs the real Rust validator: build it as above, or set `MARKETPLACE_VALIDATOR` to its path.
+Development accepts `X-Dev-User`, optional `X-Dev-Groups`, and Basis development tokens. Never expose it to other users. Production ignores these headers. Use `Server__WebRoot` to point at a built portal. `Server__DownloadsPath` takes precedence over `Server__CliDownloadsPath`.
 
-## Upgrading from V1
+## Identity
 
-The `V2` migration runs at startup like any other and keeps every stored archive path, `….alt.zip` ones included. It merges each person's account spellings (`CONTOSO\jane`, `jane@contoso.com`, a bare `jane`) into one user, turns team members into owners and publishers, moves `app:` and `github:` members to OIDC publishers, moves MCP approval from packages to versions, and moves feedback reports to package feedback. It drops share links, suggestions, and generated namespace archives, and it can't be rolled back: take a database backup first. V1 apps get `426 Update Agent Plugins` until they update.
+Linux production builds use `--features kerberos`, MIT Kerberos and LDAP. On Debian install libkrb5-dev and libclang-dev for the build. Mount a keytab and realm configuration for the HTTP service. Each request supplies its own Kerberos proof. A proxy must forward the Authorization and WWW-Authenticate headers unchanged. Configure the external origin with `Server__PublicBaseUrl`. Forwarded identity and host headers have no authority.
 
-## Regenerate the OpenAPI document
+- Windows portal sign-in exchanges a Negotiate-authenticated request for a short-lived JWT. Set `Auth__UserJwt__SigningKey` to a random secret of at least 32 bytes shared by all replicas. Direct CLI authentication needs a domain login. NTLM is unsupported.
+- For directory roles set `Auth__LdapDomain` and `Auth__LdapServer` to the realm DNS name and controller FQDN. The default bind uses SASL GSSAPI with confidentiality. Configure both LDAP machine account settings for a verified LDAPS password bind. Nested membership uses AD's transitive member matching rule and group CNs. Require unique group names. With LDAP enabled a failed bind or ambiguous user prevents sign-in.
+- For delegated user tokens set `Auth__UserJwt__Authority`, `Audience`, and `AccountClaim` under the same prefix. Require a delegated scope in `scp`. Prefer a claim whose domain corresponds to the Windows NetBIOS domain. Configure app-only providers independently under `Auth__Machines__0__Authority`, `Audience`, `AccountClaim`, and `Prefix`. The issuer must match the discovery document exactly. RS256 and ES256 keys are refreshed from HTTPS JWKS. A pipeline only gets explicitly granted privileges.
+- Scoped team credentials retain their original hashes, scopes and expiry. They cannot exchange credentials for a portal login.
 
-```bash
-ASPNETCORE_ENVIRONMENT=Development Database__MigrateOnStartup=false Kestrel__Endpoints__Http__Url=http://127.0.0.1:5088 \
-  dotnet run --project src/Marketplace.Api --no-launch-profile &
-curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o openapi.json http://127.0.0.1:5088/openapi/v1.json
-kill $!
-pnpm --dir .. exec prettier --write server/openapi.json
+## Contracts and persistence
+
+Edit [openapi.json](openapi.json) with any REST change. `src/contract.rs` projects it to the Basis form. Start the API and run `cd website && vp run client-pull http://127.0.0.1:8080/openapi/portal.json`. The tests compare the entire portal input, probe all documented methods and check that unauthenticated routes stay restricted. JSON-RPC and review pages sit outside the REST document.
+
+Set `DATABASE_URL` to a PostgreSQL URL, or supply `ConnectionStrings__Marketplace` with a URL or semicolon-delimited Host, Port, Database, Username, Password and SSL Mode fields. The latter setting takes precedence. Use a URL with encoded credentials for special characters. The server rejects unknown connection-string options.
+
+The seven historical SQL scripts came from the EF migrations, including the V1 data conversion. They keep the same migration IDs, product versions and history table. Add each new script to `db::MIGRATIONS` with its history insertion. Never edit an applied script. Startup serializes upgrades and rejects unknown or incomplete histories. Set `Database__MigrateOnStartup=false` for a pre-migrated database. Back up the database and artifact store before upgrading.
+
+## Test
+
+Use a disposable PostgreSQL 16 instance. The test role needs permission to create databases. Each database test uses a random name, a temporary artifact store, and an isolated configuration. Without `TEST_DATABASE_URL` the tests requiring PostgreSQL return early.
+
+```sh
+export CARGO_BUILD_JOBS=4
+export TEST_DATABASE_URL=postgres://marketplace:marketplace@127.0.0.1:5432/marketplace
+cargo test -p agent-plugins-server --features kerberos -- --test-threads=4
+cargo clippy -p agent-plugins-server --features kerberos --all-targets -- -D warnings
 ```
 
-The document needs no database. Keep port 5088: the document records the URL it was served from, and CI regenerates it the same way and fails when the checked-in copy differs.
+The portable workspace builds without the Kerberos feature. For a production smoke, run the image as UID 1654 with a read-only root and writable temporary filesystem. Verify health, Windows authentication through the ingress, group membership, workload separation, a private publish and download, and a rollback using test data.

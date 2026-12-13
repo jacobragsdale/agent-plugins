@@ -1,0 +1,31 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Audit",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/admin/audit"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": [
+      {
+        "id": 910,
+        "at": "2026-12-05T14:00:00Z",
+        "actor": "CONTOSO\\alex.rivera",
+        "action": "bundle.save",
+        "target": "official/onboarding",
+        "detail": "Updated starter kit members."
+      },
+      {
+        "id": 909,
+        "at": "2026-12-04T15:30:00Z",
+        "actor": "CONTOSO\\alex.rivera",
+        "action": "package.publish",
+        "target": "official/sql-review@1.2.0",
+        "detail": "Published via CI."
+      }
+    ]
+  }
+}

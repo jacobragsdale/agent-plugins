@@ -4,3 +4,7 @@ set -eu
 
 pnpm format:check
 cargo fmt --all --check
+
+if git diff --cached --name-only -- website/ | grep -q .; then
+  (cd website && sh .vite-hooks/pre-commit)
+fi

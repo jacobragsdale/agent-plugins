@@ -6,5 +6,9 @@ src-tauri/target
 target
 .claude
 .angular
+# The web portal in website/ uses Vite+ (Oxfmt / Oxlint).
+website
 # WiX source, which Prettier would parse as JavaScript.
 *.wxs
+# Self-contained design page (facts.js must stay strict JSON; kit.js and page.css are vendored).
+docs/visual

@@ -9,7 +9,7 @@ import tseslint from "typescript-eslint";
 const tsconfigRootDir = dirname(fileURLToPath(import.meta.url));
 
 export default tseslint.config(
-  // The web portal has its own Angular config in website/eslint.config.mjs.
+  // The web portal is a standalone Vite+ (@basis/ui) app checked by `cd website && vp check`.
   { ignores: [".claude/**", "coverage/**", "dist/**", "target/**", "src-tauri/target/**", "website/**"] },
   { linterOptions: { reportUnusedDisableDirectives: "error", reportUnusedInlineConfigs: "error" } },
   {

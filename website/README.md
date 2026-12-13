@@ -1,35 +1,43 @@
-# Web portal
+# Agent Plugins Web Portal (`website/`)
 
-The Agent Plugins web portal: the download page, browsing, publishing (upload a skill folder, pack, or zip), My skills, admin review, and the technical reference. It is an Angular app that the marketplace server builds into its image and serves at `/` beside `/api`, so the browser's Windows sign-in covers both.
+Standalone `@basis/ui` + React 19 + TanStack Router + TanStack Query web portal for the Agent Plugins marketplace. Built with Vite+ (`vp`) on Node 26 and embedded into `/app/wwwroot` by [server/Dockerfile](../server/Dockerfile).
 
-## Develop
+> Detached from the root `pnpm-workspace.yaml` so the Tauri desktop app (Node 22, pnpm 11) and the portal (Node 26, pnpm 12 / Vite+) keep independent toolchains.
 
-Start the server and its database, then the Angular dev server, which proxies `/api` and `/downloads` to port 8080:
+## Local development
 
-```bash
-docker compose -f server/compose.yaml up --build -d
-pnpm --filter website start
-```
-
-Open <http://localhost:4200>. The development server trusts a typed account name, so the portal shows a sign-in bar; `jacob` is an admin in `server/compose.yaml`. Publishing needs a reachable Artifact Keeper (`ARTIFACT_KEEPER_URL`).
-
-## Check
+Prerequisites: Node 26, Vite+ (`vp`), and a packed `@basis/ui` tarball at `~/dev/basis-ui-dist/basis-ui.tgz` (pinned by `.basis-ui-commit`).
 
 ```bash
-pnpm --filter website lint
-pnpm --filter website test
-pnpm --filter website build     # the Angular compiler, including strict template checks
-pnpm format:check               # from the repository root
+cd website
+vp install -- --config.pnpmfile=../scripts/website-pnpmfile.cjs
+vp dev                         # fixture-backed dev server (no live API needed)
 ```
 
-Lint enforces the house TypeScript and Angular rules, including a limit of five branches per template: split a component rather than raising it.
+To run against the [local Rust server](../server/README.md), run
 
-## Publish installers
+```bash
+BASIS_API_URL=http://127.0.0.1:8080 vp dev
+```
 
-The download page reads `/downloads/manifest.json`, which the server serves from `Server:DownloadsPath` (`server/releases/` in the development compose file).
+## Verification & screenshots
 
-1. Create `server/releases/releases/<version>/`.
-2. Copy the Windows installer `.exe` into it. (The Linux CLI is not an installer: the server image serves it at `/downloads/linux-x64/agent-plugins`.)
-3. Record each file's path (relative to `server/releases/`), byte size, and SHA-256 digest in `server/releases/manifest.json`.
+```bash
+vp fmt                         # format with oxfmt
+vp run verify                  # all 10 stages: sync, client, fixtures, config, lint, types, tests, build, budget, suppressions
+vp run shot / /p/official/sql-review /help/getting-started --dark
+```
 
-Installers are ignored by Git; the tracked manifest has the download disabled. Changes appear without restarting the server.
+## Regenerating the API client
+
+When REST endpoints change, update `server/openapi.json` and pull `/openapi/portal.json` from a running Development API:
+
+```bash
+vp run client-pull http://127.0.0.1:8080/openapi/portal.json
+```
+
+## Key design choices
+
+- **Read-only Markdown (`@basis/ui/markdown`)**: renders `SKILL.md` (with YAML frontmatter `DescriptionList`), relative archive links, authenticated archive raster images (`GET /api/v2/packages/{ns}/{id}/versions/{v}/file?path=...`), lazy Mermaid diagrams (`diagrams={() => import("mermaid")}`), GitHub Alerts, and one-click **Copy Markdown**.
+- **Auth**: `fakeSignIn` in local `vp dev` only; `windowsSignIn({ tokenUrl: "/api/v2/auth/token" })` in production builds (tree-shaken via `import.meta.env.DEV`).
+- **Per-route budgets**: enforced by `vp run budget` in [vite.config.ts](vite.config.ts) (`css <= 30 kB` everywhere; Mermaid never downloads on non-Mermaid routes).

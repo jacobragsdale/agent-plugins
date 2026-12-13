@@ -1,0 +1,22 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Teams",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/teams"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": [
+      {
+        "namespace": "data-team",
+        "displayName": "Data Platform",
+        "visibility": "private",
+        "role": "owner",
+        "memberCount": 4
+      }
+    ]
+  }
+}

@@ -4,17 +4,17 @@
 //! engine. No GUI dependencies: the headless CLI and the desktop app both
 //! link it.
 
+pub use agent_plugins_package::{
+    catalog, cowork, digest, inspection, manifest, mcp, parallel, sources, staging, validate,
+};
 pub mod adapters;
 pub mod agent_profiles;
 pub mod app_state;
 pub mod application;
 pub mod artifact;
-pub mod catalog;
 pub mod choices;
-pub mod cowork;
 pub mod deep_link;
 pub mod delivery;
-pub mod digest;
 pub mod executor;
 pub mod fs_retry;
 pub mod host_identity;
@@ -25,24 +25,18 @@ pub mod ipc_error;
 pub mod ledger;
 pub mod locator;
 pub mod managed_documents;
-pub mod manifest;
 pub mod marketplace;
-pub mod mcp;
 pub mod mcp_bridge;
 pub mod package;
-pub mod parallel;
 pub mod paths;
 pub mod planner;
 pub mod preflight;
 pub mod process;
 pub mod qa_paths;
 pub mod resource;
-pub mod sources;
-pub mod staging;
 pub mod state;
 mod state_import;
 pub mod telemetry;
-pub mod validate;
 
 /// The window is running, so marketplace news can be shown. A command-line
 /// sync leaves it unread for the window to show later.

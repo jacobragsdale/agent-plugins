@@ -1,0 +1,49 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Team",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/teams/data-team"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "namespace": "data-team",
+      "displayName": "Data Platform",
+      "visibility": "private",
+      "role": "owner",
+      "members": [
+        {
+          "account": "CONTOSO\\alex.rivera",
+          "displayName": "Alex Rivera",
+          "role": "owner",
+          "joinedAt": "2026-09-01T10:00:00Z"
+        },
+        {
+          "account": "CONTOSO\\priya.patel",
+          "displayName": "Priya Patel",
+          "role": "publisher",
+          "joinedAt": "2026-09-10T10:00:00Z"
+        }
+      ],
+      "groups": [
+        {
+          "group": "CONTOSO\\Data-Engineering",
+          "role": "member",
+          "addedBy": "CONTOSO\\alex.rivera",
+          "addedAt": "2026-09-12T14:00:00Z"
+        }
+      ],
+      "oidcPublishers": [
+        {
+          "subject": "github:contoso/data-skills",
+          "addedBy": "CONTOSO\\alex.rivera",
+          "addedAt": "2026-10-02T09:00:00Z"
+        }
+      ],
+      "starterKit": "official/onboarding"
+    }
+  }
+}

@@ -1,11 +1,9 @@
-# Local development stack: the API in Development mode (DevHeader auth enabled)
-# with its own PostgreSQL. Point ArtifactKeeper__* at a reachable Artifact Keeper,
-# or leave the defaults to exercise everything except publishing.
+# Local development only. Synthetic identities, PostgreSQL and a local artifact volume.
 #
 #   docker compose -f server/compose.yaml up --build
-#   curl -H 'X-Dev-User: CORP\jacob' http://localhost:8080/api/me
+#   curl -H 'X-Dev-User: CONTOSO\alex' http://localhost:8080/api/v2/me
 #
-# The web portal is at http://localhost:8080; it asks for a development user name.
+# The web portal is at http://localhost:8080. Never deploy this file outside localhost.
 
 name: marketplace-dev
 
@@ -14,19 +12,23 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
+      additional_contexts:
+        # PORT: remove once @basis/ui is published to the firm's internal npm feed.
+        basis-dist: ../../basis-ui-dist
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Marketplace: Host=db;Port=5432;Database=marketplace;Username=marketplace;Password=marketplace
       Server__PublicBaseUrl: http://localhost:8080
-      ArtifactKeeper__BaseUrl: ${ARTIFACT_KEEPER_URL:-http://host.docker.internal:8080}
-      ArtifactKeeper__Username: ${ARTIFACT_KEEPER_USERNAME:-}
-      ArtifactKeeper__Password: ${ARTIFACT_KEEPER_PASSWORD:-}
-      Auth__AdminAccounts__0: jacob
+      ArtifactKeeper__LocalPath: /app/data
+      Auth__DevAccount: developer
+      Auth__AdminAccounts__0: developer
+      Auth__UserJwt__SigningKey: dev-only-local-compose-signing-key-not-for-production
     volumes:
+      - artifacts:/app/data
       # Installers for the download page: manifest.json plus releases/<version>/.
       - ./releases:/srv/downloads:ro
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -42,3 +44,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+volumes:
+  artifacts:

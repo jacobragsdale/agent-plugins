@@ -751,3 +751,76 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
     let gone = run(&mut sandbox.command(&["uninstall", "local/warehouse", "--json"]));
     assert_error(&gone, "not_found", 4);
 }
+
+#[test]
+fn discovery_setup_preserves_other_settings_and_refuses_to_replace_a_custom_connection() {
+    let sandbox = Sandbox::new();
+    for app in ["claude-desktop", "cursor", "grok-build", "claude-code"] {
+        let preview = run(&mut sandbox.command(&["setup-discovery", app, "--json"]));
+        assert_eq!(preview.code, 0, "{preview:?}");
+        let path = PathBuf::from(preview.json()["data"]["path"].as_str().expect("path"));
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            if app == "grok-build" {
+                "model = 'keep'\n"
+            } else {
+                r#"{"model":"keep"}"#
+            },
+        )
+        .unwrap();
+        let setup = || run(&mut sandbox.command(&["setup-discovery", app, "--apply", "--json"]));
+        let installed = setup();
+        assert_eq!(installed.code, 0, "{installed:?}");
+        assert_eq!(setup().json()["data"]["action"], "unchanged");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("discovery-bridge"));
+        let remove = || {
+            run(&mut sandbox.command(&["setup-discovery", app, "--apply", "--remove", "--json"]))
+        };
+        let custom = contents.replace("discovery-bridge", "other");
+        std::fs::write(&path, &custom).unwrap();
+        assert_eq!(remove().code, 6);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        std::fs::write(&path, contents).unwrap();
+        assert_eq!(remove().code, 0);
+        let final_text = std::fs::read_to_string(&path).unwrap();
+        assert!(final_text.contains("keep"));
+        assert!(!final_text.contains("discovery-bridge"));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn discovery_cli_and_stdio_forward_the_same_request() {
+    let response = r#"{"jsonrpc":"2.0","id":1,"result":{"isError":false,"structuredContent":{"matches":[]},"content":[]}}"#;
+    let mock = Mock::start(vec![("POST", "/api/v2/mcp", 200, response.to_owned())]);
+    let sandbox = Sandbox::new();
+    let command = |args: &[&str]| {
+        let mut cmd = sandbox.command(args);
+        cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
+        cmd
+    };
+    let cli = run(&mut command(&["discover", "nightly", "run", "--json"]));
+    assert_eq!(cli.code, 0, "{cli:?}");
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{"query":"nightly run"}}}"#;
+    let bridge = run_with_stdin(
+        &mut command(&["discovery-bridge"]),
+        &format!("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n{request}\n"),
+    );
+    assert_eq!(bridge.code, 0, "{bridge:?}");
+    assert_eq!(
+        bridge.json()["result"]["structuredContent"],
+        cli.json()["data"]
+    );
+    let expected: Value = serde_json::from_str(request).unwrap();
+    assert_eq!(
+        mock.requests()
+            .iter()
+            .filter(|r| r.path == "/api/v2/mcp"
+                && serde_json::from_str::<Value>(&r.body).unwrap() == expected)
+            .count(),
+        2
+    );
+}

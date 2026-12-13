@@ -4,17 +4,18 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
-Discovery: whoami, search, show, list, agents, doctor
-Install and settings: install, export, update, uninstall, sync, config, mcp, mcp-bridge
+Discovery: whoami, search, show, list, agents, doctor, onboard, preferences, discover, explain, use
+Install and settings: install, export, update, uninstall, sync, config, mcp, mcp-bridge,
+  setup-discovery, discovery-bridge
 Authoring, CI, and governance: validate, publish, publish-repo, withdraw, deprecate, revoke,
-  feedback, team, bundle, share
+  feedback, inbox, resolve, endorse, team, bundle, share
 
 --json prints one envelope on stdout: {\"ok\":true,\"data\":...} or
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\",\"details\"}}.
 Exit status: 0 ok, 1 internal, 2 usage, 3 approval required, 4 not found,
 5 offline, 6 conflict, 7 auth, 8 validation.
 Without a terminal (or with --json) nothing waits for an answer: the command
-fails and names the flag it needs (--yes, --approve-mcp, --replace, --force).
+returns a review link or names the flag it needs (--yes, --approve-mcp, --replace, --force).
 
 Environment: AGENT_PLUGINS_TOKEN signs in with a scoped token (ap_pub_..., ap_read_...)
 or an OIDC JWT; AGENT_PLUGINS_MARKETPLACE_URL names the marketplace.";
@@ -35,9 +36,82 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PreferenceAction {
+    Show,
+    /// Broader access requires review in your browser. Exclude a team:name,
+    /// publisher:name, namespace/package or namespace/package/component.
+    Set {
+        #[arg(long, value_parser = ["manual", "automatic"])]
+        mode: Option<String>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        official_only: Option<bool>,
+        #[arg(long, conflicts_with = "include")]
+        exclude: Option<String>,
+        #[arg(long)]
+        include: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
     /// Who the marketplace thinks you are, and how this computer signs in.
     Whoami,
+    /// Show the first-run choice without changing anything.
+    Onboard,
+    /// Show or change account-wide discovery settings.
+    Preferences {
+        #[command(subcommand)]
+        command: PreferenceAction,
+    },
+    /// Rank up to five eligible components for short topic keywords (Automatic only).
+    Discover {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Explain the source and version of an eligible namespace/package/component.
+    Explain { id: String },
+    /// Read a discovered skill or named reference inline, without installing it.
+    Use {
+        id: String,
+        #[arg(long)]
+        selection: String,
+        #[arg(long)]
+        reference: Option<String>,
+        #[arg(long)]
+        offset: Option<u32>,
+    },
+    /// Review a recommendation for a team you own.
+    Endorse {
+        team: String,
+        id: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Read a team feedback inbox, newest first.
+    Inbox {
+        team: String,
+        #[arg(long)]
+        before: Option<i64>,
+        #[arg(long, default_value = "open", value_parser = ["open", "resolved"])]
+        status: String,
+    },
+    /// Resolve a feedback report or reopen it.
+    Resolve {
+        id: i64,
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Serve the marketplace discovery tools to a local MCP host over stdio.
+    DiscoveryBridge,
+    /// Preview the local discovery connection for one app. Use --apply to save.
+    SetupDiscovery {
+        #[arg(value_parser = ["claude-desktop", "cursor", "grok-build", "claude-code"])]
+        app: String,
+        #[arg(long)]
+        remove: bool,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Search the marketplace catalog.
     Search(SearchArgs),
     /// A package or bundle in detail: components, SKILL.md, MCP servers,

@@ -7,7 +7,7 @@ It has four parts:
 - a **Windows desktop app** that installs packages into every AI app on the PC and keeps them in sync;
 - a **headless CLI**, `agent-plugins`, for Windows and static Linux, which people, agents, CI pipelines, containers, and sandbox VMs drive;
 - a **web portal** for browsing, publishing, teams, bundles, and administration; and
-- a **.NET marketplace server** that holds the index in PostgreSQL and every published version in Artifact Keeper.
+- a **Rust marketplace server** that holds the index in PostgreSQL and every published version in Artifact Keeper.
 
 ## What it distributes
 
@@ -31,16 +31,16 @@ A package is the atomic, versioned unit: usually one skill or one MCP server, or
 
 ## Supported AI apps
 
-| Tier      | App                              | Skills                                                                                                      | MCP servers                                                                                                                     |
-| --------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 1         | Claude Desktop and Claude Cowork | Exported as a Cowork plugin `.zip` (`.claude-plugin/plugin.json` + `skills/`), from the portal, app, or CLI | `claude_desktop_config.json`, through `agent-plugins mcp-bridge`, which reaches remote servers and fills in `${VAR}` references |
-| 1         | Cursor                           | `~/.agents/skills`                                                                                          | `~/.cursor/mcp.json`                                                                                                            |
-| 1         | Grok Build                       | `~/.agents/skills`                                                                                          | `~/.grok/config.toml`                                                                                                           |
-| 1         | GitHub Copilot                   | `~/.agents/skills`                                                                                          | `~/.copilot/mcp-config.json`, and the user `mcp.json` of each VS Code edition                                                   |
-| Long tail | Claude Code                      | `~/.claude/skills`                                                                                          | `~/.claude.json`                                                                                                                |
-| Long tail | OpenCode                         | `~/.agents/skills`                                                                                          | `~/.config/opencode/opencode.jsonc`                                                                                             |
-| Long tail | pi                               | `~/.agents/skills`                                                                                          | None: pi doesn't use MCP servers                                                                                                |
-| Long tail | Codex, and ChatGPT's Codex mode  | `~/.agents/skills`                                                                                          | `~/.codex/config.toml`                                                                                                          |
+| Tier      | App                              | Skills                                                                                                      | MCP servers                                                                                                    |
+| --------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| 1         | Claude Desktop and Claude Cowork | Exported as a Cowork plugin `.zip` (`.claude-plugin/plugin.json` + `skills/`), from the portal, app, or CLI | `claude_desktop_config.json` (via `agent-plugins mcp-bridge`)                                                  |
+| 1         | Cursor                           | `~/.agents/skills`                                                                                          | `~/.cursor/mcp.json` (via `agent-plugins mcp-bridge`)                                                          |
+| 1         | Grok Build                       | `~/.agents/skills`                                                                                          | `~/.grok/config.toml` (via `agent-plugins mcp-bridge`)                                                         |
+| 1         | GitHub Copilot                   | `~/.agents/skills`                                                                                          | `~/.copilot/mcp-config.json`, and the user `mcp.json` of each VS Code edition (via `agent-plugins mcp-bridge`) |
+| Long tail | Claude Code                      | `~/.claude/skills`                                                                                          | `~/.claude.json` (via `agent-plugins mcp-bridge`)                                                              |
+| Long tail | OpenCode                         | `~/.agents/skills`                                                                                          | `~/.config/opencode/opencode.jsonc` (via `agent-plugins mcp-bridge`)                                           |
+| Long tail | pi                               | `~/.agents/skills`                                                                                          | None: pi doesn't use MCP servers                                                                               |
+| Long tail | Codex, and ChatGPT's Codex mode  | `~/.agents/skills`                                                                                          | `~/.codex/config.toml` (via `agent-plugins mcp-bridge`)                                                        |
 
 Tier 1 apps lead every list and compatibility matrix and are verified before each release. Long-tail apps keep working through the same adapters on a best-effort basis.
 
@@ -60,7 +60,7 @@ flowchart TB
     db[("PostgreSQL<br/>index, teams, usage")]
     store[("Artifact Keeper<br/>every published version")]
     ad["Active Directory / Entra ID"]
-    server["Marketplace server<br/>API, portal, validator,<br/>Linux CLI download"]
+    server["Marketplace server<br/>API, portal,<br/>Linux CLI download"]
   end
 
   subgraph pc["Each employee's Windows PC"]
@@ -149,7 +149,7 @@ The Admin page shows active users, installs, and the installed base of every pac
 
 | Piece           | Requirement                                                                                                                                                                 |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server          | One container image (the .NET 10 API, the portal, the validator, and the Linux CLI) behind a TLS reverse proxy or ingress. Database migrations run when it starts.          |
+| Server          | One container image (the Rust API with built-in validation, the portal, and the Linux CLI) behind a TLS reverse proxy or ingress. Database migrations run when it starts.   |
 | Database        | PostgreSQL 16.                                                                                                                                                              |
 | Package storage | Artifact Keeper with a generic repository and one service account.                                                                                                          |
 | Sign-in         | An Active Directory service account with an SPN and a keytab. Optionally Entra ID or GitHub as OIDC issuers for pipelines.                                                  |
@@ -163,13 +163,14 @@ The Admin page shows active users, installs, and the installed base of every pac
 - [Publish from Git](docs/ci.md): repository layout, `agent-plugins.json`, tokens and OIDC publishers, and the pipeline templates in [`ci/`](ci/).
 - [Roll out Agent Plugins](docs/rollout.md): the server, upgrading from V1, the Windows fleet, containers, telemetry, incidents, and backups.
 - [Work on Agent Plugins](docs/development.md): the workspace, the verification loop, and the recurring changes.
-- [`mcp-bridge` proposal](docs/mcp-bridge-proposal.md): why and how Claude Desktop and Cowork reach remote MCP servers.
+- [`mcp-bridge` proposal](docs/mcp-bridge-proposal.md): why and how every MCP-capable AI app reaches remote MCP servers through the local bridge.
 - [V2 plan](V2_PLAN.md): the architecture and decisions behind this release.
-- [`server/openapi.json`](server/openapi.json): the marketplace API, generated from the server. [`server/README.md`](server/README.md) and [`website/README.md`](website/README.md) cover the server and portal dev loops.
+- [Rust API design and verification](docs/rust-api.md) covers the shared library, Windows authentication, migrations, acceptance checks and rollback.
+- [`server/openapi.json`](server/openapi.json) is the pinned REST contract. [`server/README.md`](server/README.md) and [`website/README.md`](website/README.md) cover the server and portal dev loops.
 
 ## Develop
 
-The repository is one Cargo workspace (`crates/agent-plugins-core`, `crates/agent-plugins-env`, `crates/agent-plugins-cli`, and the Tauri app in `src-tauri`), the React window in `src/`, the Angular portal in `website/`, and the .NET server in `server/`.
+One Cargo workspace builds the shared package library, core, host setup, CLI, Tauri desktop app and [marketplace server](server/README.md). The React desktop window lives in `src/` and the Basis portal in `website/`.
 
 ```bash
 pnpm install

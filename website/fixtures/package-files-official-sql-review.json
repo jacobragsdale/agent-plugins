@@ -1,0 +1,23 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "PackageFiles",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/packages/official/sql-review/versions/1.2.0/files"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": [
+      {
+        "path": "skills/sql-review/SKILL.md",
+        "size": 842
+      },
+      {
+        "path": "skills/sql-review/examples/query.sql",
+        "size": 214
+      }
+    ]
+  }
+}

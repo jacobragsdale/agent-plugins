@@ -7,6 +7,3 @@ src-tauri/target
 target
 .claude
 src-tauri/gen
-server/**/bin
-server/**/obj
-server/**/TestResults

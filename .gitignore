@@ -33,10 +33,5 @@ server/releases/*
 # Angular build cache
 .angular
 
-# .NET build output
-server/**/bin/
-server/**/obj/
-server/**/TestResults/
-
 # Rust workspace build output
 /target

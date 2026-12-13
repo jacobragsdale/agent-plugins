@@ -1,6 +1,6 @@
 # CLI reference
 
-`agent-plugins` is the headless command line for people, agents, CI pipelines, containers, and sandbox VMs. It finds, installs, updates, and exports skills, MCP servers, and bundles from the marketplace, writes each AI app's own configuration in one transaction, validates and publishes packages, governs teams, bundles, and sharing, and runs `mcp-bridge` for Claude Desktop and Cowork. It links the same core library as the desktop app, so a CLI install and an app install are the same operation.
+`agent-plugins` is the headless command line for people, agents, CI pipelines, containers, and sandbox VMs. It finds, installs, updates, and exports skills, MCP servers, and bundles from the marketplace, writes each AI app's own configuration in one transaction, validates and publishes packages, governs teams, bundles, and sharing, and runs `mcp-bridge` so every MCP-capable AI app reaches remote `streamable-http` servers with corporate sign-in and TLS/proxy handling. It links the same core library as the desktop app, so a CLI install and an app install are the same operation.
 
 | Platform                         | Where it is                                                                                                                                                                                        |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -8,6 +8,8 @@
 | Linux (containers, VMs, WSL, CI) | A static `x86_64` binary the marketplace serves without sign-in at `<marketplace>/downloads/linux-x64/agent-plugins`.                                                                              |
 
 `agent-plugins <command> --help` prints the options of each command, and `agent-plugins --version` the version; this page is the contract behind them.
+
+For the opt-in MCP bridge, browser approvals and the Windows pilot, see [Company guidance](discovery.md). A pending browser review returns exit 3 and `error.details.reviewUrl`. Give that link to the signed-in person. Retrying with `--yes` cannot approve it.
 
 ## Synopsis
 
@@ -21,6 +23,19 @@ agent-plugins show <ns>/<id>[@<ver>] [--include-files]
 agent-plugins list [--kind skill|mcp] [--updates]
 agent-plugins agents
 agent-plugins doctor [--fix]
+
+# Company guidance
+agent-plugins onboard
+agent-plugins preferences show
+agent-plugins preferences set [--mode automatic|manual] [--official-only true|false] [--exclude <source> | --include <source>]
+agent-plugins discover <topic words>...
+agent-plugins explain <ns>/<pkg>/<component>
+agent-plugins use <ns>/<pkg>/<skill> --selection <selection> [--reference <path>] [--offset <nextOffset>]
+agent-plugins endorse <team|official> <ns>/<pkg>/<component> [--remove]
+agent-plugins inbox <team> [--status open|resolved] [--before <nextBefore>]
+agent-plugins resolve <feedback-id> [--reopen]
+agent-plugins setup-discovery claude-desktop|cursor|grok-build|claude-code [--remove] [--apply]
+agent-plugins discovery-bridge
 
 # Install and local settings
 agent-plugins install <ns>/<pkg>[@<ver>] | <ns>/<pkg>/<skill> | <ns>/<bundle> | --local <path>
@@ -107,7 +122,7 @@ The exit code is chosen from the error's type, never from its text. `--help` and
 | `0`  | (none)              | Success.                                                                                                                                                                               |
 | `1`  | `internal`          | Anything else, including a marketplace that needs a newer client (`426`) and a build with no marketplace configured.                                                                   |
 | `2`  | `usage`             | An unknown command or option, a missing argument, a malformed name, a request the server called bad (`400`), or a confirmation that needs `--yes`.                                     |
-| `3`  | `approval_required` | An MCP server needs `--approve-mcp`.                                                                                                                                                   |
+| `3`  | `approval_required` | An MCP server needs `--approve-mcp` or a proposed change needs browser review.                                                                                                         |
 | `4`  | `not_found`         | An unknown package, bundle, team, or version, one the caller may not see, one not installed, or an AI app not detected on this computer (`404`, `410`).                                |
 | `5`  | `offline`           | The marketplace or the MCP server under test could not be reached, timed out, or answered `429`, `502`, `503`, or `504`.                                                               |
 | `6`  | `conflict`          | Files Agent Plugins did not install are in the way (`--replace`), local edits block a removal (`--force`), a file is locked, or the server refused a conflicting change (`409`).       |
@@ -232,16 +247,19 @@ The index comes from the `HKLM\Software\Policies\AgentPlugins\PyPIIndex` policy,
 
 ## mcp-bridge
 
-`agent-plugins mcp-bridge --server <ns>/<pkg>` is the command the Claude Desktop adapter writes into `claude_desktop_config.json`, by absolute path, in place of the server itself:
+`agent-plugins mcp-bridge --server <ns>/<pkg> --app <app>` is the command every MCP-capable adapter writes into its app's settings file, by absolute path, in place of a remote `streamable-http` server itself (for example, in `claude_desktop_config.json`):
 
 ```json
-{ "mcpServers": { "data-team-warehouse": { "command": "C:\\Users\\alex\\AppData\\Local\\Agent Plugins\\agent-plugins.exe", "args": ["mcp-bridge", "--server", "data-team/warehouse"] } } }
+{
+  "mcpServers": {
+    "data-team-warehouse": { "command": "C:\\Users\\alex\\AppData\\Local\\Agent Plugins\\agent-plugins.exe", "args": ["mcp-bridge", "--server", "data-team/warehouse", "--app", "claude-desktop"] }
+  }
+}
 ```
 
-`--server` may name one server of a package as `<ns>/<pkg>/<server>`. `--app` (default `claude-desktop`) names the app that started it, for usage counts. It resolves `--server` only from the locally approved installation, never from a URL on the command line, and refuses to start for a server that is not installed or was revoked. Then it runs in one of two modes:
+`--server` may name one server of a package as `<ns>/<pkg>/<server>`. `--app` (default `claude-desktop`) names the app that started it, for usage counts (`claude-desktop`, `cursor`, `grok-build`, `github-copilot`, `claude-code`, `opencode`, `codex`). It resolves `--server` only from the locally approved installation, never from a URL on the command line, and refuses to start for a server that is not installed or was revoked.
 
-- **Remote.** Each newline-delimited JSON-RPC message on stdin goes out as an HTTPS `POST` to the server's `streamable-http` URL; JSON and server-sent-event answers come back as one line each. It keeps the `Mcp-Session-Id` and sends `DELETE` when stdin closes. A server that declares `"auth": "negotiate"` gets a Windows Kerberos token, and `"auth": "entra"` an Entra access token, only when its host is in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)). The legacy `sse` transport is not bridged.
-- **Local.** For a `stdio` server whose settings read `${VAR}` references, which Claude Desktop does not expand, it fills in only the declared variables from the user's environment and starts the approved command.
+Each newline-delimited JSON-RPC message on stdin goes out as an HTTPS `POST` to the server's `streamable-http` URL; JSON and server-sent-event answers come back as one line each. It keeps the `Mcp-Session-Id` and sends `DELETE` when stdin closes. A server that declares `"auth": "negotiate"` gets a Windows Kerberos token, and `"auth": "entra"` an Entra access token, only when its host is in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)); HTTP redirects are never followed. Local `stdio` MCP servers and the legacy `sse` transport are not bridged.
 
 Stdout carries nothing but JSON-RPC, so `--json` changes nothing; diagnostics go to stderr. A failure the server can't explain (sign-in refused, session expired, network or proxy error) comes back as a JSON-RPC error rather than a hang. Tool calls are counted per tool name for [telemetry](../README.md#telemetry), never with their arguments or results. [The mcp-bridge proposal](mcp-bridge-proposal.md) has the design and security model.
 

@@ -1,0 +1,33 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Notifications",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/notifications"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "items": [
+        {
+          "id": 201,
+          "kind": "feedback.created",
+          "text": "Priya Patel left feedback on SQL Review: Add a check for unindexed foreign keys.",
+          "link": "/p/official/sql-review",
+          "createdAt": "2026-12-05T16:20:00Z",
+          "read": false
+        },
+        {
+          "id": 200,
+          "kind": "review.requested",
+          "text": "Warehouse MCP 2.1.0 is ready for review.",
+          "link": "/admin",
+          "createdAt": "2026-12-05T10:15:00Z",
+          "read": false
+        }
+      ]
+    }
+  }
+}

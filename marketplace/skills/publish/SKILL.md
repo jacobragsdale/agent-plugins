@@ -7,11 +7,12 @@ description: Publish a skill or MCP server configuration to the company marketpl
 
 Agent Plugins ships a command line, `agent-plugins`, that publishes a package
 under the user's own namespace or one of their teams. Authentication is the
-user's Windows logon, so there is nothing to log in to. A published version is
-live at once; there is no review queue: people who can see it can find it and
-install it, and PCs that already have it update within about 15 minutes. You do the judgment work (description, tags,
-version, changelog); the CLI does the trust-sensitive work (validation, secret
-scan, upload).
+user's Windows logon, so there is nothing to log in to. Check the result for any pending MCP review.
+Visibility determines who can find the package. Distribution through Automatic
+also depends on personal ownership, official status or a team endorsement.
+For guides, add specific examples, aliases and exclusions under metadata.
+Use search to check for an existing guide before proposing a new one.
+Keep Git-managed updates in the source repository.
 
 ## Find the command
 

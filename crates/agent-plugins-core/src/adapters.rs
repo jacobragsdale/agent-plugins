@@ -99,9 +99,8 @@ enum McpMapping {
         relative: &'static str,
     },
     OpenCode,
-    /// `claude_desktop_config.json`. Remote servers, and local ones that
-    /// read environment variables, are reached through `agent-plugins
-    /// mcp-bridge`, so no secret or token is written to the file.
+    /// `claude_desktop_config.json`. Remote `streamable-http` servers go
+    /// through `agent-plugins mcp-bridge`, like every other MCP-capable app.
     ClaudeDesktop,
     /// The target does not use MCP servers; the reason says what it uses.
     Unsupported(&'static str),
@@ -137,8 +136,60 @@ impl TargetSpec {
     fn sse_unsupported(self) -> bool {
         matches!(
             self.mcp,
-            McpMapping::CodexToml { .. } | McpMapping::OpenCode
+            McpMapping::CodexToml { .. } | McpMapping::OpenCode | McpMapping::ClaudeDesktop
         )
+    }
+
+    /// The `--app` label this target writes into its `mcp-bridge` entry.
+    /// ChatGPT's Codex mode shares `~/.codex/config.toml` with Codex, so both
+    /// emit the same entry for shared-resource coalescing.
+    fn bridge_app(self) -> &'static str {
+        match self.target_id {
+            TargetId::Chatgpt => TargetId::Codex.as_str(),
+            other => other.as_str(),
+        }
+    }
+
+    /// A synthetic stdio server that launches `agent-plugins mcp-bridge` by
+    /// absolute path, keeping remote URLs, auth, and secrets out of app
+    /// config files across every MCP-capable target.
+    fn bridge_server_spec(self, bridge_server: &str) -> Result<McpServer, String> {
+        let cli = crate::paths::cli_executable().ok_or_else(|| {
+            format!(
+                "{} reaches this server through the agent-plugins command, which wasn't found beside this app.",
+                self.target_id.display_name()
+            )
+        })?;
+        Ok(McpServer::Stdio {
+            command: cli.display().to_string(),
+            args: vec![
+                "mcp-bridge".to_string(),
+                "--server".to_string(),
+                bridge_server.to_string(),
+                "--app".to_string(),
+                self.bridge_app().to_string(),
+            ],
+            env: BTreeMap::new(),
+            cwd: None,
+            env_metadata: BTreeMap::new(),
+        })
+    }
+
+    /// Render the built-in discovery bridge through the same dialect and paths
+    /// used for installed servers, without introducing a package dependency.
+    pub fn discovery_entry(
+        self,
+        paths: &SystemPaths,
+    ) -> Result<(PathBuf, StructuredFormat, &'static str, Value), String> {
+        let mut server = self.bridge_server_spec("")?;
+        if let McpServer::Stdio { args, .. } = &mut server {
+            *args = vec!["discovery-bridge".to_string()];
+        }
+        let mut entries = self.mcp_entries(&server, paths, "")?;
+        if entries.len() != 1 {
+            return Err("Discovery setup needs an app with one settings file.".into());
+        }
+        Ok(entries.remove(0))
     }
 
     /// Where and how this target keeps `server`, or the plain reason it
@@ -149,6 +200,16 @@ impl TargetSpec {
         paths: &SystemPaths,
         bridge_server: &str,
     ) -> Result<Vec<McpEntry>, String> {
+        if let McpMapping::Unsupported(reason) = self.mcp {
+            return Err(reason.to_string());
+        }
+        let bridged;
+        let server = if matches!(server, McpServer::StreamableHttp { .. }) {
+            bridged = self.bridge_server_spec(bridge_server)?;
+            &bridged
+        } else {
+            server
+        };
         let home = &paths.home;
         let name = self.target_id.display_name();
         match self.mcp {
@@ -203,11 +264,6 @@ impl TargetSpec {
                 opencode_mcp_value(server),
             )]),
             McpMapping::ClaudeDesktop => {
-                let value = if server.is_remote() || !server.environment_names().is_empty() {
-                    bridge_entry(bridge_server)?
-                } else {
-                    json_server(server, EnvSyntax::Dollar, None)
-                };
                 // The MSIX build reads a virtualized copy under its package
                 // folder, which exists once the app has been launched. The
                 // roaming path serves the older installer and macOS.
@@ -228,7 +284,7 @@ impl TargetSpec {
                     document,
                     StructuredFormat::Json,
                     "mcpServers",
-                    value,
+                    json_server(server, EnvSyntax::Dollar, None),
                 )])
             }
             McpMapping::Unsupported(reason) => Err(reason.to_string()),
@@ -407,19 +463,6 @@ impl TargetSpec {
             ],
         })
     }
-}
-
-/// A Claude Desktop entry that starts `agent-plugins mcp-bridge`, which
-/// reads the approved server from the ledger and supplies variables and
-/// sign-in itself.
-fn bridge_entry(bridge_server: &str) -> Result<Value, String> {
-    let cli = crate::paths::cli_executable().ok_or_else(|| {
-        "Claude Desktop reaches this server through the agent-plugins command, which wasn't found beside this app.".to_string()
-    })?;
-    Ok(json!({
-        "command": cli.display().to_string(),
-        "args": ["mcp-bridge", "--server", bridge_server],
-    }))
 }
 
 /// The user settings folder of each VS Code edition that has been started
@@ -1008,8 +1051,10 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_reaches_remote_servers_through_the_bridge() {
+    fn every_mcp_capable_app_reaches_streamable_http_servers_through_the_bridge() {
         let root = tempfile::tempdir().expect("root");
+        let paths = paths(root.path());
+        fs::create_dir_all(paths.config.join("Code/User")).expect("vscode user dir");
         let mut component = stdio_component();
         component.mcp_server = Some(McpServer::StreamableHttp {
             url: "https://warehouse.contoso.internal/mcp".to_string(),
@@ -1017,28 +1062,102 @@ mod tests {
             auth: crate::mcp::McpAuth::Negotiate,
             env_metadata: Default::default(),
         });
-        let plan = plan_for(
-            TargetId::ClaudeDesktop,
-            &component,
-            &paths(root.path()),
-            root.path(),
-        );
-        let entries = entries(&plan);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(
-            entries[0].key_path,
-            ["mcpServers".to_string(), "acme-database".to_string()]
-        );
-        assert_eq!(
-            entries[0].value,
-            json!({
-                "command": "/opt/agent-plugins/agent-plugins",
-                "args": ["mcp-bridge", "--server", "acme/tools"]
-            })
-        );
-        // No address, header, token or sign-in setting reaches the file.
-        let written = entries[0].value.to_string();
-        assert!(!written.contains("contoso") && !written.contains("TOKEN"));
+
+        let expected = [
+            (
+                TargetId::ClaudeDesktop,
+                vec![json!({
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "claude-desktop"]
+                })],
+            ),
+            (
+                TargetId::Cursor,
+                vec![json!({
+                    "type": "stdio",
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "cursor"]
+                })],
+            ),
+            (
+                TargetId::GrokBuild,
+                vec![json!({
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "grok-build"]
+                })],
+            ),
+            (
+                TargetId::GithubCopilot,
+                vec![
+                    json!({
+                        "type": "local",
+                        "command": "/opt/agent-plugins/agent-plugins",
+                        "args": ["mcp-bridge", "--server", "acme/tools", "--app", "github-copilot"],
+                        "tools": ["*"]
+                    }),
+                    json!({
+                        "type": "stdio",
+                        "command": "/opt/agent-plugins/agent-plugins",
+                        "args": ["mcp-bridge", "--server", "acme/tools", "--app", "github-copilot"]
+                    }),
+                ],
+            ),
+            (
+                TargetId::ClaudeCode,
+                vec![json!({
+                    "type": "stdio",
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "claude-code"]
+                })],
+            ),
+            (
+                TargetId::OpenCode,
+                vec![json!({
+                    "type": "local",
+                    "command": [
+                        "/opt/agent-plugins/agent-plugins",
+                        "mcp-bridge",
+                        "--server",
+                        "acme/tools",
+                        "--app",
+                        "opencode"
+                    ],
+                    "enabled": true
+                })],
+            ),
+            (
+                TargetId::Codex,
+                vec![json!({
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "codex"]
+                })],
+            ),
+            // ChatGPT shares ~/.codex/config.toml with Codex, so it uses `--app codex`.
+            (
+                TargetId::Chatgpt,
+                vec![json!({
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "codex"]
+                })],
+            ),
+        ];
+
+        for (target, expected_values) in expected {
+            let plan = plan_for(target, &component, &paths, root.path());
+            let got = entries(&plan)
+                .into_iter()
+                .map(|entry| entry.value.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(got, expected_values, "target {target:?}");
+            // No address, header, token or sign-in setting reaches any app's config file.
+            for value in &got {
+                let written = value.to_string();
+                assert!(
+                    !written.contains("contoso") && !written.contains("TOKEN"),
+                    "leaked remote details for {target:?}: {written}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1046,40 +1165,51 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         let mut component = stdio_component();
-        component.mcp_server = Some(McpServer::Sse {
-            url: "https://events.contoso.internal/sse".to_string(),
+        component.mcp_server = Some(McpServer::StreamableHttp {
+            url: "https://warehouse.contoso.internal/mcp".to_string(),
             headers: BTreeMap::new(),
             auth: Default::default(),
             env_metadata: Default::default(),
         });
-        let profile = AgentProfile {
-            target_id: TargetId::ClaudeDesktop,
-            enabled: true,
-            scopes: vec!["user".to_string()],
-            dialect_id: TargetId::ClaudeDesktop.current_dialect(),
-        };
-        let plan = adapter(TargetId::ClaudeDesktop)
-            .plan(
-                &component,
-                &profile,
-                &PlanningContext {
-                    paths: &paths,
-                    source_root: root.path(),
-                    installation_id: "acme/tools",
-                    mcp_servers: 2,
-                },
-            )
-            .expect("plan");
-        assert_eq!(
-            entries(&plan)[0].value["args"],
-            json!(["mcp-bridge", "--server", "acme/tools/database"])
-        );
+        for (target, expected_app) in [
+            (TargetId::ClaudeDesktop, "claude-desktop"),
+            (TargetId::Cursor, "cursor"),
+        ] {
+            let profile = AgentProfile {
+                target_id: target,
+                enabled: true,
+                scopes: vec!["user".to_string()],
+                dialect_id: target.current_dialect(),
+            };
+            let plan = adapter(target)
+                .plan(
+                    &component,
+                    &profile,
+                    &PlanningContext {
+                        paths: &paths,
+                        source_root: root.path(),
+                        installation_id: "acme/tools",
+                        mcp_servers: 2,
+                    },
+                )
+                .expect("plan");
+            assert_eq!(
+                entries(&plan)[0].value["args"],
+                json!([
+                    "mcp-bridge",
+                    "--server",
+                    "acme/tools/database",
+                    "--app",
+                    expected_app
+                ])
+            );
+        }
     }
 
-    fn remote_component(headers: &[(&str, &str)]) -> CatalogComponent {
+    fn sse_component(headers: &[(&str, &str)]) -> CatalogComponent {
         let mut component = stdio_component();
-        component.mcp_server = Some(McpServer::StreamableHttp {
-            url: "https://mcp.example.com/mcp".to_string(),
+        component.mcp_server = Some(McpServer::Sse {
+            url: "https://mcp.example.com/sse".to_string(),
             headers: headers
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -1101,44 +1231,40 @@ mod tests {
     }
 
     #[test]
-    fn remote_servers_use_each_apps_own_type_and_reference_spelling() {
+    fn legacy_sse_servers_keep_direct_reference_spelling_and_are_unsupported_where_unbridged() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
-        let remote = remote_component(&[("Authorization", "Bearer ${ACME_TOKEN}")]);
+        let sse = sse_component(&[("Authorization", "Bearer ${ACME_TOKEN}")]);
         let value = |target| {
-            entries(&plan_for(target, &remote, &paths, root.path()))[0]
+            entries(&plan_for(target, &sse, &paths, root.path()))[0]
                 .value
                 .clone()
         };
         assert_eq!(
             value(TargetId::ClaudeCode),
-            json!({"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}})
+            json!({"type": "sse", "url": "https://mcp.example.com/sse", "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}})
         );
         assert_eq!(
-            value(TargetId::Cursor)["headers"]["Authorization"],
-            "Bearer ${env:ACME_TOKEN}"
+            value(TargetId::Cursor),
+            json!({"type": "sse", "url": "https://mcp.example.com/sse", "headers": {"Authorization": "Bearer ${env:ACME_TOKEN}"}})
         );
         assert_eq!(
             value(TargetId::GithubCopilot),
-            json!({"type": "http", "url": "https://mcp.example.com/mcp", "tools": ["*"], "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}})
+            json!({"type": "sse", "url": "https://mcp.example.com/sse", "tools": ["*"], "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}})
         );
-        assert_eq!(
-            value(TargetId::OpenCode)["headers"]["Authorization"],
-            "Bearer {env:ACME_TOKEN}"
-        );
-        assert_eq!(
-            value(TargetId::Codex),
-            json!({"url": "https://mcp.example.com/mcp", "bearer_token_env_var": "ACME_TOKEN"})
-        );
-        let plain = remote_component(&[("X-Api-Key", "${ACME_KEY}"), ("X-Team", "blue")]);
-        assert_eq!(
-            entries(&plan_for(TargetId::Codex, &plain, &paths, root.path()))[0].value,
-            json!({
-                "url": "https://mcp.example.com/mcp",
-                "http_headers": {"X-Team": "blue"},
-                "env_http_headers": {"X-Api-Key": "ACME_KEY"}
-            })
-        );
+        for target in [
+            TargetId::ClaudeDesktop,
+            TargetId::Codex,
+            TargetId::GrokBuild,
+            TargetId::Chatgpt,
+            TargetId::OpenCode,
+        ] {
+            let plan = plan_for(target, &sse, &paths, root.path());
+            assert!(
+                matches!(plan.capability, CapabilityResult::Unsupported { .. }),
+                "expected legacy sse unsupported for {target:?}"
+            );
+        }
     }
 
     #[test]
@@ -1226,41 +1352,29 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_bridges_local_servers_that_read_variables_and_keeps_plain_ones_direct() {
+    fn codex_and_grok_can_bridge_streamable_http_even_with_url_variables() {
         let root = tempfile::tempdir().expect("root");
+        let paths = paths(root.path());
         let mut component = stdio_component();
-        component.mcp_server = Some(McpServer::Stdio {
-            command: "uvx".to_string(),
-            args: vec!["warehouse-mcp".to_string()],
-            env: BTreeMap::from([("API_KEY".to_string(), "${API_KEY}".to_string())]),
-            cwd: None,
+        component.mcp_server = Some(McpServer::StreamableHttp {
+            url: "https://${REGION}.mcp.contoso.internal/warehouse".to_string(),
+            headers: BTreeMap::from([("X-Custom".to_string(), "prefix-${API_KEY}".to_string())]),
+            auth: crate::mcp::McpAuth::Negotiate,
             env_metadata: Default::default(),
         });
-        let plan = plan_for(
-            TargetId::ClaudeDesktop,
-            &component,
-            &paths(root.path()),
-            root.path(),
-        );
-        let value = &entries(&plan)[0].value;
-        assert_eq!(
-            value["args"],
-            json!(["mcp-bridge", "--server", "acme/tools"])
-        );
-        assert!(
-            value.get("env").is_none(),
-            "no variable or secret is written"
-        );
-
-        let plain = plan_for(
-            TargetId::ClaudeDesktop,
-            &stdio_component(),
-            &paths(root.path()),
-            root.path(),
-        );
-        assert_eq!(
-            entries(&plain)[0].value,
-            json!({"command": "node", "args": ["server.js"]})
-        );
+        for (target, expected_app) in [
+            (TargetId::Codex, "codex"),
+            (TargetId::GrokBuild, "grok-build"),
+        ] {
+            let plan = plan_for(target, &component, &paths, root.path());
+            assert!(plan.capability.is_supported());
+            assert_eq!(
+                entries(&plan)[0].value,
+                json!({
+                    "command": "/opt/agent-plugins/agent-plugins",
+                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", expected_app]
+                })
+            );
+        }
     }
 }

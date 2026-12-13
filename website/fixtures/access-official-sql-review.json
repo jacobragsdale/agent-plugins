@@ -1,0 +1,21 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Access",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/access/official/sql-review"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "target": "official/sql-review",
+      "visibility": "public",
+      "effective": "public",
+      "users": [],
+      "teams": [],
+      "groups": []
+    }
+  }
+}

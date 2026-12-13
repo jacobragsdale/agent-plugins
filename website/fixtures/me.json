@@ -1,0 +1,40 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Me",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/me"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "account": "CONTOSO\\alex.rivera",
+      "namespace": "alex-rivera",
+      "displayName": "Alex Rivera",
+      "namespaces": ["alex-rivera", "data-team", "official"],
+      "admin": true,
+      "groups": ["CONTOSO\\Data-Engineering", "CONTOSO\\Marketplace-Admins"],
+      "teams": [
+        {
+          "namespace": "data-team",
+          "displayName": "Data Platform",
+          "role": "owner",
+          "owner": true
+        }
+      ],
+      "app": {
+        "version": "2.0.1",
+        "os": "Windows 11",
+        "environment": "windows-vdi",
+        "lastSeenAt": "2026-12-06T11:55:00Z",
+        "installed": ["official/sql-review"]
+      },
+      "reportsWaiting": 1,
+      "openFeedback": 2,
+      "unreadNotifications": 2,
+      "token": null
+    }
+  }
+}

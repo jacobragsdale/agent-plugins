@@ -10,8 +10,10 @@ inbox on the package page. This skill sends it for the user.
 
 ## When
 
-Only when the user asks to report a problem or send feedback. A complaint about
-a result is not a request to tell the owners, and you do not offer.
+For a concrete issue with a guide, offer to draft a report once. Only send
+after the user agrees. For a maintainer, use `agent-plugins inbox <team> --json`
+to list open reports. Use `agent-plugins resolve <id> --json` after the
+maintainer confirms a fix.
 
 ## How
 

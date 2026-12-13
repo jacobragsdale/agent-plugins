@@ -1,5 +1,7 @@
 # Agent Plugins V2 Plan
 
+> The [Rust API plan](docs/rust-api.md), [server instructions](server/README.md) and [rollout guide](docs/rollout.md) supersede the .NET, NuGet, EF tooling and separate validator steps in this historical plan. The current portal uses Basis and React.
+
 Architectural and product plan for Agent Plugins V2. Incorporates lessons from operating V1 with ~100 internal users and sets the direction for first-class MCP servers, agent-driven CLI workflows, deployed Linux containers/sandbox VMs, universal multi-SCM CI/CD, cleaner team/bundle access control, and Tier-1 support for Claude Desktop / Cowork.
 
 > **Public-repo hygiene:** All hosts, organizations, and examples in this document use `contoso` placeholders per porting conventions.

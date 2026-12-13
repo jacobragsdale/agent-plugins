@@ -1,0 +1,33 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Bundle",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/bundles/official/onboarding"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "id": "official/onboarding",
+      "namespace": "official",
+      "bundleId": "onboarding",
+      "name": "First-Day Starter Kit",
+      "description": "Essential skills and MCP connections for every engineer at the firm.",
+      "members": ["official/sql-review", "data-team/warehouse-mcp"],
+      "hiddenMembers": 0,
+      "publisher": {
+        "account": "CONTOSO\\alex.rivera",
+        "displayName": "Alex Rivera"
+      },
+      "lane": "official",
+      "updatedAt": "2026-12-05T14:00:00Z",
+      "updatedBy": "CONTOSO\\alex.rivera",
+      "owned": true,
+      "visibility": "public",
+      "effective": "public",
+      "grantTeamItems": true
+    }
+  }
+}

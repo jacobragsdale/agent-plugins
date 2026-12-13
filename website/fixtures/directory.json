@@ -1,0 +1,21 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "Directory",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/directory"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "people": [
+        { "account": "CONTOSO\\alex.rivera", "displayName": "Alex Rivera" },
+        { "account": "CONTOSO\\priya.patel", "displayName": "Priya Patel" },
+        { "account": "CONTOSO\\jordan.lee", "displayName": "Jordan Lee" }
+      ],
+      "teams": [{ "namespace": "data-team", "displayName": "Data Platform" }]
+    }
+  }
+}

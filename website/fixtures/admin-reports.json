@@ -1,0 +1,25 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "AdminReports",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/admin/reports"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": [
+      {
+        "id": 44,
+        "account": "CONTOSO\\jordan.lee",
+        "packageId": "alex-rivera/release-notes",
+        "reason": "Example command references an outdated CLI flag.",
+        "createdAt": "2026-12-05T18:00:00Z",
+        "resolvedAt": null,
+        "resolvedBy": null,
+        "note": null
+      }
+    ]
+  }
+}

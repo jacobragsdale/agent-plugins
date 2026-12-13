@@ -24,7 +24,7 @@ pub enum CliError {
     /// 2: a wrong command line, or a confirmation (`--yes`, `--replace`,
     /// `--force`) that was not given.
     Usage(Problem),
-    /// 3: an MCP server needs `--approve-mcp`.
+    /// 3: an MCP server needs `--approve-mcp` or a change needs browser review.
     ApprovalRequired(Problem),
     /// 4: no such package, bundle, team, or installed item.
     NotFound(Problem),

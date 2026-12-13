@@ -1,0 +1,134 @@
+use crate::manifest::Deprecation;
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Catalog {
+    pub generated_at: Option<String>,
+    pub packages: Vec<CatalogPackage>,
+    pub bundles: Vec<CatalogBundle>,
+    pub starter_kits: Vec<StarterKit>,
+    pub onboarding_bundle: Option<String>,
+    pub revoked: Vec<String>,
+}
+
+impl Catalog {
+    pub fn package(&self, id: &str) -> Option<&CatalogPackage> {
+        self.packages.iter().find(|package| package.id == id)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CatalogPackage {
+    pub id: String,
+    pub namespace: String,
+    pub package_id: String,
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub archive_digest: String,
+    pub archive_url: String,
+    pub tags: Vec<String>,
+    pub publisher: Option<Publisher>,
+    pub team_name: Option<String>,
+    pub components: Vec<ComponentFacts>,
+    pub mcp_servers: Vec<McpServerFacts>,
+    pub has_scripts: bool,
+    pub trust_tier: Option<String>,
+    pub provenance: Option<Provenance>,
+    pub deprecated: Option<Deprecation>,
+    pub installs: u64,
+    pub active_users: u64,
+    pub published_at: Option<String>,
+    pub restricted: bool,
+    pub shared_with_you: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Publisher {
+    pub account: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ComponentFacts {
+    pub kind: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub transport: Option<String>,
+}
+
+/// What the server read from a package's MCP server, without its values.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpServerFacts {
+    pub name: String,
+    pub transport: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub remote: bool,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub auth: Option<String>,
+    pub runtime: Option<String>,
+    pub header_names: Vec<String>,
+    pub env: Vec<EnvFact>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EnvFact {
+    pub name: String,
+    #[serde(default = "required_by_default")]
+    pub required: bool,
+    pub secret: bool,
+    pub description: Option<String>,
+    pub help_url: Option<String>,
+}
+
+fn required_by_default() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Provenance {
+    pub source_repo_url: Option<String>,
+    pub source_branch: Option<String>,
+    pub source_path: Option<String>,
+    pub source_commit: Option<String>,
+    pub managed_by_git: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CatalogBundle {
+    pub id: String,
+    pub namespace: String,
+    pub bundle_id: String,
+    pub name: String,
+    pub description: String,
+    pub members: Vec<String>,
+    pub composition: Composition,
+    pub restricted: bool,
+    pub shared_with_you: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Composition {
+    pub skills: u32,
+    pub mcp_servers: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StarterKit {
+    pub namespace: String,
+    pub team_name: Option<String>,
+    pub bundle: String,
+}

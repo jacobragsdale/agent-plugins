@@ -32,10 +32,14 @@ Today, there is a major client-side gap blocking that architecture:
 
 ## Architecture
 
-When a user installs a remote MCP server, Agent Plugins writes a `stdio` entry pointing to its own signed executable by absolute path (avoiding GUI `PATH` inheritance issues):
+When a user installs a remote `streamable-http` MCP server, Agent Plugins writes a `stdio` entry into every MCP-capable AI app's config pointing to its own signed executable by absolute path (avoiding GUI `PATH` inheritance issues) and tagging the calling app with `--app`:
 
 ```json
-{ "mcpServers": { "data-team-warehouse": { "command": "C:\\Users\\<user>\\AppData\\Local\\Agent Plugins\\agent-plugins.exe", "args": ["mcp-bridge", "--server", "data-team/warehouse"] } } }
+{
+  "mcpServers": {
+    "data-team-warehouse": { "command": "C:\\Users\\<user>\\AppData\\Local\\Agent Plugins\\agent-plugins.exe", "args": ["mcp-bridge", "--server", "data-team/warehouse", "--app", "claude-desktop"] }
+  }
+}
 ```
 
 ```mermaid
@@ -105,7 +109,7 @@ This is designed specifically to pass enterprise security review without relaxin
 1. **Zero Untrusted Code Execution:**
    `mcp-bridge` is Agent Plugins' own Authenticode-signed binary acting strictly as a transport and authentication forwarder. It never downloads or executes untrusted server code.
 2. **Zero Credentials in AI App Config Files:**
-   `claude_desktop_config.json`, `~/.cursor/mcp.json`, and VS Code `mcp.json` hold only the server identifier (`--server data-team/warehouse`), never tokens, passwords, or cookies.
+   `claude_desktop_config.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, `~/.copilot/mcp-config.json`, `~/.claude.json`, `opencode.jsonc`, and Codex/Grok `config.toml` hold only the server identifier and app label (`--server data-team/warehouse --app cursor`), never URLs, tokens, passwords, or cookies.
 3. **Strict Domain Allowlist for Automatic Corporate Auth (`Negotiate` / `Entra`):**
    - `mcp-bridge` will **only** attach Windows Kerberos (`Authorization: Negotiate`) or Entra OAuth tokens to HTTPS URLs whose host matches an IT-controlled policy allowlist (e.g., `HKLM\Software\Policies\AgentPlugins\AllowedAuthDomains = *.contoso.internal`).
    - Kerberos uses standard Windows SSPI (`InitializeSecurityContextW` for `HTTP/<host>`) with **no delegation flags (`ISC_REQ_DELEGATE` is never requested)**.

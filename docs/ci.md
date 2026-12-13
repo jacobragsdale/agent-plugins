@@ -2,6 +2,25 @@
 
 A team that keeps its skills and MCP servers in a Git repository lets its pipeline publish them. Every pull request runs `agent-plugins validate --repo .` with no credentials, and every merge to `main` runs `agent-plugins publish-repo . --namespace <team>`, which publishes each package whose files changed as its next version. It works the same on GitHub Actions, Azure Pipelines, Jenkins, GitLab CI, Bitbucket, or any runner that can run a Linux binary.
 
+## Make a guide discoverable
+
+The server reads optional fields under `metadata` in each SKILL.md. Direct uploads and CI use the same validator. Use a concise description, specific aliases and a few realistic requests. The four new lists after `tags` each keep up to eight distinct values of at most 160 UTF-8 bytes each. Use lowercase component IDs for dependencies.
+
+```yaml
+---
+name: overnight
+description: Investigate a failed overnight processing run and identify the responsible team.
+metadata:
+  tags: [operations, processing]
+  aliases: [nightly batch]
+  examples: [what went wrong overnight, investigate a failed batch]
+  negativeExamples: [schedule a batch, explain batch processing]
+  dependsOnMcp: [operations/tools/job-status]
+---
+```
+
+`disable-model-invocation: true` keeps a guide out of automatic discovery. Put optional reading under `references/` in the same directory. Use Markdown or UTF-8 plain text. Put executable helpers in separate components. A changed file anywhere in the skill directory changes its fingerprint. Team owners can review one component with `agent-plugins endorse <team> <namespace>/<package>/<component>`. See [discovery and release behavior](discovery.md).
+
 ## Choose who owns a package
 
 Every package has one source of truth, so CI never overwrites an edit someone made in the portal.
@@ -72,7 +91,7 @@ An MCP document uses the closed `mcp.json` 1.0.0 shape: a `$schema` of exactly `
 
 | Field                | Applies to               | Rules                                                                                                                                                                                                                                                                                  |
 | -------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`               | all                      | `stdio`, `streamable-http`, or `sse`. Prefer `streamable-http`: it runs no code on anyone's machine and works in Claude Desktop through `mcp-bridge`.                                                                                                                                  |
+| `type`               | all                      | `streamable-http` (preferred) or `sse`. Local `stdio` MCP servers are refused on publish; use a Skill for local workflows. Every MCP-capable AI app reaches `streamable-http` servers through `mcp-bridge`.                                                                            |
 | `url`                | `streamable-http`, `sse` | `https` (plain `http` only for `localhost`), with a host and no user name or password.                                                                                                                                                                                                 |
 | `headers`            | `streamable-http`, `sse` | `Authorization`, `Proxy-Authorization`, `X-API-Key`, and `API-Key` must be an environment reference, `${NAME}` or `Bearer ${NAME}`; a literal secret is refused.                                                                                                                       |
 | `auth`               | `streamable-http`, `sse` | `none` (default), `negotiate` (Windows Kerberos), or `entra` (an Entra access token). `mcp-bridge` attaches the user's sign-in only to hosts in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)), so the user has no key to paste.            |
@@ -84,7 +103,7 @@ Each person supplies `${NAME}` values in their own environment (`agent-plugins m
 
 ### `agent-plugins.json`
 
-The root manifest is Manifest v2. [`schemas/v2/source-manifest.schema.json`](../schemas/v2/source-manifest.schema.json) is generated from the Rust types in `crates/agent-plugins-core/src/manifest.rs` and is the authority for the fields below except the V2 additions marked so.
+The root manifest is Manifest v2. [`schemas/v2/source-manifest.schema.json`](../schemas/v2/source-manifest.schema.json) is generated from the Rust types in `crates/agent-plugins-package/src/manifest.rs` and is the authority for the fields below except the V2 additions marked so.
 
 ```json
 {

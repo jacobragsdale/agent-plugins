@@ -671,4 +671,49 @@ mod tests {
         assert_eq!(preview.trust_tier, 2);
         assert!(!preview.requires_approval);
     }
+
+    #[test]
+    fn bridged_streamable_http_coalesces_between_codex_and_chatgpt() {
+        let root = tempfile::tempdir().expect("root");
+        let source_root = root.path().join("source");
+        fs::create_dir_all(source_root.join("mcp")).expect("mcp");
+        fs::write(
+            source_root.join("mcp/warehouse.json"),
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"warehouse":{"type":"streamable-http","url":"https://mcp.contoso.internal/warehouse","auth":"negotiate"}}}"#,
+        )
+        .expect("mcp");
+        fs::write(
+            source_root.join("agent-plugins.json"),
+            r#"{
+              "version":2,
+              "source":{"id":"acme","name":"Acme","description":"Shared config."},
+              "packages":[{
+                "id":"warehouse",
+                "components":[{"kind":"mcpServer","id":"warehouse","path":"mcp/warehouse.json"}]
+              }]
+            }"#,
+        )
+        .expect("manifest");
+        let snapshot = snapshot_of(&source_root, "warehouse");
+        let enabled = [TargetId::Codex, TargetId::Chatgpt]
+            .into_iter()
+            .map(|target_id| AgentProfile {
+                target_id,
+                enabled: true,
+                scopes: vec!["user".to_string()],
+                dialect_id: target_id.current_dialect(),
+            })
+            .collect::<Vec<_>>();
+        let plan = plan_portable(&paths(root.path()), &snapshot, &enabled, None).expect("plan");
+        assert_eq!(plan.resources.len(), 1);
+        assert_eq!(
+            plan.resources
+                .values()
+                .next()
+                .expect("shared codex entry")
+                .consumer_binding_ids
+                .len(),
+            2
+        );
+    }
 }

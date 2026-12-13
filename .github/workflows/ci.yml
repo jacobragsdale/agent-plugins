@@ -51,14 +51,6 @@ jobs:
       - run: pnpm test
       - run: pnpm format:check
       - run: pnpm build
-      # The web portal (website/) ships inside the marketplace server image, so
-      # one platform is enough; root format:check already covers its files.
-      - name: Check the web portal
-        if: runner.os == 'Linux'
-        run: |
-          pnpm --filter website lint
-          pnpm --filter website test
-          pnpm --filter website build
       - run: cargo fmt --all --check
       # The headless CLI and the environment crate build on their own, with no
       # GUI dependencies, for containers, sandbox VMs, and WSL. Build the CLI
@@ -114,49 +106,118 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  server:
-    name: Marketplace server
+  portal:
+    name: Web portal (@basis/ui)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      # Prettier formats the checked-in OpenAPI document.
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
+      - name: Read pinned basis-ui commit
+        id: basis
+        run: echo "sha=$(tr -d '[:space:]' < website/.basis-ui-commit)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: pnpm
+          node-version: 26
 
-      - run: pnpm install --frozen-lockfile
+      - name: Install pnpm 12
+        run: npm install --global pnpm@12.18.0
 
-      - name: Build the validator the server image ships
-        run: cargo build -p agent-plugins-cli --bin validate-source
+      - name: Restore packed @basis/ui tarball
+        id: basis-cache
+        uses: actions/cache@v4
+        with:
+          path: ../basis-ui-dist/basis-ui.tgz
+          key: basis-ui-tarball-${{ steps.basis.outputs.sha }}
 
-      - run: dotnet restore server/Marketplace.slnx
-      - run: dotnet build server/Marketplace.slnx --no-restore -warnaserror
+      # PORT: replace this checkout/pack block with a normal internal npm feed install once @basis/ui is published there.
+      - name: Checkout basis-ui at pinned commit
+        if: steps.basis-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: jacobragsdale/basis-ui
+          ref: ${{ steps.basis.outputs.sha }}
+          path: _basis-ui
+          token: ${{ secrets.BASIS_UI_READ_TOKEN || github.token }}
 
-      - name: Check server/openapi.json is current
+      - name: Pack @basis/ui tarball (no Rust / parallax needed)
+        if: steps.basis-cache.outputs.cache-hit != 'true'
         run: |
-          ASPNETCORE_ENVIRONMENT=Development Database__MigrateOnStartup=false Kestrel__Endpoints__Http__Url=http://127.0.0.1:5088 \
-            dotnet run --project server/src/Marketplace.Api --no-build --no-launch-profile > /dev/null &
-          curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o server/openapi.json http://127.0.0.1:5088/openapi/v1.json
-          kill $!
-          pnpm exec prettier --write server/openapi.json
-          git diff --exit-code server/openapi.json
+          mkdir -p ../basis-ui-dist
+          cd _basis-ui
+          pnpm install --frozen-lockfile
+          pnpm --filter @basis/ui exec vp pack
+          pnpm --filter @basis/ui pack --out ../../basis-ui-dist/basis-ui.tgz
 
-      - name: Integration tests (PostgreSQL via Testcontainers, real validator)
+      - name: Install portal dependencies
+        run: |
+          cd website
+          pnpm install --frozen-lockfile --config.pnpmfile=../scripts/website-pnpmfile.cjs
+
+      - name: Install Chromium for Vitest browser & budget tests
+        run: |
+          cd website
+          pnpm exec playwright install chromium --with-deps
+
+      - name: Verify web portal (sync, client, fixtures, lint, types, tests, build, budget)
+        run: |
+          cd website
+          pnpm exec vp run verify
+
+      - name: Upload packed @basis/ui tarball for server Docker build
+        uses: actions/upload-artifact@v4
+        with:
+          name: basis-ui-dist
+          path: ../basis-ui-dist/basis-ui.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  server:
+    name: Marketplace server
+    needs: portal
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
         env:
-          MARKETPLACE_VALIDATOR: ${{ github.workspace }}/target/debug/validate-source
-        run: dotnet run --project server/tests/Marketplace.Api.Tests --no-build
+          POSTGRES_USER: marketplace
+          POSTGRES_PASSWORD: marketplace
+          POSTGRES_DB: marketplace
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U marketplace" --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://marketplace:marketplace@127.0.0.1:5432/marketplace
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install Kerberos build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev libkrb5-dev
+      - run: cargo clippy --locked -p agent-plugins-server --features kerberos --all-targets -- -D warnings
+      - name: API, database upgrades and OpenAPI contracts
+        run: cargo test --locked -p agent-plugins-server --features kerberos -- --test-threads=4
+
+      - name: Download packed @basis/ui tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: basis-ui-dist
+          path: ../basis-ui-dist
 
       - name: Build the server image
-        run: docker build -f server/Dockerfile -t marketplace-api:ci .
+        run: docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t marketplace-api:ci .
+
+      - name: Cold start with the image user and a read-only root
+        run: |
+          docker run -d --rm --name marketplace-api-ci --network host --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 --cap-drop ALL \
+            -e DATABASE_URL="$TEST_DATABASE_URL" -e ASPNETCORE_ENVIRONMENT=Development \
+            -e MARKETPLACE_LISTEN=127.0.0.1:8080 -e ArtifactKeeper__LocalPath=/tmp/files \
+            marketplace-api:ci
+          trap 'docker stop marketplace-api-ci' EXIT
+          base=http://127.0.0.1:8080
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/api/health"
+          for file in / /schema/v2/source-manifest.schema.json /openapi/portal.json /downloads/linux-x64/agent-plugins; do
+            curl -fsS -o /dev/null "$base$file"
+          done
+          docker exec marketplace-api-ci /app/downloads/linux-x64/agent-plugins --version

@@ -1,0 +1,39 @@
+{
+  "format": "basis-ui-fixture/1",
+  "operation_id": "DownloadsManifest",
+  "recorded_at": "2026-12-06T12:00:00Z",
+  "request": {
+    "method": "GET",
+    "path": "/v2/downloads/manifest"
+  },
+  "response": {
+    "status": 200,
+    "media_type": "application/json",
+    "body": {
+      "schemaVersion": 1,
+      "release": {
+        "version": "2.0.1",
+        "platforms": [
+          {
+            "id": "windows",
+            "name": "Windows",
+            "format": "EXE installer",
+            "architecture": "x64",
+            "file": "releases/2.0.1/Agent Plugins_2.0.1_x64-setup.exe",
+            "sizeBytes": 14820412,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          {
+            "id": "linux",
+            "name": "Linux",
+            "format": "AppImage",
+            "architecture": "x64",
+            "file": "releases/2.0.1/Agent-Plugins_2.0.1_amd64.AppImage",
+            "sizeBytes": 16210944,
+            "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+          }
+        ]
+      }
+    }
+  }
+}

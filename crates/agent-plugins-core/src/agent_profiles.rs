@@ -95,10 +95,9 @@ impl TargetId {
     /// The dialect carries the month its configuration contract was verified.
     pub fn current_dialect(self) -> String {
         let verified = match self {
-            // Remote and environment-reading servers go through mcp-bridge.
-            Self::ClaudeDesktop => "2026-12",
-            Self::Chatgpt | Self::Pi => "2026-09",
-            _ => "2026-08",
+            Self::Pi => "2026-09",
+            // Remote streamable-http servers go through mcp-bridge for every MCP-capable app.
+            _ => "2026-12",
         };
         format!("{}-{verified}", self.as_str())
     }
@@ -1348,13 +1347,24 @@ mod tests {
     }
 
     #[test]
-    fn desktop_targets_pin_the_september_dialect() {
-        assert_eq!(TargetId::Chatgpt.current_dialect(), "chatgpt-2026-09");
+    fn mcp_capable_targets_pin_the_december_bridge_dialect() {
+        assert_eq!(TargetId::Chatgpt.current_dialect(), "chatgpt-2026-12");
         assert_eq!(
             TargetId::ClaudeDesktop.current_dialect(),
             "claude-desktop-2026-12"
         );
+        assert_eq!(TargetId::Cursor.current_dialect(), "cursor-2026-12");
+        assert_eq!(TargetId::GrokBuild.current_dialect(), "grok-build-2026-12");
+        assert_eq!(
+            TargetId::GithubCopilot.current_dialect(),
+            "github-copilot-2026-12"
+        );
+        assert_eq!(
+            TargetId::ClaudeCode.current_dialect(),
+            "claude-code-2026-12"
+        );
+        assert_eq!(TargetId::OpenCode.current_dialect(), "opencode-2026-12");
+        assert_eq!(TargetId::Codex.current_dialect(), "codex-2026-12");
         assert_eq!(TargetId::Pi.current_dialect(), "pi-2026-09");
-        assert_eq!(TargetId::Codex.current_dialect(), "codex-2026-08");
     }
 }
