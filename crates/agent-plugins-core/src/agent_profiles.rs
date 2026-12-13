@@ -758,6 +758,11 @@ fn jetbrains_app_search_roots(home: &Path) -> Vec<PathBuf> {
         roots.push(PathBuf::from("/opt"));
         roots.push(home.join(".local/share"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        roots.push(PathBuf::from("/Applications"));
+        roots.push(home.join("Applications"));
+    }
     let _ = home;
     roots
 }
@@ -770,6 +775,10 @@ fn toolbox_apps_relative() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         PathBuf::from(".local/share/JetBrains/Toolbox/apps")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("Library/Application Support/JetBrains/Toolbox/apps")
     }
 }
 
@@ -820,6 +829,10 @@ fn jetbrains_config_roots(home: &Path) -> Vec<PathBuf> {
             home.join(".config/JetBrains"),
             home.join(".local/share/JetBrains"),
         ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vec![home.join("Library/Application Support/JetBrains")]
     }
 }
 
