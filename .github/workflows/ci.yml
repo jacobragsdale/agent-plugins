@@ -256,8 +256,14 @@ jobs:
           name: basis-ui-dist
           path: ${{ runner.temp }}/basis-ui-dist
 
+      # As in the portal job: the image installs the tarball the portal job packed from the pinned commit, so the
+      # lockfile it copies carries that tarball's sha512. PORT: drop this with the portal job's pack block.
       - name: Build the server image
-        run: docker build -f server/Dockerfile --build-context basis-dist="$RUNNER_TEMP/basis-ui-dist" -t marketplace-api:ci .
+        run: |
+          integrity="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/basis-ui-dist/basis-ui.tgz" | base64 -w0)"
+          sed -i -E "s#integrity: sha512-[A-Za-z0-9+/=]+, tarball: file:../../basis-ui-dist/basis-ui.tgz#integrity: ${integrity}, tarball: file:../../basis-ui-dist/basis-ui.tgz#" website/pnpm-lock.yaml
+          grep -q "integrity: ${integrity}, tarball: file:../../basis-ui-dist/basis-ui.tgz" website/pnpm-lock.yaml
+          docker build -f server/Dockerfile --build-context basis-dist="$RUNNER_TEMP/basis-ui-dist" -t marketplace-api:ci .
 
       - name: Cold start with the image user and a read-only root
         run: |
