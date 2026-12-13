@@ -142,7 +142,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ../basis-ui-dist/basis-ui.tgz
-          key: basis-ui-serial-tarball-${{ steps.basis.outputs.sha }}
+          key: basis-ui-tarball-v2-${{ steps.basis.outputs.sha }}
 
       # PORT: replace this checkout/pack block with a normal internal npm feed install once @basis/ui is published there.
       - name: Checkout basis-ui at pinned commit
@@ -160,8 +160,19 @@ jobs:
           mkdir -p ../basis-ui-dist
           cd _basis-ui
           pnpm install --frozen-lockfile
-          # Parallel bundling can reorder generated imports and change the locked tarball hash.
-          RAYON_NUM_THREADS=1 pnpm --filter @basis/ui exec vp pack
+          pnpm --filter @basis/ui exec vp pack
+          # At this pin the bundler emits one import in either of two positions.
+          # Restore the locked order before packing. pnpm still verifies the entire archive.
+          python3 - <<'PY'
+          from pathlib import Path
+          route = Path("packages/ui/dist/preset/shot-route.mjs")
+          lines = route.read_text().splitlines(keepends=True)
+          for i, line in enumerate(lines):
+              if line.startswith("import { violationLine }"):
+                  lines.insert(0, lines.pop(i))
+                  route.write_text("".join(lines))
+                  break
+          PY
           pnpm --filter @basis/ui pack --out ../../basis-ui-dist/basis-ui.tgz
 
       - name: Install portal dependencies
