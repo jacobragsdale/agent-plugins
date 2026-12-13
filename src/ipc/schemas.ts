@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IPC_ERROR_KINDS, ITEM_STATUSES, TRUST_TIERS } from "./types";
 
 /**
  * One malformed element must not hide the whole window, so these arrays keep
@@ -22,7 +23,7 @@ const text = z.string().min(1);
 const texts = z.array(text).readonly();
 const count = z.number().int().nonnegative();
 
-export const itemStatusSchema = z.enum(["available", "installed", "updateAvailable", "removed", "conflict", "partiallyInstalled", "missing"]);
+export const itemStatusSchema = z.enum(ITEM_STATUSES);
 export const connectivitySchema = z.enum(["online", "offline", "degraded"]);
 export const packageKindSchema = z.enum(["skill", "mcp", "mixed"]);
 /**
@@ -30,7 +31,7 @@ export const packageKindSchema = z.enum(["skill", "mcp", "mixed"]);
  * this window doesn't know reads as `local`, the most careful copy, rather
  * than dropping the package.
  */
-export const trustTierSchema = z.enum(["internal-remote", "external-remote", "local"]).catch("local");
+export const trustTierSchema = z.enum(TRUST_TIERS).catch("local");
 export const targetIdSchema = z.enum(["github-copilot", "cursor", "claude-code", "claude-desktop", "opencode", "pi", "codex", "chatgpt", "grok-build"]);
 export const agentProfileSchema = z
   .object({
@@ -267,7 +268,7 @@ export const mcpTestReportSchema = z
  * A command rejects with a typed error the backend classifies. The kind says
  * what the app can do about it on its own.
  */
-export const ipcErrorKindSchema = z.enum(["offline", "locked", "retryable", "needsUser", "bug"]);
+export const ipcErrorKindSchema = z.enum(IPC_ERROR_KINDS);
 export const ipcErrorSchema = z.object({ kind: ipcErrorKindSchema, message: text, detail: text.optional() }).readonly();
 export const scheduledSyncSchema = z.union([z.object({ kind: z.literal("updated"), state: appStateSchema }).readonly(), z.object({ kind: z.literal("failed"), error: ipcErrorSchema }).readonly()]);
 /** The `state-changed` event's payload: `state.db`'s new revision. */
@@ -279,29 +280,34 @@ export const unitSchema = z.null();
 export const deepLinkSchema = z.object({ kind: z.enum(["install", "open"]), namespace: text, id: text, component: text.nullable() }).readonly();
 export const pendingLinkSchema = deepLinkSchema.nullable();
 
-export type AppState = z.infer<typeof appStateSchema>;
-export type CatalogItem = z.infer<typeof itemSchema>;
-export type CatalogComponent = CatalogItem["components"][number];
-export type Connector = z.infer<typeof connectorSchema>;
-export type EnvVar = z.infer<typeof envVarSchema>;
-export type TrustTier = z.infer<typeof trustTierSchema>;
-export type PackageKind = z.infer<typeof packageKindSchema>;
-export type MarketplaceNotification = z.infer<typeof notificationSchema>;
-export type ItemStatus = z.infer<typeof itemStatusSchema>;
-export type IpcErrorKind = z.infer<typeof ipcErrorKindSchema>;
-export type Connectivity = z.infer<typeof connectivitySchema>;
-export type OperationOutcome = z.infer<typeof operationOutcomeSchema>;
-export type BulkAction = z.infer<typeof bulkActionSchema>;
-export type BulkPlanEntry = z.infer<typeof bulkPlanEntrySchema>;
-export type BulkResult = z.infer<typeof bulkResultSchema>;
-export type AgentProfile = z.infer<typeof agentProfileSchema>;
-export type TargetId = z.infer<typeof targetIdSchema>;
-export type AppIdentity = z.infer<typeof identitySchema>;
-export type BundleState = z.infer<typeof bundleStateSchema>;
-export type StarterKit = z.infer<typeof starterKitSchema>;
-export type DeepLink = z.infer<typeof deepLinkSchema>;
-export type CheckStatus = z.infer<typeof checkStatusSchema>;
-export type PreflightCheck = z.infer<typeof preflightCheckSchema>;
-export type PreflightReport = z.infer<typeof preflightReportSchema>;
-export type CoworkSummary = z.infer<typeof coworkSummarySchema>;
-export type McpTestReport = z.infer<typeof mcpTestReportSchema>;
+export type {
+  AgentProfile,
+  AppIdentity,
+  AppState,
+  BulkAction,
+  BulkPlanEntry,
+  BulkResult,
+  BundleState,
+  CatalogComponent,
+  CatalogItem,
+  CheckStatus,
+  Connectivity,
+  Connector,
+  CoworkSummary,
+  DeepLink,
+  EnvVar,
+  IpcError,
+  IpcErrorKind,
+  ItemsPlan,
+  ItemStatus,
+  MarketplaceNotification,
+  McpTestReport,
+  OperationOutcome,
+  PackageKind,
+  PreflightCheck,
+  PreflightReport,
+  ScheduledSync,
+  StarterKit,
+  TargetId,
+  TrustTier
+} from "./types";

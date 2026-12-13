@@ -1,4 +1,4 @@
-import type { AppState, PreflightCheck } from "../ipc/schemas";
+import type { AppState, PreflightCheck } from "../ipc/types";
 
 export function formatEpoch(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString();

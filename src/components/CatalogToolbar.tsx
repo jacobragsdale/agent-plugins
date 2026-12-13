@@ -1,9 +1,15 @@
 import type { JSX, ReactNode } from "react";
-import { Badge, Button, Select, Spinner, Tabs, Text, TextField, VisuallyHidden } from "@radix-ui/themes";
-import type { PreflightCheck } from "../ipc/schemas";
+import type { PreflightCheck } from "../ipc/types";
 import type { CardSort } from "../lib/feed";
 import { TABS } from "../lib/tabs";
 import type { CatalogTab } from "../lib/tabs";
+import { Badge, Button, Select, Spinner, TabsList, TabsTrigger, Text, TextField, VisuallyHidden } from "./ui";
+import type { SelectOption } from "./ui";
+
+const SORT_OPTIONS: readonly SelectOption<CardSort>[] = [
+  { value: "used", label: "Most used" },
+  { value: "name", label: "By name" }
+];
 
 export function StatusButton({ problems, disabled, onClick }: Readonly<{ problems: readonly PreflightCheck[]; disabled: boolean; onClick: () => void }>): JSX.Element {
   const problem = problems.at(0) ?? null;
@@ -27,29 +33,15 @@ function statusButtonLabel(problems: readonly PreflightCheck[]): string {
 
 /** The order of cards inside a space and of search ties. */
 export function SortSelect({ sort, onSortChange }: Readonly<{ sort: CardSort; onSortChange: (sort: CardSort) => void }>): JSX.Element {
-  return (
-    <Select.Root
-      size="1"
-      value={sort}
-      onValueChange={(value) => {
-        onSortChange(value === "name" ? "name" : "used");
-      }}
-    >
-      <Select.Trigger aria-label="Sort" />
-      <Select.Content>
-        <Select.Item value="used">Most used</Select.Item>
-        <Select.Item value="name">By name</Select.Item>
-      </Select.Content>
-    </Select.Root>
-  );
+  return <Select label="Sort" value={sort} options={SORT_OPTIONS} onValueChange={onSortChange} />;
 }
 
 /** Installed, Skills, MCP Servers, Bundles. Installed's badge counts what needs attention; the others count what they list. */
 export function CatalogTabs({ badges }: Readonly<{ badges: Readonly<Record<CatalogTab, number>> }>): JSX.Element {
   return (
-    <Tabs.List className="catalog-tabs" aria-label="Sections">
+    <TabsList className="catalog-tabs" label="Sections">
       {TABS.map(({ value, label }) => (
-        <Tabs.Trigger key={value} value={value}>
+        <TabsTrigger key={value} value={value}>
           {label}
           {badges[value] === 0 ? null : value === "installed" ? (
             <Badge className="tab-badge" color="amber" variant="solid" title="Updates and packages that need attention">
@@ -60,9 +52,9 @@ export function CatalogTabs({ badges }: Readonly<{ badges: Readonly<Record<Catal
               {String(badges[value])}
             </Text>
           )}
-        </Tabs.Trigger>
+        </TabsTrigger>
       ))}
-    </Tabs.List>
+    </TabsList>
   );
 }
 
@@ -77,7 +69,7 @@ export function CatalogToolbar({
       <VisuallyHidden>
         <label htmlFor="package-search">Search skills, MCP servers, and bundles</label>
       </VisuallyHidden>
-      <TextField.Root
+      <TextField
         id="package-search"
         type="search"
         className="search-field"

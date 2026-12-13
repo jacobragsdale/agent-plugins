@@ -1,9 +1,9 @@
 import { memo, useState } from "react";
 import type { JSX } from "react";
-import { Badge, Button, Card, DropdownMenu, Heading, Text } from "@radix-ui/themes";
+import { Badge, Button, Card, DropdownMenu, DropdownMenuItem, Heading, Text } from "./ui";
 import { toAppError } from "../ipc/client";
 import type { AppError } from "../ipc/client";
-import type { BulkAction, BundleState, CatalogItem } from "../ipc/schemas";
+import type { BulkAction, BundleState, CatalogItem } from "../ipc/types";
 import { bundleSummary, cardDomId } from "../lib/marketplace";
 import type { BundleSummary } from "../lib/marketplace";
 import type { LabeledBundle } from "../lib/onboarding";
@@ -98,34 +98,26 @@ export const BundleCard = memo(function BundleCard({
           >
             {primary.label}
           </Button>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger disabled={busy}>
-              <Button variant="soft" color="gray" aria-label={`More for ${bundle.name}`}>
-                More
-                <DropdownMenu.TriggerIcon />
-              </Button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content>
-              {onOpenPortal === null ? null : (
-                <DropdownMenu.Item
-                  onSelect={() => {
-                    onOpenPortal(bundle);
-                  }}
-                >
-                  Open in portal
-                </DropdownMenu.Item>
-              )}
-              <DropdownMenu.Item
+          <DropdownMenu label="More" ariaLabel={`More for ${bundle.name}`} disabled={busy}>
+            {onOpenPortal === null ? null : (
+              <DropdownMenuItem
                 onSelect={() => {
-                  actions.onExport(bundle).catch((reason: unknown) => {
-                    onError(toAppError(reason));
-                  });
+                  onOpenPortal(bundle);
                 }}
               >
-                Export for Claude Cowork…
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+                Open in portal
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              onSelect={() => {
+                actions.onExport(bundle).catch((reason: unknown) => {
+                  onError(toAppError(reason));
+                });
+              }}
+            >
+              Export for Claude Cowork…
+            </DropdownMenuItem>
+          </DropdownMenu>
         </div>
       </div>
       <details

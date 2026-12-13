@@ -1,6 +1,6 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
 import type { AppError } from "../ipc/client";
-import type { AgentProfile, AppState, CatalogItem, ItemStatus, OperationOutcome } from "../ipc/schemas";
+import type { AgentProfile, AppState, CatalogItem, ItemStatus, OperationOutcome } from "../ipc/types";
 import type { InfoNotice } from "../components/Notice";
 import { usageLines } from "./marketplace";
 

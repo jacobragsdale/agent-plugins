@@ -1,8 +1,8 @@
 import { createContext, memo, useContext, useState, type JSX } from "react";
-import { Badge, Button, Card, DropdownMenu, Heading, Text } from "@radix-ui/themes";
+import { Badge, badgeClassName, Button, Card, DropdownMenu, DropdownMenuItem, Heading, Text } from "./ui";
 import { toAppError } from "../ipc/client";
 import type { AppError } from "../ipc/client";
-import type { CatalogComponent, CatalogItem, Connector, PackageKind } from "../ipc/schemas";
+import type { CatalogComponent, CatalogItem, Connector, PackageKind } from "../ipc/types";
 import { cardDomId, isInstalled, listPhrase, partCounts, unusableReason } from "../lib/marketplace";
 import { missingRequired, strictestTier, testableConnectors, trustCopy } from "../lib/mcp";
 import { componentLabel, primaryActionColor, primaryActionLabel, statusColor, statusLabel } from "../lib/status";
@@ -238,7 +238,7 @@ function MetaLine({ item }: Readonly<{ item: CatalogItem }>): JSX.Element | null
         {parts.join(" · ")}
       </Text>
       {item.tags.map((tag) => (
-        <Badge key={tag} color="gray" variant="outline" size="1">
+        <Badge key={tag} color="gray" variant="outline">
           {tag}
         </Badge>
       ))}
@@ -311,96 +311,86 @@ function MoreMenu({ item, extras, disabled, run }: Readonly<{ item: CatalogItem;
   const choices = menuChoices(item, extras);
   const { soleConnector, pin } = choices;
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger disabled={disabled}>
-        <Button variant="soft" color="gray" aria-label={`More for ${item.name}`}>
-          More
-          <DropdownMenu.TriggerIcon />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Content>
-        {choices.details ? (
-          <DropdownMenu.Item
-            onSelect={() => {
-              extras.onDetails?.(item);
-            }}
-          >
-            Open in portal
-          </DropdownMenu.Item>
-        ) : null}
-        <DropdownMenu.Item
+    <DropdownMenu label="More" ariaLabel={`More for ${item.name}`} disabled={disabled}>
+      {choices.details ? (
+        <DropdownMenuItem
           onSelect={() => {
-            run(extras.onExport(item));
+            extras.onDetails?.(item);
           }}
         >
-          Export for Claude Cowork…
-        </DropdownMenu.Item>
-        {choices.tests.map((connector) => (
-          <DropdownMenu.Item
-            key={connector.componentId}
-            onSelect={() => {
-              run(extras.onTest(item, connector));
-            }}
-          >
-            Test connection
-          </DropdownMenu.Item>
-        ))}
-        {choices.settings ? (
-          <DropdownMenu.Item
-            onSelect={() => {
-              extras.onSettings(item);
-            }}
-          >
-            MCP server settings…
-          </DropdownMenu.Item>
-        ) : null}
-        {soleConnector === null ? null : (
-          <DropdownMenu.Item
-            onSelect={() => {
-              extras.onApps(item, soleConnector);
-            }}
-          >
-            Choose apps…
-          </DropdownMenu.Item>
-        )}
-        {pin === null ? null : (
-          <DropdownMenu.Item
-            onSelect={() => {
-              run(extras.onPin(item, pin));
-            }}
-          >
-            Pin at {pin}
-          </DropdownMenu.Item>
-        )}
-        {choices.unpin ? (
-          <DropdownMenu.Item
-            onSelect={() => {
-              run(extras.onPin(item, null));
-            }}
-          >
-            Unpin and follow updates
-          </DropdownMenu.Item>
-        ) : null}
-      </DropdownMenu.Content>
-    </DropdownMenu.Root>
+          Open in portal
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuItem
+        onSelect={() => {
+          run(extras.onExport(item));
+        }}
+      >
+        Export for Claude Cowork…
+      </DropdownMenuItem>
+      {choices.tests.map((connector) => (
+        <DropdownMenuItem
+          key={connector.componentId}
+          onSelect={() => {
+            run(extras.onTest(item, connector));
+          }}
+        >
+          Test connection
+        </DropdownMenuItem>
+      ))}
+      {choices.settings ? (
+        <DropdownMenuItem
+          onSelect={() => {
+            extras.onSettings(item);
+          }}
+        >
+          MCP server settings…
+        </DropdownMenuItem>
+      ) : null}
+      {soleConnector === null ? null : (
+        <DropdownMenuItem
+          onSelect={() => {
+            extras.onApps(item, soleConnector);
+          }}
+        >
+          Choose apps…
+        </DropdownMenuItem>
+      )}
+      {pin === null ? null : (
+        <DropdownMenuItem
+          onSelect={() => {
+            run(extras.onPin(item, pin));
+          }}
+        >
+          Pin at {pin}
+        </DropdownMenuItem>
+      )}
+      {choices.unpin ? (
+        <DropdownMenuItem
+          onSelect={() => {
+            run(extras.onPin(item, null));
+          }}
+        >
+          Unpin and follow updates
+        </DropdownMenuItem>
+      ) : null}
+    </DropdownMenu>
   );
 }
 
 /** Whether a skill runs only when asked. Clicking flips it and reinstalls the skill with the new setting. */
 function ManualInvocationToggle({ manual, disabled, onToggle }: Readonly<{ manual: boolean; disabled: boolean; onToggle: () => void }>): JSX.Element {
   return (
-    <Badge asChild color={manual ? "blue" : "gray"} variant={manual ? "soft" : "outline"}>
-      <button
-        type="button"
-        className="manual-invocation-toggle"
-        aria-pressed={manual}
-        disabled={disabled}
-        title={manual ? "Click to let the AI use this on its own." : "Click to use this only when you ask for it."}
-        onClick={onToggle}
-      >
-        {manual ? "Only when you ask" : "Used automatically"}
-      </button>
-    </Badge>
+    <button
+      type="button"
+      className={`${badgeClassName(manual ? "blue" : "gray", manual ? "soft" : "outline")} manual-invocation-toggle`}
+      aria-pressed={manual}
+      disabled={disabled}
+      title={manual ? "Click to let the AI use this on its own." : "Click to use this only when you ask for it."}
+      onClick={onToggle}
+    >
+      {manual ? "Only when you ask" : "Used automatically"}
+    </button>
   );
 }
 

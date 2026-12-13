@@ -1,6 +1,5 @@
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { Badge, Button, Callout, Heading, Spinner, Tabs, Text } from "@radix-ui/themes";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, save } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -21,24 +20,42 @@ import { ErrorMessage, Notices, OfflineBanner } from "./components/Notice";
 import type { InfoNotice } from "./components/Notice";
 import { diagnosticsFailure, diagnosticsResult, SystemStatusDialog } from "./components/SystemStatusDialog";
 import type { DiagnosticsResult } from "./components/SystemStatusDialog";
-import { DEEP_LINK_EVENT, errorResponse, explainAfterRetry, invokeParsed, SCHEDULED_SYNC_EVENT, STATE_CHANGED_EVENT, toAppError, withRetry } from "./ipc/client";
-import type { AppError } from "./ipc/client";
+import { Badge, Button, Callout, Heading, Spinner, TabsContent, TabsRoot, Text } from "./components/ui";
 import {
-  appStateSchema,
-  bulkResultSchema,
-  cachedStateSchema,
-  coworkSummarySchema,
-  itemsPlanSchema,
-  mcpTestReportSchema,
-  operationOutcomeSchema,
-  pendingLinkSchema,
-  preflightReportSchema,
-  scheduledSyncSchema,
-  stateRevisionSchema,
-  unitSchema
-} from "./ipc/schemas";
-import type { AppIdentity, AppState, BulkAction, BulkPlanEntry, BulkResult, BundleState, CatalogItem, Connector, DeepLink, PreflightCheck } from "./ipc/schemas";
+  DEEP_LINK_EVENT,
+  errorResponse,
+  explainAfterRetry,
+  invokeOutcome,
+  invokeTyped,
+  isScheduledSync,
+  isStateRevision,
+  loadCachedState,
+  normalizeState,
+  SCHEDULED_SYNC_EVENT,
+  STATE_CHANGED_EVENT,
+  syncState,
+  toAppError,
+  withRetry
+} from "./ipc/client";
+import type { AppError } from "./ipc/client";
+import type {
+  AppIdentity,
+  AppState,
+  BulkAction,
+  BulkPlanEntry,
+  BulkResult,
+  BundleState,
+  CatalogItem,
+  Connector,
+  CoworkSummary,
+  DeepLink,
+  ItemsPlan,
+  McpTestReport,
+  PreflightCheck,
+  PreflightReport
+} from "./ipc/types";
 import { missingLinkText } from "./lib/connectivity";
+import { catalogItemsEqual } from "./lib/equality";
 import type { CatalogBody } from "./lib/connectivity";
 import { RESULT_PAGE, SPACE_PAGE } from "./lib/feed";
 import type { CardSort } from "./lib/feed";
@@ -75,6 +92,12 @@ type ShownError = AppError & Readonly<{ fromSync: boolean }>;
 const SYNC_FAILED = "Couldn't check for updates.";
 const LOAD_FAILED = "Couldn't load your skills.";
 const BACKUP_LEAD = "The files that were there before were backed up to";
+/**
+ * How long a window that opened on its saved catalog waits before checking
+ * the marketplace, so the sync and its diagnostics don't compete with the
+ * first paint. A first run with nothing saved checks at once.
+ */
+export const STARTUP_SYNC_DELAY_MILLIS = 1500;
 
 function fromAction(error: AppError): ShownError {
   return { ...error, fromSync: false };
@@ -117,7 +140,7 @@ function withUnchangedItems(current: AppState | null, next: AppState): AppState 
   const before = new Map(current.items.map((item) => [item.id, item]));
   const items = next.items.map((item) => {
     const old = before.get(item.id);
-    return old !== undefined && JSON.stringify(old) === JSON.stringify(item) ? old : item;
+    return old !== undefined && catalogItemsEqual(old, item) ? old : item;
   });
   return { ...next, items };
 }
@@ -183,11 +206,13 @@ export default function App(): JSX.Element {
     });
   }, []);
 
-  const loadCached = useCallback(async (): Promise<void> => {
-    const cached = await invokeParsed("load_cached_manifest_state", cachedStateSchema);
+  /** Shows the saved state; false when there is none yet. */
+  const loadCached = useCallback(async (): Promise<boolean> => {
+    const cached = await loadCachedState();
     if (cached !== null) {
       applyState(cached);
     }
+    return cached !== null;
   }, [applyState]);
 
   /** A sync's own result: its state, and the end of any sync error or offline guess it leaves behind. */
@@ -213,7 +238,7 @@ export default function App(): JSX.Element {
   const synchronize = useCallback(async (): Promise<void> => {
     setSyncing(true);
     try {
-      applySynced(await invokeParsed("sync_manifest_state", appStateSchema));
+      applySynced(await syncState());
     } catch (reason) {
       showSyncError(toAppError(reason, SYNC_FAILED));
     } finally {
@@ -267,7 +292,7 @@ export default function App(): JSX.Element {
       if (target === null) {
         setSyncing(true);
         try {
-          latest = await invokeParsed("sync_manifest_state", appStateSchema);
+          latest = await syncState();
         } finally {
           setSyncing(false);
         }
@@ -290,7 +315,7 @@ export default function App(): JSX.Element {
   );
 
   const takePendingLink = useCallback(async (): Promise<void> => {
-    const link = await invokeParsed("take_pending_link", pendingLinkSchema);
+    const link = await invokeTyped<DeepLink | null>("take_pending_link");
     if (link !== null) {
       await openLink(link);
     }
@@ -348,22 +373,22 @@ export default function App(): JSX.Element {
       if (disposed) {
         return;
       }
-      const scheduled = scheduledSyncSchema.safeParse(event.payload);
-      if (!scheduled.success) {
-        showSyncError(toAppError(scheduled.error, SYNC_FAILED));
-      } else if (scheduled.data.kind === "updated") {
-        applySynced(scheduled.data.state);
+      const scheduled = event.payload;
+      if (!isScheduledSync(scheduled)) {
+        showSyncError(toAppError(new Error("Agent Plugins received an update it could not read."), SYNC_FAILED));
+      } else if (scheduled.kind === "updated") {
+        applySynced(normalizeState(scheduled.state));
       } else {
-        showSyncError(toAppError(scheduled.data.error, SYNC_FAILED));
+        showSyncError(toAppError(scheduled.error, SYNC_FAILED));
       }
     })
       .then(keep)
       .catch(listenFailed);
     // The CLI, a sync, or this window changed state.db: reload the saved state when it is newer than what is shown.
     listen<unknown>(STATE_CHANGED_EVENT, (event) => {
-      const revision = stateRevisionSchema.safeParse(event.payload);
+      const revision = event.payload;
       const shown = stateRef.current?.stateRevision ?? -1;
-      if (disposed || !revision.success || revision.data <= shown) {
+      if (disposed || !isStateRevision(revision) || revision <= shown) {
         return;
       }
       loadCached().catch((reason: unknown) => {
@@ -372,13 +397,33 @@ export default function App(): JSX.Element {
     })
       .then(keep)
       .catch(listenFailed);
+    let startupSync: number | undefined;
+    const syncNow = (): void => {
+      startupSync = undefined;
+      synchronize().catch((reason: unknown) => {
+        if (!disposed) {
+          showSyncError(toAppError(reason, SYNC_FAILED));
+        }
+      });
+    };
     loadCached()
       .catch((reason: unknown) => {
         if (!disposed) {
           showSyncError(toAppError(reason, LOAD_FAILED));
         }
+        return false;
       })
-      .then(() => (disposed ? undefined : synchronize()))
+      .then((shown) => {
+        if (disposed) {
+          return;
+        }
+        // The saved catalog paints first; the check follows once the window has settled.
+        if (shown) {
+          startupSync = window.setTimeout(syncNow, STARTUP_SYNC_DELAY_MILLIS);
+        } else {
+          syncNow();
+        }
+      })
       .catch((reason: unknown) => {
         if (!disposed) {
           showSyncError(toAppError(reason, SYNC_FAILED));
@@ -386,6 +431,7 @@ export default function App(): JSX.Element {
       });
     return () => {
       disposed = true;
+      window.clearTimeout(startupSync);
       for (const stop of stops) {
         stop();
       }
@@ -424,7 +470,7 @@ export default function App(): JSX.Element {
     setPreflightRunning(true);
     setDiagnostics(null);
     try {
-      const report = await invokeParsed("run_preflight", preflightReportSchema);
+      const report = await invokeTyped<PreflightReport>("run_preflight");
       // The run rewrites the identity and preflight caches, so reload before pinning the report.
       await loadCached();
       setState((current) => (current === null ? current : { ...current, preflight: report }));
@@ -531,7 +577,7 @@ export default function App(): JSX.Element {
       }
       // What the dialog showed: the backend asks again if the package changed since.
       const shown = plan.trustApproved ? shownDigests([item]) : null;
-      const outcome = await retrying(() => invokeParsed(plan.command, operationOutcomeSchema, itemCommandArgs(item, componentId, { trustApproved: plan.trustApproved, shown })));
+      const outcome = await retrying(() => invokeOutcome(plan.command, itemCommandArgs(item, componentId, { trustApproved: plan.trustApproved, shown })));
       const notice = plan.command === "uninstall_item" ? uninstalledNotice(item, componentId, plan.backupLead, outcome) : installedNotice(item, componentId, state?.agentProfiles ?? [], plan, outcome);
       if (notice !== null) {
         setInfo(notice);
@@ -548,7 +594,7 @@ export default function App(): JSX.Element {
 
   async function changeManualInvocation(item: CatalogItem, manual: boolean, componentId?: string): Promise<void> {
     await onCard(item, `Couldn't change how ${item.name} is used.`, async () => {
-      const outcome = await retrying(() => invokeParsed("set_manual_invocation", operationOutcomeSchema, itemCommandArgs(item, componentId, { manual })));
+      const outcome = await retrying(() => invokeOutcome("set_manual_invocation", itemCommandArgs(item, componentId, { manual })));
       const notice = outcomeNotice(BACKUP_LEAD, outcome);
       if (notice !== null) {
         setInfo(notice);
@@ -583,7 +629,7 @@ export default function App(): JSX.Element {
       return false;
     }
     if (Object.keys(settings).length > 0) {
-      await invokeParsed("save_connector_settings", unitSchema, { values: settings });
+      await invokeTyped<null>("save_connector_settings", { values: settings });
     }
     return true;
   }
@@ -594,7 +640,7 @@ export default function App(): JSX.Element {
       return;
     }
     try {
-      await invokeParsed("save_connector_settings", unitSchema, { values: settings });
+      await invokeTyped<null>("save_connector_settings", { values: settings });
       setInfo(infoText(`Saved. Quit and reopen your AI apps so ${item.name} picks up the change.`));
     } catch (reason) {
       showActionError(toAppError(reason, "Couldn't save the MCP server settings."));
@@ -621,14 +667,14 @@ export default function App(): JSX.Element {
   /** Pins the installed version so background updates leave it, or with null follows the marketplace again. */
   async function pin(item: CatalogItem, version: string | null): Promise<void> {
     await onCard(item, `Couldn't change the version of ${item.name}.`, async () => {
-      const outcome = await retrying(() => invokeParsed("set_pin", operationOutcomeSchema, { id: item.id, version, trustApproved: false, shown: null }));
+      const outcome = await retrying(() => invokeOutcome("set_pin", { id: item.id, version, trustApproved: false, shown: null }));
       setInfo(outcomeNotice(BACKUP_LEAD, outcome) ?? infoText(version === null ? `${item.name} follows the marketplace again.` : `${item.name} stays at ${version} until you unpin it.`));
     });
   }
 
   async function testConnection(item: CatalogItem, connector: Connector): Promise<void> {
     await onCard(item, `Couldn't test ${connector.name}.`, async () => {
-      const report = await invokeParsed("test_mcp_connection", mcpTestReportSchema, { server: serverRef(item, connector) });
+      const report = await invokeTyped<McpTestReport>("test_mcp_connection", { server: serverRef(item, connector) });
       const summary = testSummary(connector.name, report);
       setInfo(infoText(summary.text, !summary.ok));
     });
@@ -642,7 +688,7 @@ export default function App(): JSX.Element {
     }
     setError(null);
     try {
-      const summary = await invokeParsed("export_cowork", coworkSummarySchema, { id, outPath });
+      const summary = await invokeTyped<CoworkSummary>("export_cowork", { id, outPath });
       const servers = summary.mcpServers.length === 0 ? "" : ` and ${String(summary.mcpServers.length)} MCP server${summary.mcpServers.length === 1 ? "" : "s"}`;
       setInfo({
         text: `Exported ${name} with ${String(summary.skills.length)} skill${summary.skills.length === 1 ? "" : "s"}${servers}. In Claude, open Customize, then Plugins, and upload ${summary.path}.`,
@@ -670,7 +716,7 @@ export default function App(): JSX.Element {
       return;
     }
     await onCard(item, `Couldn't uninstall ${item.name}.`, async () => {
-      await retrying(() => invokeParsed("uninstall_item", operationOutcomeSchema, itemCommandArgs(item, undefined, {})));
+      await retrying(() => invokeOutcome("uninstall_item", itemCommandArgs(item, undefined, {})));
       setInfo(infoText(`Switched from ${item.name} to ${replacement.name}.`));
     });
   }
@@ -687,9 +733,7 @@ export default function App(): JSX.Element {
       return;
     }
     await onCard(item, `Couldn't change which apps use ${item.name}.`, async () => {
-      const outcome = await retrying(() =>
-        invokeParsed("set_excluded_apps", operationOutcomeSchema, { id: item.id, componentId, excluded, trustApproved: added, shown: added ? shownDigests([item]) : null })
-      );
+      const outcome = await retrying(() => invokeOutcome("set_excluded_apps", { id: item.id, componentId, excluded, trustApproved: added, shown: added ? shownDigests([item]) : null }));
       setInfo(outcomeNotice(BACKUP_LEAD, outcome) ?? infoText(`Saved. Restart the AI apps you changed so they notice.`));
     });
   }
@@ -719,7 +763,7 @@ export default function App(): JSX.Element {
     setInfo(null);
     setBusyBundles((current) => marked(current, bundle.id, action));
     try {
-      const plan = await retrying(() => invokeParsed("plan_items", itemsPlanSchema, { ids, action }));
+      const plan = await retrying(() => invokeTyped<ItemsPlan>("plan_items", { ids, action }));
       const eligible = plan.entries.filter((entry) => entry.willRun);
       if (eligible.length === 0) {
         setInfo(infoText(`Nothing to ${action} in ${bundle.name} right now.`));
@@ -738,7 +782,7 @@ export default function App(): JSX.Element {
       if (approval === null) {
         return;
       }
-      showBatchResult(action, await retrying(() => invokeParsed("run_items", bulkResultSchema, { ids, action, ...approval })), bundle.name);
+      showBatchResult(action, await retrying(() => invokeTyped<BulkResult>("run_items", { ids, action, ...approval })), bundle.name);
     } catch (reason) {
       showActionError(toAppError(reason, `Couldn't ${action} ${bundle.name}.`));
     } finally {
@@ -755,7 +799,7 @@ export default function App(): JSX.Element {
     setError(null);
     setInfo(null);
     try {
-      const result = await invokeParsed("reset_app", bulkResultSchema);
+      const result = await invokeTyped<BulkResult>("reset_app");
       const count = result.completed.length;
       if (result.failures.length > 0) {
         showActionError(failuresError("uninstall", result.failures, items));
@@ -779,7 +823,7 @@ export default function App(): JSX.Element {
       .catch((reason: unknown) => {
         showSyncError(toAppError(reason, LOAD_FAILED));
       })
-      .then(synchronize)
+      .then(() => synchronize())
       .catch((reason: unknown) => {
         showSyncError(toAppError(reason, SYNC_FAILED));
       });
@@ -930,7 +974,7 @@ export default function App(): JSX.Element {
       </div>
       <CatalogMessage text={screen.catalogMessage} />
       <Welcome offer={screen.welcome} items={items} actions={bundleActions} />
-      <Tabs.Root
+      <TabsRoot
         value={tab}
         onValueChange={(value) => {
           setChosenTab(asTab(value));
@@ -949,7 +993,7 @@ export default function App(): JSX.Element {
         >
           <SortSelect sort={sort} onSortChange={setSort} />
         </CatalogToolbar>
-        <Tabs.Content value={tab}>
+        <TabsContent value={tab}>
           <TabBody
             body={screen.body}
             noMatches={screen.noMatches}
@@ -966,57 +1010,61 @@ export default function App(): JSX.Element {
               <CatalogView view={view} items={items} paging={paging} pagingHandlers={pagingHandlers} cards={cardHandlers} bundles={bundleActions} onManageBundles={onManageBundles} />
             </CardExtrasContext.Provider>
           </TabBody>
-        </Tabs.Content>
-      </Tabs.Root>
-      <ApprovalDialog
-        request={approvalRequest}
-        onResolve={answerConnectors}
-        onOpenUrl={(url) => {
-          openUrl(url).catch((reason: unknown) => {
-            showActionError(toAppError(reason, "Couldn't open the link."));
-          });
-        }}
-      />
-      <AppsDialog
-        request={appsRequest}
-        profiles={screen.profiles}
-        onSave={(request, excluded, added) => {
-          settle(saveApps(request, excluded, added));
-        }}
-        onClose={() => {
-          setAppsRequest(null);
-        }}
-      />
-      <SystemStatusDialog
-        open={statusDialogOpen}
-        logPath={screen.logPath}
-        resetting={resetting}
-        onReset={() => {
-          setStatusDialogOpen(false);
-          settle(resetApp());
-        }}
-        onOpenLog={(path) => {
-          revealItemInDir(path).catch((reason: unknown) => {
-            showActionError(toAppError(reason, "Couldn't open the log folder."));
-          });
-        }}
-        report={screen.preflight}
-        identity={identity}
-        marketplaceUrl={screen.marketplaceUrl}
-        profiles={screen.profiles}
-        running={preflightRunning}
-        diagnostics={diagnostics}
-        onOpenChange={(open) => {
-          setStatusDialogOpen(open);
-          if (!open) {
+        </TabsContent>
+      </TabsRoot>
+      {/* Dialogs mount only while open: a closed one costs nothing to render. */}
+      {approvalRequest === null ? null : (
+        <ApprovalDialog
+          request={approvalRequest}
+          onResolve={answerConnectors}
+          onOpenUrl={(url) => {
+            openUrl(url).catch((reason: unknown) => {
+              showActionError(toAppError(reason, "Couldn't open the link."));
+            });
+          }}
+        />
+      )}
+      {appsRequest === null ? null : (
+        <AppsDialog
+          request={appsRequest}
+          profiles={screen.profiles}
+          onSave={(request, excluded, added) => {
+            settle(saveApps(request, excluded, added));
+          }}
+          onClose={() => {
+            setAppsRequest(null);
+          }}
+        />
+      )}
+      {!statusDialogOpen ? null : (
+        <SystemStatusDialog
+          logPath={screen.logPath}
+          resetting={resetting}
+          onReset={() => {
+            setStatusDialogOpen(false);
+            settle(resetApp());
+          }}
+          onOpenLog={(path) => {
+            revealItemInDir(path).catch((reason: unknown) => {
+              showActionError(toAppError(reason, "Couldn't open the log folder."));
+            });
+          }}
+          report={screen.preflight}
+          identity={identity}
+          marketplaceUrl={screen.marketplaceUrl}
+          profiles={screen.profiles}
+          running={preflightRunning}
+          diagnostics={diagnostics}
+          onClose={() => {
+            setStatusDialogOpen(false);
             setDiagnostics(null);
-          }
-        }}
-        onRerun={() => {
-          settle(rerunPreflight());
-        }}
-        onAction={handleStatusAction}
-      />
+          }}
+          onRerun={() => {
+            settle(rerunPreflight());
+          }}
+          onAction={handleStatusAction}
+        />
+      )}
     </main>
   );
 }
@@ -1177,9 +1225,9 @@ function LoadingOrFailed({ error, onRetry }: Readonly<{ error: AppError | null; 
   }
   return (
     <div className="load-failed">
-      <Callout.Root className="app-callout" color="red" role="alert">
+      <Callout className="app-callout" color="red" role="alert">
         <ErrorMessage summary={error.summary} detail={error.detail} />
-      </Callout.Root>
+      </Callout>
       <Button onClick={onRetry}>Try again</Button>
     </div>
   );

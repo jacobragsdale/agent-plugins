@@ -1,12 +1,12 @@
 import type { JSX } from "react";
-import { Button } from "@radix-ui/themes";
-import type { CatalogItem } from "../ipc/schemas";
+import type { CatalogItem } from "../ipc/types";
 import { pagedSpaces } from "../lib/feed";
 import type { TabView } from "../lib/view";
 import { BundleList } from "./Bundles";
 import type { BundleActions } from "./Bundles";
 import { ItemList, SpaceGroup } from "./ItemList";
 import type { CardHandlers } from "./ItemList";
+import { Button } from "./ui";
 
 /** Which spaces are open and how far each list is paged; none of it is saved. */
 export type Paging = Readonly<{

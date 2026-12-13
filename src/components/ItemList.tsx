@@ -1,12 +1,12 @@
 import { memo } from "react";
 import type { JSX } from "react";
-import { Badge, Button, Heading, Text } from "@radix-ui/themes";
 import type { AppError } from "../ipc/client";
-import type { CatalogItem } from "../ipc/schemas";
+import type { CatalogItem } from "../ipc/types";
 import { GROUP_PAGE, groupSummary, page } from "../lib/feed";
 import type { Space } from "../lib/feed";
 import { cardDomId } from "../lib/marketplace";
 import { ItemCard } from "./ItemCard";
+import { Badge, Button, Heading, Text } from "./ui";
 
 /** What every card in a list needs from the window. */
 export type CardHandlers = Readonly<{

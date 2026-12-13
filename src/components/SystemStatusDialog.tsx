@@ -1,8 +1,7 @@
 import type { JSX, ReactNode } from "react";
-import { Button, Dialog, Text } from "@radix-ui/themes";
-import type { AgentProfile, AppIdentity, CheckStatus, PreflightCheck, PreflightReport } from "../ipc/schemas";
+import type { AgentProfile, AppIdentity, CheckStatus, PreflightCheck, PreflightReport } from "../ipc/types";
 import { detectionUnsure } from "../lib/status";
-import { returnFocus } from "../lib/returnFocus";
+import { Button, Dialog, Text } from "./ui";
 
 const GROUP_TITLES: Readonly<Record<string, string>> = { host: "Windows host", auth: "Authentication", server: "Marketplace server", agents: "Agents", dependencies: "Dependencies" };
 
@@ -252,8 +251,8 @@ function checksSummary(report: PreflightReport | null): string {
   return warnings === 0 ? `All checks (${String(total)})` : `All checks (${String(total)}, ${String(warnings)} warning${warnings === 1 ? "" : "s"})`;
 }
 
+/** Mounted only while open. */
 export function SystemStatusDialog({
-  open,
   logPath,
   resetting,
   onReset,
@@ -264,11 +263,10 @@ export function SystemStatusDialog({
   profiles,
   running,
   diagnostics,
-  onOpenChange,
+  onClose,
   onRerun,
   onAction
 }: Readonly<{
-  open: boolean;
   /** The app's log file, when it keeps one. */
   logPath: string | null;
   resetting: boolean;
@@ -280,76 +278,70 @@ export function SystemStatusDialog({
   profiles: readonly AgentProfile[];
   running: boolean;
   diagnostics: DiagnosticsResult | null;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
   onRerun: () => void;
   onAction: (action: string) => void;
 }>): JSX.Element {
   const ran = report === null ? "not run yet" : new Date(report.startedAtEpochSeconds * 1000).toLocaleString();
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content maxWidth="640px" {...returnFocus}>
-        <Dialog.Title>System status</Dialog.Title>
-        <Dialog.Description size="2">{headline(report, seriousProblems(report))}</Dialog.Description>
-        <StatusSummary report={report} identity={identity} marketplaceUrl={marketplaceUrl} profiles={profiles} onAction={onAction} />
-        <details className="status-details">
-          <summary>Agent details</summary>
-          <AgentDetails profiles={profiles} />
-        </details>
-        <details className="status-details">
-          <summary>{checksSummary(report)}</summary>
-          <CheckList report={report} onAction={onAction} />
-        </details>
-        <details className="status-details">
-          <summary>Advanced</summary>
-          <div className="status-advanced">
-            <Text as="p" color="gray" size="1">
-              Reset uninstalls everything Agent Plugins installed and clears its data on this computer. Edited managed skills are backed up first.
-            </Text>
-            <div className="status-footer-actions">
-              {logPath === null ? null : (
-                <Button
-                  size="1"
-                  variant="soft"
-                  onClick={() => {
-                    onOpenLog(logPath);
-                  }}
-                >
-                  Open log
-                </Button>
-              )}
-              <Button size="1" variant="soft" color="red" loading={resetting} disabled={resetting} onClick={onReset}>
-                Reset…
-              </Button>
-            </div>
-          </div>
-        </details>
-        <div className="dialog-actions status-footer">
-          <div className="status-footer-meta">
-            <Text color="gray" size="1">
-              Last checked {ran}
-            </Text>
-            {running ? (
-              <Text color="gray" size="1">
-                Running checks…
-              </Text>
-            ) : null}
-            {running || diagnostics === null ? null : (
-              <Text color={diagnostics.tone} size="1">
-                {diagnostics.message}
-              </Text>
-            )}
-          </div>
+    <Dialog maxWidth={640} title="System status" description={headline(report, seriousProblems(report))} onClose={onClose}>
+      <StatusSummary report={report} identity={identity} marketplaceUrl={marketplaceUrl} profiles={profiles} onAction={onAction} />
+      <details className="status-details">
+        <summary>Agent details</summary>
+        <AgentDetails profiles={profiles} />
+      </details>
+      <details className="status-details">
+        <summary>{checksSummary(report)}</summary>
+        <CheckList report={report} onAction={onAction} />
+      </details>
+      <details className="status-details">
+        <summary>Advanced</summary>
+        <div className="status-advanced">
+          <Text as="p" color="gray" size="1">
+            Reset uninstalls everything Agent Plugins installed and clears its data on this computer. Edited managed skills are backed up first.
+          </Text>
           <div className="status-footer-actions">
-            <Button variant="soft" loading={running} disabled={running} onClick={onRerun}>
-              Run diagnostics
+            {logPath === null ? null : (
+              <Button
+                size="1"
+                variant="soft"
+                onClick={() => {
+                  onOpenLog(logPath);
+                }}
+              >
+                Open log
+              </Button>
+            )}
+            <Button size="1" variant="soft" color="red" loading={resetting} disabled={resetting} onClick={onReset}>
+              Reset…
             </Button>
-            <Dialog.Close>
-              <Button>Close</Button>
-            </Dialog.Close>
           </div>
         </div>
-      </Dialog.Content>
-    </Dialog.Root>
+      </details>
+      <div className="dialog-actions status-footer">
+        <div className="status-footer-meta">
+          <Text color="gray" size="1">
+            Last checked {ran}
+          </Text>
+          {running ? (
+            <Text color="gray" size="1">
+              Running checks…
+            </Text>
+          ) : null}
+          {running || diagnostics === null ? null : (
+            <Text color={diagnostics.tone} size="1">
+              {diagnostics.message}
+            </Text>
+          )}
+        </div>
+        <div className="status-footer-actions">
+          <Button variant="soft" loading={running} disabled={running} onClick={onRerun}>
+            Run diagnostics
+          </Button>
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

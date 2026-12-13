@@ -1,4 +1,4 @@
-import type { AppIdentity, CatalogItem, ItemStatus } from "../ipc/schemas";
+import type { AppIdentity, CatalogItem, ItemStatus } from "../ipc/types";
 import { isInstalled } from "./marketplace";
 
 /**

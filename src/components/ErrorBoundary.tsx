@@ -1,7 +1,7 @@
 import { Component } from "react";
 import type { ErrorInfo, JSX, ReactNode } from "react";
-import { Button, Callout, Heading, Text } from "@radix-ui/themes";
 import { ErrorMessage } from "./Notice";
+import { Button, Callout, Heading, Text } from "./ui";
 
 type BoundaryState = Readonly<{ failure: string | null }>;
 
@@ -35,9 +35,9 @@ function CrashPanel({ detail }: Readonly<{ detail: string }>): JSX.Element {
         <Text as="p" color="gray">
           This window hit a problem it could not recover from. Your installed packages are not affected. Reload to continue.
         </Text>
-        <Callout.Root className="app-callout" color="red">
+        <Callout className="app-callout" color="red">
           <ErrorMessage summary="The window stopped working." detail={detail} />
-        </Callout.Root>
+        </Callout>
         <Button
           onClick={() => {
             window.location.reload();

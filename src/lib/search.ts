@@ -1,4 +1,4 @@
-import type { CatalogItem } from "../ipc/schemas";
+import type { CatalogItem } from "../ipc/types";
 import type { SpaceTier } from "./feed";
 
 /** One package with its fields already normalized, plus its space's tier. Built once per state, not per keystroke. */

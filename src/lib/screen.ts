@@ -1,5 +1,5 @@
 import type { AppError } from "../ipc/client";
-import type { AgentProfile, AppIdentity, AppState, CatalogItem, PreflightCheck, PreflightReport } from "../ipc/schemas";
+import type { AgentProfile, AppIdentity, AppState, CatalogItem, PreflightCheck, PreflightReport } from "../ipc/types";
 import { seriousProblems } from "../components/SystemStatusDialog";
 import { catalogBody, headerProblems, isChecking, isOffline, lastCheckedLabel, noMatchesText, offlineBanner } from "./connectivity";
 import type { CatalogBody } from "./connectivity";

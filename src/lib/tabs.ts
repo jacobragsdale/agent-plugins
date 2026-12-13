@@ -1,4 +1,4 @@
-import type { BundleState, CatalogItem } from "../ipc/schemas";
+import type { BundleState, CatalogItem } from "../ipc/types";
 import { isInstalled } from "./marketplace";
 import { missingRequired } from "./mcp";
 

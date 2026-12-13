@@ -1,7 +1,7 @@
 import type { JSX, ReactNode } from "react";
-import { Button, Callout } from "@radix-ui/themes";
 import type { AppError } from "../ipc/client";
 import type { ReportNotice } from "../lib/status";
+import { Button, Callout, CalloutText } from "./ui";
 
 /**
  * Something the person should know that is not a failure: where a backup
@@ -14,7 +14,7 @@ export type InfoNotice = Readonly<{ text: string; folder: string | null; caution
 export function ErrorMessage({ summary, detail }: Readonly<{ summary: string; detail: string | null }>): JSX.Element {
   return (
     <div className="notice-copy">
-      <Callout.Text>{summary}</Callout.Text>
+      <CalloutText>{summary}</CalloutText>
       {detail === null ? null : (
         <details className="error-details">
           <summary>Details</summary>
@@ -27,12 +27,12 @@ export function ErrorMessage({ summary, detail }: Readonly<{ summary: string; de
 
 function NoticeCallout({ color, role, children, actions }: Readonly<{ color: "red" | "amber" | "blue" | "green"; role: "alert" | "status"; children: ReactNode; actions: ReactNode }>): JSX.Element {
   return (
-    <Callout.Root className="app-callout" color={color} role={role}>
+    <Callout className="app-callout" color={color} role={role}>
       <div className="callout-content">
         {children}
         <div className="callout-actions">{actions}</div>
       </div>
-    </Callout.Root>
+    </Callout>
   );
 }
 
@@ -97,7 +97,7 @@ export function Notices({
             </>
           }
         >
-          <Callout.Text>{info.text}</Callout.Text>
+          <CalloutText>{info.text}</CalloutText>
         </NoticeCallout>
       )}
       {report === null ? null : (
@@ -111,7 +111,7 @@ export function Notices({
             </>
           }
         >
-          <Callout.Text>{report.text}</Callout.Text>
+          <CalloutText>{report.text}</CalloutText>
         </NoticeCallout>
       )}
     </>
@@ -133,7 +133,7 @@ export function OfflineBanner({ text, checking, onTryNow }: Readonly<{ text: str
         </Button>
       }
     >
-      <Callout.Text>{text}</Callout.Text>
+      <CalloutText>{text}</CalloutText>
     </NoticeCallout>
   );
 }

@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { JSX } from "react";
-import { Badge, Button, Code, Dialog, Link, Text, TextField } from "@radix-ui/themes";
-import type { CatalogItem, Connector, EnvVar } from "../ipc/schemas";
+import type { CatalogItem, Connector, EnvVar } from "../ipc/types";
 import { listPhrase } from "../lib/marketplace";
 import { strictestTier, trustCopy, whatRuns } from "../lib/mcp";
-import { returnFocus } from "../lib/returnFocus";
+import { Badge, Button, Code, Dialog, Link, Text, TextField } from "./ui";
 
 /**
  * A package (or one part of it) whose MCP servers the person is asked about.
@@ -49,79 +48,83 @@ export function requestVariables(request: ApprovalRequest): readonly EnvVar[] {
   return [...byName.values()].sort((left, right) => (urgency(left) === urgency(right) ? left.name.localeCompare(right.name) : urgency(left) - urgency(right)));
 }
 
+/** Mounted only while a request waits for an answer; closing it any way but the main button answers null. */
 export function ApprovalDialog({
   request,
   onResolve,
   onOpenUrl
-}: Readonly<{ request: ApprovalRequest | null; onResolve: (settings: ConnectorSettings | null) => void; onOpenUrl: (url: string) => void }>): JSX.Element {
+}: Readonly<{ request: ApprovalRequest; onResolve: (settings: ConnectorSettings | null) => void; onOpenUrl: (url: string) => void }>): JSX.Element {
   const [values, setValues] = useState<Record<string, string>>({});
-  useEffect(() => {
+  // A newer request can replace the one on screen; it starts with nothing typed.
+  const [shownRequest, setShownRequest] = useState(request);
+  if (shownRequest !== request) {
+    setShownRequest(request);
     setValues({});
-  }, [request]);
-  const install = request?.mode !== "settings";
-  const vars = request === null ? [] : requestVariables(request);
+  }
+  const install = request.mode !== "settings";
+  const vars = requestVariables(request);
   const typed = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim().length > 0));
   const stillMissing = vars.filter((variable) => variable.required && !variable.isSet && typed[variable.name] === undefined).map((variable) => variable.name);
   return (
-    <Dialog.Root
-      open={request !== null}
-      onOpenChange={(open) => {
-        if (!open) {
-          onResolve(null);
-        }
+    <Dialog
+      maxWidth={640}
+      title={install ? "Allow MCP server?" : "MCP server settings"}
+      description={
+        install
+          ? "An MCP server gives your AI apps new tools: a service they connect to, or a program on this computer. Check what it does before you allow it."
+          : "Values are saved for your account, where Agent Plugins reads them when your AI apps start the server. Restart the apps afterwards."
+      }
+      onClose={() => {
+        onResolve(null);
       }}
     >
-      <Dialog.Content maxWidth="640px" {...returnFocus}>
-        <Dialog.Title>{install ? "Allow MCP server?" : "MCP server settings"}</Dialog.Title>
-        <Dialog.Description size="2">
-          {install
-            ? "An MCP server gives your AI apps new tools: a service they connect to, or a program on this computer. Check what it does before you allow it."
-            : "Values are saved for your account, where Agent Plugins reads them when your AI apps start the server. Restart the apps afterwards."}
-        </Dialog.Description>
-        {(request?.entries ?? []).map((entry) => (
-          <EntryFacts key={`${entry.item.id}:${entry.componentId ?? ""}`} entry={entry} />
-        ))}
-        {vars.length === 0 ? null : (
-          <div className="manage-section">
-            <Text as="p" size="2" weight="medium">
-              Settings it needs
-            </Text>
-            {vars.map((variable) => (
-              <VariableField
-                key={variable.name}
-                variable={variable}
-                value={values[variable.name] ?? ""}
-                onChange={(value) => {
-                  setValues((current) => ({ ...current, [variable.name]: value }));
-                }}
-                onOpenUrl={onOpenUrl}
-              />
-            ))}
-          </div>
-        )}
-        {install && stillMissing.length > 0 ? (
-          <Text as="p" color="amber" size="1">
-            It won't work until {listPhrase(stillMissing)} {stillMissing.length === 1 ? "is" : "are"} set. You can add {stillMissing.length === 1 ? "it" : "them"} later from the package's menu.
+      {request.entries.map((entry) => (
+        <EntryFacts key={`${entry.item.id}:${entry.componentId ?? ""}`} entry={entry} />
+      ))}
+      {vars.length === 0 ? null : (
+        <div className="manage-section">
+          <Text as="p" size="2" weight="medium">
+            Settings it needs
           </Text>
-        ) : null}
-        <div className="dialog-actions">
-          <Dialog.Close>
-            <Button variant="soft" color="gray">
-              Cancel
-            </Button>
-          </Dialog.Close>
-          <Button
-            // Settings mode saves only what was typed; with nothing typed there is nothing to save.
-            disabled={!install && Object.keys(typed).length === 0}
-            onClick={() => {
-              onResolve(typed);
-            }}
-          >
-            {install ? "Allow and install" : "Save"}
-          </Button>
+          {vars.map((variable) => (
+            <VariableField
+              key={variable.name}
+              variable={variable}
+              value={values[variable.name] ?? ""}
+              onChange={(value) => {
+                setValues((current) => ({ ...current, [variable.name]: value }));
+              }}
+              onOpenUrl={onOpenUrl}
+            />
+          ))}
         </div>
-      </Dialog.Content>
-    </Dialog.Root>
+      )}
+      {install && stillMissing.length > 0 ? (
+        <Text as="p" color="amber" size="1">
+          It won't work until {listPhrase(stillMissing)} {stillMissing.length === 1 ? "is" : "are"} set. You can add {stillMissing.length === 1 ? "it" : "them"} later from the package's menu.
+        </Text>
+      ) : null}
+      <div className="dialog-actions">
+        <Button
+          variant="soft"
+          color="gray"
+          onClick={() => {
+            onResolve(null);
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          // Settings mode saves only what was typed; with nothing typed there is nothing to save.
+          disabled={!install && Object.keys(typed).length === 0}
+          onClick={() => {
+            onResolve(typed);
+          }}
+        >
+          {install ? "Allow and install" : "Save"}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -155,7 +158,7 @@ function VariableField({ variable, value, onChange, onOpenUrl }: Readonly<{ vari
           Where to get it
         </Link>
       )}
-      <TextField.Root
+      <TextField
         type={variable.secret ? "password" : "text"}
         autoComplete="off"
         spellCheck={false}

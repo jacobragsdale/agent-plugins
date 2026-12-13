@@ -1,4 +1,4 @@
-import type { CatalogItem, Connector, McpTestReport, TrustTier } from "../ipc/schemas";
+import type { CatalogItem, Connector, McpTestReport, TrustTier } from "../ipc/types";
 
 /** How a trust tier reads: a short badge, its colour, and what it means for the person deciding. */
 export type TrustCopy = Readonly<{ label: string; color: "green" | "amber" | "red"; explanation: string }>;

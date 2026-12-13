@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { AppState } from "../ipc/schemas";
+import type { AppState } from "../ipc/types";
 import { defaultExpanded, spaceTiers } from "./feed";
 import type { CardSort } from "./feed";
 import { isInstalled } from "./marketplace";

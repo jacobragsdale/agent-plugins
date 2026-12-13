@@ -1,4 +1,4 @@
-import type { AppIdentity, BundleState, CatalogItem } from "../ipc/schemas";
+import type { AppIdentity, BundleState, CatalogItem } from "../ipc/types";
 import { compareCards, rankSpaces } from "./feed";
 import type { CardSort, Space, SpaceTier } from "./feed";
 import type { LabeledBundle } from "./onboarding";

@@ -1,4 +1,4 @@
-import type { AppState, BundleState } from "../ipc/schemas";
+import type { AppState, BundleState } from "../ipc/types";
 import { isInstalled } from "./marketplace";
 
 /** A bundle with the label its section gives it, such as a team's starter kit. */

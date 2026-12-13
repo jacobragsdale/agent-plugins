@@ -1,4 +1,4 @@
-import type { AgentProfile, AppState, BundleState, CatalogComponent, CatalogItem, DeepLink, ItemStatus, TargetId } from "../ipc/schemas";
+import type { AgentProfile, AppState, BundleState, CatalogComponent, CatalogItem, DeepLink, ItemStatus, TargetId } from "../ipc/types";
 
 /** "2 skills", "1 MCP server": what a package's parts are, in plain words. */
 export function partCounts(components: readonly CatalogComponent[]): readonly string[] {
