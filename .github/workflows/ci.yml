@@ -156,7 +156,23 @@ jobs:
           path: _basis-ui
           token: ${{ secrets.BASIS_UI_READ_TOKEN || github.token }}
 
-      - name: Pack @basis/ui tarball (no Rust / parallax needed)
+      # Since basis-ui 525836b, @basis/ui's prepack builds parallax's WebAssembly: the pinned Rust toolchain
+      # (packages/parallax/rust-toolchain.toml, with the wasm32 target) and the wasm-bindgen its Cargo.lock pins,
+      # installed as basis-ui's own CI installs them.
+      - name: Install Rust toolchain for parallax
+        if: steps.basis-cache.outputs.cache-hit != 'true'
+        working-directory: _basis-ui/packages/parallax
+        run: rustup toolchain install
+
+      - name: Install wasm-bindgen
+        if: steps.basis-cache.outputs.cache-hit != 'true'
+        working-directory: _basis-ui/packages/parallax
+        run: |
+          version=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          curl -sSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/wasm-bindgen-${version}-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          sudo install -m 755 "wasm-bindgen-${version}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/
+
+      - name: Pack @basis/ui tarball (builds parallax's wasm in prepack)
         if: steps.basis-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p ../basis-ui-dist
