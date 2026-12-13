@@ -18,6 +18,7 @@ import { afterAll, afterEach, describe, expect, test } from "vite-plus/test";
 import { routeTree } from "#routes.ts";
 
 const meBlob = await fixtureBody("me.json");
+const catalogBlob = await fixtureBody("catalog.json");
 const reviewsBlob = await fixtureBody("admin-reviews.json");
 const pkgBlob = await fixtureBody("package-official-sql-review.json");
 const filesBlob = await fixtureBody("package-files-official-sql-review.json");
@@ -25,6 +26,14 @@ const skillBlob = await fixtureBody("package-file-skill-md.json");
 const sqlBlob = await fixtureBody("package-file-query-sql.json");
 
 const api = await mockApi(
+  // The shell loads the catalog on every page, for Ctrl+K's package search.
+  http.get(
+    "/api/v2/catalog",
+    async () =>
+      new HttpResponse(await catalogBlob.text(), {
+        headers: { "Content-Type": "application/json" },
+      }),
+  ),
   http.get(
     "/api/v2/me",
     async () =>

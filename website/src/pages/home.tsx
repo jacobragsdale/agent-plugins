@@ -1,4 +1,5 @@
-/* Portal Home page: editorial layout with contextual desktop installer, starter kits, shared items, and popular shelves. */
+/* Discover's For you tab, the start page: the desktop app's setup when it is not connected, the starter kit
+ * recommended for you beside what is shared with you, then a row each of the most used skills and MCP servers. */
 
 import {
   Badge,
@@ -19,13 +20,15 @@ import { Link } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 
 import { useCatalog, useDownloadsManifest, useMe } from "#api/client.ts";
-import type { DownloadPlatformView } from "#api/client.ts";
+import type { CatalogPackage, DownloadPlatformView } from "#api/client.ts";
 import { StarterKitCard } from "#components/bundle-card.tsx";
+import { DiscoverTabs } from "#components/discover-tabs.tsx";
 import { PackageCard } from "#components/package-card.tsx";
-import { inSection, recommended } from "#domain/catalog.ts";
+import { kindLabel, inSection, recommended } from "#domain/catalog.ts";
 import { formatBytes } from "#domain/format.ts";
 
-const shelfLimit = 6;
+const shelfLimit = 3;
+const sharedLimit = 5;
 const shortShaLength = 12;
 
 function detectOs(): "windows" | "linux" | null {
@@ -152,6 +155,41 @@ function DownloadSection({
   );
 }
 
+/** What is shared with you, as a short list of links: restricted packages a team or a person gave you. */
+function SharedList({ items }: { readonly items: readonly CatalogPackage[] }): ReactElement {
+  return (
+    <Card>
+      <CardHeader variant="rule">
+        <CardTitle>Shared with you</CardTitle>
+        <CardDescription>
+          {items.length > sharedLimit
+            ? `${String(sharedLimit)} of ${String(items.length)} restricted packages shared with you or your teams`
+            : "Restricted packages shared with you or your teams"}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y divide-edge">
+          {items.slice(0, sharedLimit).map((item) => (
+            <li key={item.id} className="flex items-baseline justify-between gap-3 py-2">
+              <TextLink
+                variant="quiet"
+                render={
+                  <Link to="/p/$ns/$pkg" params={{ ns: item.namespace, pkg: item.packageId }} />
+                }
+              >
+                {item.name}
+              </TextLink>
+              <span className="truncate text-xs text-muted-foreground">
+                {kindLabel(item)} · {item.teamName ?? item.publisher.displayName}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 function HomePage(): ReactElement {
   const catalogQuery = useCatalog();
   const meQuery = useMe();
@@ -159,22 +197,9 @@ function HomePage(): ReactElement {
   const installedIds = new Set(app?.installed);
 
   return (
-    <Page
-      eyebrow="Internal marketplace"
-      title="Agent Plugins Marketplace"
-      description="Discover, inspect, and install skills, MCP servers, and starter kits across the firm."
-      actions={
-        <div className="flex items-center gap-2">
-          <ButtonLink variant="outline" size="sm" render={<Link to="/publish/mcp" />}>
-            Publish MCP server
-          </ButtonLink>
-          <ButtonLink size="sm" render={<Link to="/publish" />}>
-            Publish skill
-          </ButtonLink>
-        </div>
-      }
-    >
-      <div className="space-y-10">
+    <Page title="Discover" description="Skills, MCP servers and starter kits from across the firm.">
+      <div className="space-y-8">
+        <DiscoverTabs current="for-you" />
         {app === null && <DownloadSection installedVersion={null} />}
         <QueryState
           query={catalogQuery}
@@ -187,7 +212,7 @@ function HomePage(): ReactElement {
           {(result) => {
             const doc = result.data;
             const kits = recommended(doc);
-            const shared = doc.packages.filter((item) => item.sharedWithYou).slice(0, shelfLimit);
+            const shared = doc.packages.filter((item) => item.sharedWithYou);
             const popularSkills = doc.packages
               .filter((item) => inSection(item, "skill") && item.deprecated === null)
               .toSorted((left, right) => right.activeUsers - left.activeUsers)
@@ -199,46 +224,19 @@ function HomePage(): ReactElement {
 
             return (
               <div className="space-y-10">
-                {kits.length > 0 && (
-                  <section aria-label="Recommended starter kits" className="space-y-3">
-                    <SectionHeader
-                      title="Starter kits"
-                      description="Curated bundles for your team and first-day onboarding."
-                      actions={
-                        <ButtonLink variant="link" size="sm" render={<Link to="/bundles" />}>
-                          All bundles
-                        </ButtonLink>
-                      }
-                    />
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                      {kits.map((kit) => (
-                        <StarterKitCard
-                          key={kit.bundle.id}
-                          heading={kit.heading}
-                          bundle={kit.bundle}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {shared.length > 0 && (
-                  <section aria-label="Shared with you" className="space-y-3">
-                    <SectionHeader
-                      title="Shared with you"
-                      count={shared.length}
-                      description="Restricted packages shared directly with you or your teams."
-                    />
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                      {shared.map((item) => (
-                        <PackageCard
-                          key={item.id}
-                          item={item}
-                          installed={installedIds.has(item.id)}
-                        />
-                      ))}
-                    </div>
-                  </section>
+                {(kits.length > 0 || shared.length > 0) && (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                    {kits.slice(0, 1).map((kit) => (
+                      <section key={kit.bundle.id} aria-label="Recommended starter kit">
+                        <StarterKitCard heading={kit.heading} bundle={kit.bundle} />
+                      </section>
+                    ))}
+                    {shared.length > 0 && (
+                      <div className={kits.length > 0 ? "lg:col-span-2" : "lg:col-span-3"}>
+                        <SharedList items={shared} />
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {popularSkills.length > 0 && (

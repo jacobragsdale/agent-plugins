@@ -1,11 +1,12 @@
 /* Catalog browsing page shared by /skills and /mcp with URL-synced filters and incremental Show-more paging. */
 
-import { Button, ButtonLink, Page, QueryState, TypographyEyebrow } from "@basis/ui";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Button, Page, QueryState, TypographyEyebrow } from "@basis/ui";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import type { ReactElement } from "react";
 
 import { useCatalog, useMe } from "#api/client.ts";
+import { DiscoverTabs } from "#components/discover-tabs.tsx";
 import { PackageCard } from "#components/package-card.tsx";
 import { runAsync } from "#domain/async.ts";
 import { isTransport, searchPackages, tagFacets, teamFacets } from "#domain/catalog.ts";
@@ -60,21 +61,16 @@ function CatalogSectionPage({ section }: { readonly section: Section }): ReactEl
 
   return (
     <Page
-      title={section === "mcp" ? "MCP Servers" : "Skills"}
+      title="Discover"
       description={
         section === "mcp"
-          ? "Connect AI assistants to internal services and approved local tools."
-          : "Reusable instructions, workflows, and domain expertise for AI coding assistants."
-      }
-      actions={
-        <ButtonLink
-          size="sm"
-          render={<Link to={section === "mcp" ? "/publish/mcp" : "/publish"} />}
-        >
-          {section === "mcp" ? "Publish MCP server" : "Publish skill"}
-        </ButtonLink>
+          ? "MCP servers connect AI assistants to internal services and approved local tools."
+          : "Skills give AI coding assistants reusable instructions, workflows and expertise."
       }
     >
+      <div className="mb-6">
+        <DiscoverTabs current={section === "mcp" ? "mcp" : "skills"} />
+      </div>
       <QueryState
         query={catalogQuery}
         isEmpty={(result) => result.data.packages.length === 0}

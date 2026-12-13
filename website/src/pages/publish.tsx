@@ -18,22 +18,24 @@ import { useMe, usePackage, usePublish } from "#api/client.ts";
 import type { DryRunView, PackageDetail, PublishBody } from "#api/client.ts";
 import { runAsync } from "#domain/async.ts";
 import { nextVersion, packageIdFor, skillMd } from "#domain/format.ts";
+import { publishedPaths, skillMdOf } from "#domain/skill-upload.ts";
 
-import { PublishContentCard, PublishMetadataCard } from "./publish-cards.tsx";
+import { PublishMetadataCard } from "./publish-cards.tsx";
 import type { PublishFormState } from "./publish-cards.tsx";
+import { PublishSourceCard } from "./publish-source-card.tsx";
 import { PublishVersionCard } from "./publish-version-card.tsx";
 
 const initialPublishState: PublishFormState = {
-  archiveFile: null,
   bump: "patch",
   changelog: "",
   description: "",
   name: "",
   packageId: "",
   skillBody: "# Instructions\n\nDescribe when and how to apply this skill.\n",
-  sourceMode: "write",
+  sourceMode: "upload",
   space: "",
   tags: "",
+  upload: null,
   visibility: "inherit",
 };
 
@@ -95,10 +97,17 @@ function buildPublishBody(
     ...(target.activeName === "" ? {} : { name: target.activeName }),
     ...(form.tags.trim() === "" ? {} : { tags: form.tags.trim() }),
   };
-  if (form.sourceMode === "upload" && form.archiveFile !== null) {
-    return { ...base, archive: form.archiveFile };
-  }
   const slug = target.activePkgId === "" ? "skill" : target.activePkgId;
+  if (form.sourceMode === "upload" && form.upload?.kind === "zip") {
+    return { ...base, archive: form.upload.file };
+  }
+  if (form.sourceMode === "upload" && form.upload?.kind === "folder") {
+    return {
+      ...base,
+      files: form.upload.files.map(({ file }) => file),
+      paths: publishedPaths(form.upload.files, slug),
+    };
+  }
   const composed = skillMd({
     body: form.skillBody,
     description: target.activeDescription === "" ? "Skill instructions" : target.activeDescription,
@@ -109,6 +118,17 @@ function buildPublishBody(
     files: [new File([composed], "SKILL.md", { type: "text/markdown" })],
     paths: [`skills/${slug}/SKILL.md`],
   };
+}
+
+/** Whether the form has nothing to publish yet: no upload, or a folder without SKILL.md. */
+function lacksFiles(form: PublishFormState): boolean {
+  if (form.sourceMode !== "upload") {
+    return false;
+  }
+  return (
+    form.upload === null ||
+    (form.upload.kind === "folder" && skillMdOf(form.upload.files) === undefined)
+  );
 }
 
 function usePublishState(existingNs: string, existingPkg: string) {
@@ -179,7 +199,7 @@ function PublishPage(): ReactElement {
       title={
         target.isUpdate ? `Publish new version of ${existingNs}/${existingPkg}` : "Publish a skill"
       }
-      description="Write a SKILL.md directly or upload a validated .zip archive."
+      description="Drop the skill's folder or a .zip of it. Its SKILL.md fills in the name and description."
     >
       <UnsavedChangesGuard when={dirty} />
       <div className="max-w-4xl space-y-6">
@@ -193,6 +213,7 @@ function PublishPage(): ReactElement {
             </AlertDescription>
           </Alert>
         )}
+        <PublishSourceCard form={form} onPatch={patchForm} />
         <PublishMetadataCard
           isUpdate={target.isUpdate}
           namespaces={target.namespaces}
@@ -202,7 +223,6 @@ function PublishPage(): ReactElement {
           form={form}
           onPatch={patchForm}
         />
-        <PublishContentCard form={form} onPatch={patchForm} />
         <PublishVersionCard
           existingVersions={target.existingVersions}
           computedVersion={target.computedVersion}
@@ -215,7 +235,10 @@ function PublishPage(): ReactElement {
           type="button"
           variant="outline"
           disabled={
-            publishMutation.isPending || target.activeSpace === "" || target.activePkgId === ""
+            publishMutation.isPending ||
+            lacksFiles(form) ||
+            target.activeSpace === "" ||
+            target.activePkgId === ""
           }
           onClick={() => {
             runAsync(async () => submit(true));
@@ -226,7 +249,10 @@ function PublishPage(): ReactElement {
         <Button
           type="button"
           disabled={
-            publishMutation.isPending || target.activeSpace === "" || target.activePkgId === ""
+            publishMutation.isPending ||
+            lacksFiles(form) ||
+            target.activeSpace === "" ||
+            target.activePkgId === ""
           }
           onClick={() => {
             runAsync(async () => submit(false));

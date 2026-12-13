@@ -2,19 +2,24 @@
 metadata:
   basis-ui: "managed by basis-ui: `vp run sync` rewrites it"
 name: show-data
-description: "Show a large table, a pivot or a chart with @basis/parallax: the grid for thousands to a million rows, the pivot for grouped totals, and every chart kind. Use when a page holds more rows than DataTable's cap, needs grouping, totals or a pivot, or draws a chart."
+description: "Show a large table, a pivot or a chart with @basis/ui/analytics: the grid for thousands to a million rows, the pivot for grouped totals, and every chart kind. Use when a page holds more rows than DataTable's cap, needs grouping, totals or a pivot, or draws a chart."
 ---
 
 # Showing data with parallax
 
-`@basis/parallax` draws grids, pivots and charts on a canvas from an engine in a Web Worker, so a million rows scroll,
+`@basis/ui/analytics` draws grids, pivots and charts on a canvas from an engine in a Web Worker, so a million rows scroll,
 sort and filter at once. `DataTable` is for a few hundred rows whose cells hold links and buttons; past its cap of
 2,000, or for grouping, use the grid. `vp run docs Grid`, `vp run docs Pivot`, `vp run docs Chart` and `vp run docs
 LayoutInput` print each one's props and fields.
 
+Keep the provider inside a lazy route. After the first analytics import, run `vp run sync` to include the
+stylesheet and give each route that starts the engine a `wasm` budget in gzipped kB. Use `defaultLayout`
+when the grid owns edits. Supply `layout` and `onLayoutChange` together to control the whole view. Pass
+filter-bar constraints as `externalFilters` so user filters, widths and search survive a URL change.
+
 ```tsx
-import { Grid, ParallaxProvider, useDataset } from "@basis/parallax";
-import type { LayoutFor } from "@basis/parallax";
+import { Grid, ParallaxProvider, useDataset } from "@basis/ui/analytics";
+import type { LayoutFor } from "@basis/ui/analytics";
 import { arrowResponse } from "@basis/ui";
 import { useState } from "react";
 

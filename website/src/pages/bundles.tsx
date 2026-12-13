@@ -16,6 +16,7 @@ import type { ReactElement } from "react";
 
 import { useCatalog } from "#api/client.ts";
 import { BundleCard, StarterKitCard } from "#components/bundle-card.tsx";
+import { DiscoverTabs } from "#components/discover-tabs.tsx";
 import { recommended, searchBundles } from "#domain/catalog.ts";
 
 function BundlesPage(): ReactElement {
@@ -24,14 +25,17 @@ function BundlesPage(): ReactElement {
 
   return (
     <Page
-      title="Bundles"
-      description="Install a curated group of skills and MCP servers in one click."
+      title="Discover"
+      description="Bundles install a curated group of skills and MCP servers in one click."
       actions={
-        <ButtonLink size="sm" render={<Link to="/bundles/new" />}>
+        <ButtonLink variant="outline" size="sm" render={<Link to="/bundles/new" />}>
           New bundle
         </ButtonLink>
       }
     >
+      <div className="mb-6">
+        <DiscoverTabs current="bundles" />
+      </div>
       <QueryState
         query={catalogQuery}
         isEmpty={(result) => result.data.bundles.length === 0}

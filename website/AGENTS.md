@@ -51,7 +51,7 @@ their copies in `.claude/skills/`, and this block of `AGENTS.md`. Each opens wit
 repo's own notes in `AGENTS.md`, outside this block's markers, and ignore a file of the app's own in a `.gitignore` in
 its folder. The `Dockerfile`, `Caddyfile` and `.dockerignore` are the app's own, a starting point from the template:
 edit them as the app's image needs, and write its pipeline. `vp run upgrade` moves
-`@basis/ui` and `@basis/parallax` to their latest release, or `vp run upgrade VERSION` to that one, on a tree with
+`@basis/ui` to its latest release, or `vp run upgrade VERSION` to that one, on a tree with
 nothing uncommitted: it prints the changelog between the two, runs `vp run sync`, the releases' codemods and
 `vp run verify`, and ends with what is left to do by hand. `vp run upgrade --dry-run` shows all of it and changes
 nothing.
@@ -74,12 +74,12 @@ nothing.
   never stop a server by matching its name, as `pkill -f`, whose pattern matches your own shell and other people's
   servers. The drive-the-app skill says how.
 - Skills: build-a-page starts a page from an operation, show-data shows a large table, a pivot or a chart with
-  `@basis/parallax`, verify-the-app runs and reads `vp run verify`, and drive-the-app looks at a page.
+  `@basis/ui/analytics`, verify-the-app runs and reads `vp run verify`, and drive-the-app looks at a page.
 
 ### Writing the app
 
 - A page is a route in `src/routes.ts`; its `staticData` title and icon put it in the sidebar, the breadcrumbs and the
-  command palette. Its component loads with `lazyRouteComponent`, so a page's code, and `@basis/parallax` with it,
+  command palette. Its component loads with `lazyRouteComponent`, so a page's code, and `@basis/ui/analytics` with it,
   loads only when the page opens. `vp run budget` weighs every route of the router, and holds one without a budget in
   `vite.config.ts` to the largest the app gives; when a route needs more, it names the line to add.
 - `vp run new table|page|form NAME --operation ID` starts a page from an operation in `openapi.json`: the page, its

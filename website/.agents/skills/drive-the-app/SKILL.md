@@ -22,7 +22,7 @@ vp run shot --all                                       # every route of the rou
 vp run shot /bonds/US91282CRF04 --all --json            # with a page for /bonds/$security, as one line of JSON
 ```
 
-`--theme` takes `default`, `desk` or `high-contrast`, as `vp run shot /positions --theme desk`. The theme, mode and
+`--theme` takes `ink`, the one theme `@basis/ui` ships and the default, so a shot needs no `--theme`. The theme, mode and
 density are set through the preferences cookie, as the user menu sets them.
 
 It starts `vp dev` in fixture mode and stops it after, or uses this app's `vp dev` if one is running, and writes five

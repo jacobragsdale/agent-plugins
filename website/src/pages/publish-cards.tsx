@@ -12,18 +12,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Textarea,
 } from "@basis/ui";
-import { Markdown } from "@basis/ui/markdown";
 import type { ReactElement } from "react";
 
 import type { Bump } from "#domain/format.ts";
-
-const loadMermaid = async (): Promise<unknown> => import("mermaid");
+import type { SkillUpload } from "#domain/skill-upload.ts";
 
 interface PublishFormState {
   readonly space: string;
@@ -34,9 +27,10 @@ interface PublishFormState {
   readonly bump: Bump;
   readonly changelog: string;
   readonly tags: string;
+  /** Upload a folder or a .zip, the default, or write SKILL.md in the browser. */
   readonly sourceMode: "write" | "upload";
   readonly skillBody: string;
-  readonly archiveFile: File | null;
+  readonly upload: SkillUpload | null;
 }
 
 const visibilityOptions = [
@@ -160,81 +154,5 @@ function PublishMetadataCard({
   );
 }
 
-function PublishContentCard({
-  form,
-  onPatch,
-}: {
-  readonly form: PublishFormState;
-  readonly onPatch: (patch: Partial<PublishFormState>) => void;
-}): ReactElement {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Skill content</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <Tabs
-          value={form.sourceMode}
-          onValueChange={(next) => {
-            if (next === "write" || next === "upload") {
-              onPatch({ sourceMode: next });
-            }
-          }}
-        >
-          <TabsList>
-            <TabsTrigger value="write">Write SKILL.md</TabsTrigger>
-            <TabsTrigger value="upload">Upload .zip archive</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="write">
-            <div className="mt-4">
-              <Tabs defaultValue="edit">
-                <TabsList variant="line">
-                  <TabsTrigger value="edit">Markdown source</TabsTrigger>
-                  <TabsTrigger value="preview">Preview</TabsTrigger>
-                </TabsList>
-                <TabsContent value="edit">
-                  <div className="mt-3">
-                    <Textarea
-                      rows={12}
-                      aria-label="SKILL.md Markdown body"
-                      value={form.skillBody}
-                      onChange={(event) => {
-                        onPatch({ skillBody: event.target.value });
-                      }}
-                    />
-                  </div>
-                </TabsContent>
-                <TabsContent value="preview">
-                  <div className="mt-3 rounded-md border border-edge p-4">
-                    <Markdown content={form.skillBody} diagrams={loadMermaid} headingStart="h2" />
-                  </div>
-                </TabsContent>
-              </Tabs>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="upload">
-            <div className="mt-4 space-y-3">
-              <Label htmlFor="pub-archive">Package .zip archive</Label>
-              <Input
-                id="pub-archive"
-                type="file"
-                accept=".zip"
-                onChange={(event) => {
-                  onPatch({ archiveFile: event.target.files?.[0] ?? null });
-                }}
-              />
-              {form.archiveFile !== null && (
-                <p className="text-xs text-muted-foreground">Selected: {form.archiveFile.name}</p>
-              )}
-            </div>
-          </TabsContent>
-        </Tabs>
-      </CardContent>
-    </Card>
-  );
-}
-
-export { PublishContentCard, PublishMetadataCard };
+export { PublishMetadataCard };
 export type { PublishFormState };

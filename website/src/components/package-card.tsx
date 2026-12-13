@@ -1,4 +1,5 @@
-/* Editorial catalog card for a Skill, MCP server, or mixed package. */
+/* A catalog card for a skill, MCP server, or mixed package: its name first, then who publishes it, what it does,
+ * and along the bottom its trust and how many use it. Its version and tags are on its page. */
 
 import {
   Badge,
@@ -12,7 +13,6 @@ import {
   StatusDot,
   TextLink,
   TriangleExclamationPointIcon,
-  TypographyEyebrow,
 } from "@basis/ui";
 import { Link } from "@tanstack/react-router";
 import type { ReactElement } from "react";
@@ -21,8 +21,6 @@ import type { CatalogPackage } from "#api/client.ts";
 import { byline, kindLabel, laneOf, transportsOf } from "#domain/catalog.ts";
 import { compatibilityNote } from "#domain/targets.ts";
 import { trustCopy } from "#domain/trust.ts";
-
-const maxVisibleTags = 3;
 
 interface PackageCardProps {
   readonly item: CatalogPackage;
@@ -50,23 +48,22 @@ function stateChipFor(item: CatalogPackage, installed: boolean): ReactElement | 
   return null;
 }
 
-function PackageCard({ item, installed = false }: PackageCardProps): ReactElement {
-  const lane = laneOf(item);
+/** Who stands behind it: Official, a team, or a person, with the publisher where that says more. */
+function sourceLine(item: CatalogPackage): string {
   const laneText = laneLabel(item);
+  const authorText = laneOf(item) === "official" ? null : byline(item);
+  return authorText === null || authorText === laneText ? laneText : `${laneText} · ${authorText}`;
+}
+
+function PackageCard({ item, installed = false }: PackageCardProps): ReactElement {
   const hasSkills = item.kind === "skill" || item.kind === "mixed";
   const note = compatibilityNote(hasSkills, transportsOf(item));
   const trust = trustCopy(item.trustTier, item.mcpServers);
-  const visibleTags = item.tags.slice(0, maxVisibleTags);
-  const authorText = lane === "official" ? null : byline(item);
-  const showByline = authorText !== null && authorText !== laneText;
   const stateChip = stateChipFor(item, installed);
 
   return (
     <Card>
       <CardHeader>
-        <TypographyEyebrow>
-          {kindLabel(item)} · {laneText}
-        </TypographyEyebrow>
         <CardTitle>
           <TextLink
             variant="quiet"
@@ -76,7 +73,10 @@ function PackageCard({ item, installed = false }: PackageCardProps): ReactElemen
             {item.name}
           </TextLink>
         </CardTitle>
-        {showByline && <CardDescription>{authorText}</CardDescription>}
+        <CardDescription>
+          {item.kind === "mixed" ? `${kindLabel(item)} · ` : ""}
+          {sourceLine(item)}
+        </CardDescription>
         {stateChip !== null && <CardAction>{stateChip}</CardAction>}
       </CardHeader>
       <CardContent className="flex-1">
@@ -85,7 +85,6 @@ function PackageCard({ item, installed = false }: PackageCardProps): ReactElemen
           <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-edge pt-3 text-xs text-muted-foreground">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               {trust !== null && <StatusDot variant={trust.variant}>{trust.label}</StatusDot>}
-              {visibleTags.length > 0 && <span>{visibleTags.join(" · ")}</span>}
               {note !== null && (
                 <span className="inline-flex items-center gap-1 text-warning">
                   <TriangleExclamationPointIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -93,13 +92,9 @@ function PackageCard({ item, installed = false }: PackageCardProps): ReactElemen
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 tabular-nums">
-              <span>
-                <Num value={item.activeUsers} /> active
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>v{item.version}</span>
-            </div>
+            <span className="tabular-nums">
+              <Num value={item.activeUsers} /> active
+            </span>
           </div>
         </div>
       </CardContent>

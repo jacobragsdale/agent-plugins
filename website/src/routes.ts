@@ -1,16 +1,6 @@
-/* All 18 portal routes + legacy redirects, lazy-loaded per page so each route stays within its JS/CSS budget. */
+/* All 18 portal routes + legacy redirects, lazy-loaded per page so each route stays within its JS/CSS budget.
+ * No route is listed in the sidebar: shell.tsx draws its places, so Discover stays marked on its tabs. */
 
-import {
-  GroupIcon,
-  InboxIcon,
-  LandmarkIcon,
-  LayoutDashboardIcon,
-  PlusIcon,
-  SparklesIcon,
-  TableIcon,
-  UploadIcon,
-  UsersIcon,
-} from "@basis/ui";
 import { createRootRoute, createRoute, lazyRouteComponent } from "@tanstack/react-router";
 
 import { catalogSearchSchema } from "./pages/catalog-search.ts";
@@ -28,14 +18,14 @@ const homeRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/home.tsx"), "HomePage"),
   getParentRoute: () => rootRoute,
   path: "/",
-  staticData: { group: "Browse", icon: LayoutDashboardIcon, title: "Home" },
+  staticData: { inNavigation: false, title: "Discover" },
 });
 
 const skillsRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/catalog.tsx"), "SkillsPage"),
   getParentRoute: () => rootRoute,
   path: "/skills",
-  staticData: { group: "Browse", icon: SparklesIcon, title: "Skills" },
+  staticData: { inNavigation: false, title: "Skills" },
   validateSearch: catalogSearchSchema,
 });
 
@@ -43,7 +33,7 @@ const mcpRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/catalog.tsx"), "McpPage"),
   getParentRoute: () => rootRoute,
   path: "/mcp",
-  staticData: { group: "Browse", icon: TableIcon, title: "MCP Servers" },
+  staticData: { inNavigation: false, title: "MCP servers" },
   validateSearch: catalogSearchSchema,
 });
 
@@ -51,21 +41,21 @@ const bundlesRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/bundles.tsx"), "BundlesPage"),
   getParentRoute: () => rootRoute,
   path: "/bundles",
-  staticData: { group: "Browse", icon: GroupIcon, title: "Bundles" },
+  staticData: { inNavigation: false, title: "Bundles" },
 });
 
 const libraryRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/library.tsx"), "LibraryPage"),
   getParentRoute: () => rootRoute,
   path: "/library",
-  staticData: { group: "Workspace", icon: LandmarkIcon, title: "My Library" },
+  staticData: { inNavigation: false, title: "My Library" },
 });
 
 const teamsRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/teams.tsx"), "TeamsPage"),
   getParentRoute: () => rootRoute,
   path: "/teams",
-  staticData: { group: "Workspace", icon: UsersIcon, title: "Teams" },
+  staticData: { inNavigation: false, title: "Teams" },
 });
 
 const notificationsRoute = createRoute({
@@ -75,21 +65,21 @@ const notificationsRoute = createRoute({
   ),
   getParentRoute: () => rootRoute,
   path: "/notifications",
-  staticData: { group: "Workspace", icon: InboxIcon, title: "Notifications" },
+  staticData: { inNavigation: false, title: "Notifications" },
 });
 
 const publishRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/publish.tsx"), "PublishPage"),
   getParentRoute: () => rootRoute,
   path: "/publish",
-  staticData: { group: "Contribute", icon: UploadIcon, title: "Publish skill" },
+  staticData: { inNavigation: false, title: "Publish skill" },
 });
 
 const publishMcpRoute = createRoute({
   component: lazyRouteComponent(async () => import("./pages/mcp-publish.tsx"), "McpPublishPage"),
   getParentRoute: () => rootRoute,
   path: "/publish/mcp",
-  staticData: { group: "Contribute", icon: PlusIcon, title: "Publish MCP" },
+  staticData: { inNavigation: false, title: "Publish MCP" },
 });
 
 const packageRoute = createRoute({
