@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     --mount=from=basis-dist,source=basis-ui.tgz,target=/build/basis-ui-dist/basis-ui.tgz \
     cd website && pnpm install --frozen-lockfile --config.pnpmfile=../scripts/website-pnpmfile.cjs
 COPY website ./website
-RUN cd website && pnpm exec vp build
+RUN cd website && node_modules/.bin/vp build
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

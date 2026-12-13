@@ -56,17 +56,17 @@ jobs:
       # GUI dependencies, for containers, sandbox VMs, and WSL. Build the CLI
       # before workspace clippy/tests so Tauri's Windows resource check finds
       # target/release/agent-plugins.exe.
-      - run: cargo build --release -p agent-plugins-cli
-      - run: cargo build --release -p agent-plugins-env
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace -- --test-threads=4
+      - run: cargo build --locked --release -p agent-plugins-cli
+      - run: cargo build --locked --release -p agent-plugins-env
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace -- --test-threads=4
 
       - name: Build the static Linux CLI
         if: runner.os == 'Linux'
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get install -y musl-tools
-          cargo build --release -p agent-plugins-cli --bin agent-plugins --target x86_64-unknown-linux-musl
+          cargo build --locked --release -p agent-plugins-cli --bin agent-plugins --target x86_64-unknown-linux-musl
 
       - name: Upload the static Linux CLI
         if: runner.os == 'Linux'
@@ -93,6 +93,20 @@ jobs:
       - name: Build Windows application bundles
         if: runner.os == 'Windows'
         run: pnpm tauri build
+
+      - name: Record release sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            files=(target/release/agent-plugins{,-app}.exe target/release/bundle/{nsis/*.exe,msi/*.msi})
+          else
+            files=(target/{,x86_64-unknown-linux-musl/}release/agent-plugins)
+          fi
+          for file in "${files[@]}"; do
+            bytes=$(stat -c %s "$file")
+            printf -- '- `%s` — %s bytes\n' "$file" "$bytes"
+          done >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Windows application bundles
         if: runner.os == 'Windows'
@@ -157,12 +171,13 @@ jobs:
       - name: Install Chromium for Vitest browser & budget tests
         run: |
           cd website
-          pnpm exec playwright install chromium --with-deps
+          # Playwright belongs to the pinned Basis toolchain.
+          node_modules/@basis/ui/node_modules/.bin/playwright install chromium --with-deps
 
       - name: Verify web portal (sync, client, fixtures, lint, types, tests, build, budget)
         run: |
           cd website
-          pnpm exec vp run verify
+          node_modules/.bin/vp run verify --no-format
 
       - name: Upload packed @basis/ui tarball for server Docker build
         uses: actions/upload-artifact@v4
@@ -221,3 +236,4 @@ jobs:
             curl -fsS -o /dev/null "$base$file"
           done
           docker exec marketplace-api-ci /app/downloads/linux-x64/agent-plugins --version
+          docker exec marketplace-api-ci stat -c '%n — %s bytes' /app/marketplace >> "$GITHUB_STEP_SUMMARY"
