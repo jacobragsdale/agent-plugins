@@ -142,7 +142,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ../basis-ui-dist/basis-ui.tgz
-          key: basis-ui-tarball-${{ steps.basis.outputs.sha }}
+          key: basis-ui-serial-tarball-${{ steps.basis.outputs.sha }}
 
       # PORT: replace this checkout/pack block with a normal internal npm feed install once @basis/ui is published there.
       - name: Checkout basis-ui at pinned commit
@@ -160,7 +160,8 @@ jobs:
           mkdir -p ../basis-ui-dist
           cd _basis-ui
           pnpm install --frozen-lockfile
-          pnpm --filter @basis/ui exec vp pack
+          # Parallel bundling can reorder generated imports and change the locked tarball hash.
+          RAYON_NUM_THREADS=1 pnpm --filter @basis/ui exec vp pack
           pnpm --filter @basis/ui pack --out ../../basis-ui-dist/basis-ui.tgz
 
       - name: Install portal dependencies
