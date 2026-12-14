@@ -127,18 +127,6 @@ jobs:
           cd _basis-ui
           pnpm install --frozen-lockfile
           pnpm --filter @basis/ui exec vp pack
-          # At this pin the bundler emits one import in either of two positions.
-          # Restore the locked order before packing. pnpm still verifies the entire archive.
-          python3 - <<'PY'
-          from pathlib import Path
-          route = Path("packages/ui/dist/preset/shot-route.mjs")
-          lines = route.read_text().splitlines(keepends=True)
-          for i, line in enumerate(lines):
-              if line.startswith("import { violationLine }"):
-                  lines.insert(0, lines.pop(i))
-                  route.write_text("".join(lines))
-                  break
-          PY
           pnpm --filter @basis/ui pack --out ../../basis-ui-dist/basis-ui.tgz
 
       # The tarball was packed above from the commit .basis-ui-commit pins, which is what pins @basis/ui here. Its bytes
