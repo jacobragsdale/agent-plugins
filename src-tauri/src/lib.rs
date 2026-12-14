@@ -149,7 +149,7 @@ fn register_link_handler() {
     }
     match std::env::current_exe() {
         Ok(exe) => {
-            if let Err(error) = agent_plugins_env::link_handler::register(&exe) {
+            if let Err(error) = agent_plugins_core::env::link_handler::register(&exe) {
                 eprintln!("{error}");
             }
         }

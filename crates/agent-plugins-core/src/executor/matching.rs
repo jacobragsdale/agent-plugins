@@ -139,21 +139,6 @@ pub fn resource_state(paths: &SystemPaths, resource: &ResourceRecord) -> Content
                 Err(error) => ContentState::Unknown(error),
             }
         }
-        OwnedResource::TextBlock(owned) => {
-            let path = Path::new(&owned.document_path);
-            let contents = match read_document(paths, path) {
-                Ok(Some(contents)) => contents,
-                Ok(None) => return ContentState::Missing,
-                Err(error) => return ContentState::Unknown(error),
-            };
-            match managed_documents::text_block_body(&contents, &owned.marker_id) {
-                Ok(Some(body)) if ledger::bytes_digest(body.as_bytes()) == owned.body_digest => {
-                    ContentState::Match
-                }
-                Ok(Some(_)) | Err(_) => ContentState::Modified,
-                Ok(None) => ContentState::Missing,
-            }
-        }
     }
 }
 

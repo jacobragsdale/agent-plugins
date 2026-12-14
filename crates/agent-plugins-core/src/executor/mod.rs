@@ -5,7 +5,7 @@ use crate::fs_retry;
 use crate::install::OperationOutcome;
 use crate::ledger::{
     self, BindingRecord, InstallationLedger, InstallationRecord, OwnedPathKind, OwnedResource,
-    OwnedStructuredEntry, OwnedTextBlock, ResourceRecord,
+    OwnedStructuredEntry, ResourceRecord,
 };
 use crate::managed_documents;
 use crate::package::{InstallScope, PackageSnapshot};
@@ -26,7 +26,7 @@ pub const ALREADY_INSTALLED: &str = "is already installed.";
 mod matching;
 mod stage;
 
-use activate::{commit, persist_reset_ledger, update_document_digests_from_journal};
+use activate::{commit, persist_reset_ledger};
 use journal::{
     cleanup_staging, read_ledger_raw, recover_unless_busy, JournalMutation, TransactionJournal,
     TransactionLock, JOURNAL_FILE,
@@ -235,7 +235,6 @@ fn written_in(desired: &DesiredResource) -> Option<&Path> {
     match desired {
         DesiredResource::StructuredEntry(entry) => Some(&entry.document_path),
         DesiredResource::Path(path) => path.path.parent(),
-        DesiredResource::TextBlock(_) => None,
     }
 }
 
@@ -358,7 +357,6 @@ pub fn sweep_stale_staging(paths: &SystemPaths) {
             let owned = match &resource.owned {
                 OwnedResource::Path(owned) => &owned.path,
                 OwnedResource::StructuredEntry(owned) => &owned.document_path,
-                OwnedResource::TextBlock(owned) => &owned.document_path,
             };
             if let Some(parent) = Path::new(owned).parent() {
                 directories.insert(parent.to_path_buf());
@@ -536,7 +534,6 @@ pub fn install_components(
             next.resources.insert(record.id.clone(), record);
         }
     }
-    update_document_digests_from_journal(&mut next, &journal)?;
     let selected_component_ids =
         merged_selected_component_ids(item, existing.as_ref(), component_ids, &operate_on);
     let mut binding_ids = next
@@ -676,7 +673,6 @@ pub fn install_batch(
             next.resources.insert(resource.id.clone(), resource);
         }
     }
-    update_document_digests_from_journal(&mut next, &journal)?;
     for request in requests {
         let item = &request.package.item;
         let plan = &item_plans[&item.id];
@@ -770,7 +766,6 @@ fn commit_forced_removal(
         replace_unmanaged: false,
         force_modified: true,
     })?;
-    update_document_digests_from_journal(next, &journal)?;
     next.last_transaction_id = Some(transaction_id);
     commit(paths, &journal, next)?;
     Ok(backup_paths
@@ -790,9 +785,6 @@ fn best_effort_remove(paths: &SystemPaths, removed: &[ResourceRecord]) -> Vec<St
             }
             OwnedResource::StructuredEntry(owned) => {
                 let _ = strip_structured_entry(Path::new(&owned.document_path), owned);
-            }
-            OwnedResource::TextBlock(owned) => {
-                let _ = strip_text_block(Path::new(&owned.document_path), owned);
             }
         }
     }
@@ -819,17 +811,6 @@ fn strip_structured_entry(path: &Path, owned: &OwnedStructuredEntry) -> Result<(
         owned.format,
         std::slice::from_ref(&owned.key_path),
     )?;
-    if updated != original {
-        fs_retry::replace_file(path, &updated)
-            .map_err(|error| format!("Could not update {}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn strip_text_block(path: &Path, owned: &OwnedTextBlock) -> Result<(), String> {
-    let original = fs::read(path).unwrap_or_default();
-    let updated =
-        managed_documents::remove_text_blocks(&original, std::slice::from_ref(&owned.marker_id))?;
     if updated != original {
         fs_retry::replace_file(path, &updated)
             .map_err(|error| format!("Could not update {}: {error}", path.display()))?;
@@ -882,7 +863,6 @@ pub fn uninstall_components(
         replace_unmanaged: false,
         force_modified: true,
     })?;
-    update_document_digests_from_journal(&mut next, &journal)?;
     next.last_transaction_id = Some(transaction_id);
     commit(paths, &journal, &next)?;
     Ok(OperationOutcome {
@@ -988,7 +968,6 @@ fn commit_detached(
         replace_unmanaged: false,
         force_modified,
     })?;
-    update_document_digests_from_journal(&mut next, &journal)?;
     next.last_transaction_id = Some(transaction_id);
     commit(paths, &journal, &next)?;
     Ok(OperationOutcome {
@@ -1097,28 +1076,6 @@ pub fn set_pin(
         .get_mut(installation_id)
         .ok_or_else(|| format!("{installation_id} is not installed."))?;
     record.pinned_version = pinned_version;
-    ledger::write(paths, &ledger_state)
-}
-
-/// Records that an imported package with an unknown version holds exactly
-/// the content of `package`, without touching its files.
-pub fn adopt_version(paths: &SystemPaths, package: &PackageSnapshot) -> Result<(), String> {
-    let (_lock, mut ledger_state) = ledger_for_change(paths)?;
-    let record = ledger_state
-        .items
-        .get_mut(&package.item.id)
-        .ok_or_else(|| format!("{} is not installed.", package.item.id))?;
-    if record.item_digest != package.item.digest {
-        return Err(format!(
-            "{} differs from {} {}.",
-            record.name, package.item.id, package.version
-        ));
-    }
-    record.version = package.version.clone();
-    record.archive_digest = package.archive_digest.clone();
-    if record.pinned_version.as_deref() == Some("") {
-        record.pinned_version = Some(package.version.clone());
-    }
     ledger::write(paths, &ledger_state)
 }
 
@@ -1355,18 +1312,6 @@ fn preflight_new_resources(
                     ));
                 }
             }
-            DesiredResource::TextBlock(desired) => {
-                let contents = fs::read(&desired.document_path).unwrap_or_default();
-                if managed_documents::text_block_body(&contents, &desired.marker_id)?.is_some()
-                    && !replace_unmanaged
-                {
-                    return Err(format!(
-                        "Instruction block {} in {} already exists and is unmanaged.",
-                        desired.marker_id,
-                        desired.document_path.display()
-                    ));
-                }
-            }
             DesiredResource::Path(_) => {}
         }
     }
@@ -1376,7 +1321,6 @@ fn preflight_new_resources(
 fn resource_document(resource: &ResourceRecord) -> Option<&Path> {
     match &resource.owned {
         OwnedResource::StructuredEntry(owned) => Some(Path::new(&owned.document_path)),
-        OwnedResource::TextBlock(owned) => Some(Path::new(&owned.document_path)),
         OwnedResource::Path(_) => None,
     }
 }
@@ -1388,7 +1332,6 @@ fn validate_plan_paths(plan: &OperationPlan) -> Result<(), String> {
         match &planned.desired {
             DesiredResource::Path(desired) => whole_paths.push(&desired.path),
             DesiredResource::StructuredEntry(desired) => documents.push(&desired.document_path),
-            DesiredResource::TextBlock(desired) => documents.push(&desired.document_path),
         }
     }
     for (index, left) in whole_paths.iter().enumerate() {

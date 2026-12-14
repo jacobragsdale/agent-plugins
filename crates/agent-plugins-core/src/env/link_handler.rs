@@ -17,18 +17,6 @@ pub fn register(exe: &Path) -> Result<(), String> {
     }
 }
 
-/// Forgets the handler, but only one that still points at this executable.
-pub fn unregister() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        live::unregister()
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(())
-    }
-}
-
 /// What Windows runs for a link: the executable, with the link as its one argument.
 #[cfg(any(test, windows))]
 fn command(exe: &Path) -> String {
@@ -44,7 +32,7 @@ mod live {
     const COMMAND_KEY: &str = r"Software\Classes\agent-plugins\shell\open\command";
 
     fn current() -> Result<Option<String>, String> {
-        match crate::windows::hkcu().open_subkey(COMMAND_KEY) {
+        match super::super::windows::hkcu().open_subkey(COMMAND_KEY) {
             Ok(key) => Ok(key.get_value::<String, _>("").ok()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!(
@@ -59,7 +47,7 @@ mod live {
             return Ok(());
         }
         let write = || -> io::Result<()> {
-            let (root, _) = crate::windows::hkcu().create_subkey(KEY)?;
+            let (root, _) = super::super::windows::hkcu().create_subkey(KEY)?;
             root.set_value("", &"URL:Agent Plugins")?;
             root.set_value("URL Protocol", &"")?;
             let (icon, _) = root.create_subkey("DefaultIcon")?;
@@ -68,20 +56,6 @@ mod live {
             open.set_value("", &command)
         };
         write().map_err(|error| format!("Could not register agent-plugins:// links: {error}"))
-    }
-
-    pub(super) fn unregister() -> Result<(), String> {
-        let exe = std::env::current_exe()
-            .map_err(|error| format!("Could not find this executable: {error}"))?;
-        if current()?.as_deref() != Some(super::command(&exe).as_str()) {
-            return Ok(());
-        }
-        match crate::windows::hkcu().delete_subkey_all(KEY) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!(
-                "Could not remove the agent-plugins:// link handler: {error}"
-            )),
-            _ => Ok(()),
-        }
     }
 }
 

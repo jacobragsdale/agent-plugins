@@ -2,6 +2,7 @@
 //! directory, a directory of skill directories (a skill pack), an MCP document, or an existing
 //! source tree. The CLI and the server's browser uploads share it.
 
+use crate::catalog::relative_path;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -979,7 +980,7 @@ pub fn zip_tree(root: &Path) -> Result<Vec<u8>, String> {
     for path in walk(root)? {
         let options = unix_permissions(&path, base_options)?;
         writer
-            .start_file(relative_path(root, &path)?, options)
+            .start_file(crate::catalog::relative_path(root, &path)?, options)
             .map_err(|error| error.to_string())?;
         let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
         writer
@@ -990,14 +991,71 @@ pub fn zip_tree(root: &Path) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
-fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
-    Ok(path
-        .strip_prefix(root)
-        .map_err(|error| error.to_string())?
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/"))
+/// Finds MCP documents outside discovered skill folders: every `*.json` directly inside an `mcp/`
+/// directory and every `*.mcp.json`, skipping hidden directories/files, symlinks, and `node_modules`.
+/// Returns `(relative_path, package_id)` pairs sorted by relative path.
+pub fn discover_mcp_documents(
+    root: &Path,
+    skill_paths: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let mut json_files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in
+            std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?
+        {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let file_type = entry.file_type().map_err(|error| error.to_string())?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('.') || name_str == "node_modules" {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() && name_str.to_ascii_lowercase().ends_with(".json") {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                json_files.push(rel);
+            }
+        }
+    }
+    json_files.sort();
+    let mut out = Vec::new();
+    for relative in json_files {
+        let segments: Vec<&str> = relative.split('/').collect();
+        if skill_paths
+            .iter()
+            .any(|skill| skill.is_empty() || relative.starts_with(&format!("{skill}/")))
+        {
+            continue;
+        }
+        let Some(&name) = segments.last() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if let Some(stem) = lower.strip_suffix(".mcp.json") {
+            if !stem.is_empty() {
+                out.push((relative, stem.to_string()));
+            }
+        } else if segments.len() >= 2 && segments[segments.len() - 2] == "mcp" {
+            if let Some(stem) = lower.strip_suffix(".json") {
+                out.push((relative, stem.to_string()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(unix)]

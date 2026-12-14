@@ -198,7 +198,8 @@ fn discover_repository(
             .iter()
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
-        for (path, package_id) in mcp_documents(root, &skills) {
+        for (path, package_id) in staging::discover_mcp_documents(root, &skills).unwrap_or_default()
+        {
             if agent_plugins_core::manifest::validate_package_id(&package_id, "package").is_err() {
                 errors.push(json!({ "path": path, "message": format!("{package_id} can't be a package id. Name the file with lowercase letters, digits, and hyphens, like warehouse.mcp.json.") }));
             } else if let Some((other, _)) = found.iter().find(|(_, id)| *id == package_id) {
@@ -214,63 +215,6 @@ fn discover_repository(
         }
     }
     (found, errors, fatal)
-}
-
-/// `*.mcp.json` anywhere and `*.json` directly in an `mcp` folder, outside
-/// hidden folders, `node_modules`, and skill folders; sorted by path.
-fn mcp_documents(root: &Path, skill_paths: &[String]) -> Vec<(String, String)> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if name.starts_with('.') || name == "node_modules" || kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                stack.push(entry.path());
-            } else if name.to_ascii_lowercase().ends_with(".json") {
-                files.push(entry.path());
-            }
-        }
-    }
-    let mut documents = files
-        .into_iter()
-        .filter_map(|file| {
-            let relative = file
-                .strip_prefix(root)
-                .ok()?
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            let path = relative.join("/");
-            if skill_paths
-                .iter()
-                .any(|skill| skill.is_empty() || path.starts_with(&format!("{skill}/")))
-            {
-                return None;
-            }
-            let name = relative.last()?;
-            let lower = name.to_ascii_lowercase();
-            if let Some(stem) = lower.strip_suffix(".mcp.json") {
-                Some((path.clone(), stem.to_string()))
-            } else if relative.len() >= 2 && relative[relative.len() - 2] == "mcp" {
-                lower
-                    .strip_suffix(".json")
-                    .map(|stem| (path.clone(), stem.to_string()))
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    documents.sort();
-    documents
 }
 
 pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliError> {
@@ -1089,7 +1033,7 @@ pub fn feedback(args: &FeedbackArgs, session: &Session) -> Result<Report, CliErr
         "version": item.as_ref().and_then(|item| item.installed_version.clone()),
         "app": app,
         "os": std::env::consts::OS,
-        "environment": agent_plugins_env::environment_kind(),
+        "environment": agent_plugins_core::env::environment_kind(),
         "clientVersion": marketplace::CLIENT_VERSION,
     });
     if args.include_mcp_test {

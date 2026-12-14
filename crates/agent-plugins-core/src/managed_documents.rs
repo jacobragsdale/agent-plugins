@@ -285,93 +285,6 @@ fn json_to_toml_item(value: &Value) -> Result<Item, String> {
         .ok_or_else(|| "Could not extract a serialized TOML config entry.".to_string())
 }
 
-pub fn marked_block(body: &str, marker_id: &str) -> String {
-    format!(
-        "<!-- agent-plugins:start:{marker_id} -->\n{}\n<!-- agent-plugins:end:{marker_id} -->",
-        body.trim_end()
-    )
-}
-
-pub fn set_text_blocks(contents: &[u8], blocks: &[(String, String)]) -> Result<Vec<u8>, String> {
-    let mut text = std::str::from_utf8(contents)
-        .map_err(|error| format!("Instructions file is not UTF-8: {error}"))?
-        .to_string();
-    for (marker_id, body) in blocks {
-        text = remove_text_block_string(&text, marker_id)?;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        if !text.trim().is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&marked_block(body, marker_id));
-        text.push('\n');
-    }
-    Ok(text.into_bytes())
-}
-
-pub fn remove_text_blocks(contents: &[u8], marker_ids: &[String]) -> Result<Vec<u8>, String> {
-    let mut text = std::str::from_utf8(contents)
-        .map_err(|error| format!("Instructions file is not UTF-8: {error}"))?
-        .to_string();
-    for marker_id in marker_ids {
-        text = remove_text_block_string(&text, marker_id)?;
-    }
-    Ok(text.into_bytes())
-}
-
-pub fn text_block_body(contents: &[u8], marker_id: &str) -> Result<Option<String>, String> {
-    let text = std::str::from_utf8(contents)
-        .map_err(|error| format!("Instructions file is not UTF-8: {error}"))?;
-    let start = format!("<!-- agent-plugins:start:{marker_id} -->");
-    let end = format!("<!-- agent-plugins:end:{marker_id} -->");
-    let Some(start_index) = text.find(&start) else {
-        return Ok(None);
-    };
-    if text[start_index + start.len()..].contains(&start) {
-        return Err(format!(
-            "Instruction marker {marker_id} appears more than once."
-        ));
-    }
-    let body_start = start_index + start.len();
-    let Some(relative_end) = text[body_start..].find(&end) else {
-        return Err(format!(
-            "Instruction marker {marker_id} has no closing marker."
-        ));
-    };
-    Ok(Some(
-        text[body_start..body_start + relative_end]
-            .trim_matches('\n')
-            .to_string(),
-    ))
-}
-
-fn remove_text_block_string(text: &str, marker_id: &str) -> Result<String, String> {
-    let start = format!("<!-- agent-plugins:start:{marker_id} -->");
-    let end = format!("<!-- agent-plugins:end:{marker_id} -->");
-    let Some(start_index) = text.find(&start) else {
-        return Ok(text.to_string());
-    };
-    let body_start = start_index + start.len();
-    let relative_end = text[body_start..]
-        .find(&end)
-        .ok_or_else(|| format!("Instruction marker {marker_id} has no closing marker."))?;
-    let mut removal_end = body_start + relative_end + end.len();
-    if text[removal_end..].starts_with('\n') {
-        removal_end += 1;
-    }
-    let mut output = String::with_capacity(text.len());
-    output.push_str(text[..start_index].trim_end_matches('\n'));
-    if !output.is_empty() && !text[removal_end..].trim_start_matches('\n').is_empty() {
-        output.push_str("\n\n");
-    }
-    output.push_str(text[removal_end..].trim_start_matches('\n'));
-    if !output.is_empty() && text.ends_with('\n') {
-        output.push('\n');
-    }
-    Ok(output)
-}
-
 pub fn value_digest(value: &Value) -> Result<String, String> {
     serde_json::to_vec(value)
         .map(|bytes| bytes_digest(&bytes))
@@ -488,19 +401,5 @@ mod tests {
         );
         assert!(message.starts_with("Codex and ChatGPT"));
         assert!(message.contains("/home/me/.codex/config.toml. Bad key. Fix"));
-    }
-
-    #[test]
-    fn text_blocks_round_trip_without_touching_user_text() {
-        let installed = set_text_blocks(b"# Mine\n", &[("acme".to_string(), "Rules".to_string())])
-            .expect("install");
-        assert_eq!(
-            text_block_body(&installed, "acme")
-                .expect("body")
-                .as_deref(),
-            Some("Rules")
-        );
-        let removed = remove_text_blocks(&installed, &["acme".to_string()]).expect("remove");
-        assert_eq!(String::from_utf8(removed).expect("utf8"), "# Mine\n");
     }
 }

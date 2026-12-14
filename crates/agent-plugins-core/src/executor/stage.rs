@@ -10,7 +10,7 @@ use crate::catalog::materialize_agent_skill;
 use crate::fs_retry;
 use crate::ledger::{
     self, InstallationLedger, OwnedPath, OwnedPathKind, OwnedResource, OwnedStructuredEntry,
-    OwnedTextBlock, ResourceRecord,
+    ResourceRecord,
 };
 use crate::managed_documents;
 use crate::paths::SystemPaths;
@@ -212,10 +212,9 @@ fn stage_into(
                 original_digest,
             });
         }
-        let document_digest = ledger::bytes_digest(&work.updated);
         for planned in plan.resources.values() {
-            match &planned.desired {
-                DesiredResource::StructuredEntry(desired) if desired.document_path == work.path => {
+            if let DesiredResource::StructuredEntry(desired) = &planned.desired {
+                if desired.document_path == work.path {
                     installed.push(ResourceRecord {
                         id: planned.id.clone(),
                         identity: planned.desired.identity(),
@@ -225,30 +224,12 @@ fn stage_into(
                             format: desired.format,
                             key_path: desired.key_path.clone(),
                             value_digest: managed_documents::value_digest(&desired.value)?,
-                            document_digest: document_digest.clone(),
                         }),
                         consumer_binding_ids: planned.consumer_binding_ids.clone(),
                         adapter_id: planned.adapter_id.clone(),
                         dialect_id: planned.dialect_id.clone(),
                     });
                 }
-                DesiredResource::TextBlock(desired) if desired.document_path == work.path => {
-                    installed.push(ResourceRecord {
-                        id: planned.id.clone(),
-                        identity: planned.desired.identity(),
-                        desired_digest: planned.desired.desired_digest()?,
-                        owned: OwnedResource::TextBlock(OwnedTextBlock {
-                            document_path: work.path.display().to_string(),
-                            marker_id: desired.marker_id.clone(),
-                            body_digest: ledger::bytes_digest(desired.body.trim_end().as_bytes()),
-                            document_digest: document_digest.clone(),
-                        }),
-                        consumer_binding_ids: planned.consumer_binding_ids.clone(),
-                        adapter_id: planned.adapter_id.clone(),
-                        dialect_id: planned.dialect_id.clone(),
-                    });
-                }
-                _ => {}
             }
         }
     }
@@ -271,57 +252,33 @@ pub(super) fn stage_documents(
     let mut grouped = BTreeMap::<String, (PathBuf, Option<StructuredFormat>)>::new();
     let mut apps = BTreeMap::<String, BTreeSet<String>>::new();
     for old in removed {
-        match &old.owned {
-            OwnedResource::StructuredEntry(owned) => {
-                let key = normalize_path(Path::new(&owned.document_path));
-                apps.entry(key.clone())
-                    .or_default()
-                    .insert(old.adapter_id.clone());
-                grouped.insert(
-                    key,
-                    (PathBuf::from(&owned.document_path), Some(owned.format)),
-                );
-            }
-            OwnedResource::TextBlock(owned) => {
-                let key = normalize_path(Path::new(&owned.document_path));
-                apps.entry(key.clone())
-                    .or_default()
-                    .insert(old.adapter_id.clone());
-                grouped
-                    .entry(key)
-                    .or_insert((PathBuf::from(&owned.document_path), None));
-            }
-            OwnedResource::Path(_) => {}
+        if let OwnedResource::StructuredEntry(owned) = &old.owned {
+            let key = normalize_path(Path::new(&owned.document_path));
+            apps.entry(key.clone())
+                .or_default()
+                .insert(old.adapter_id.clone());
+            grouped.insert(
+                key,
+                (PathBuf::from(&owned.document_path), Some(owned.format)),
+            );
         }
     }
     for planned in plan.resources.values() {
-        match &planned.desired {
-            DesiredResource::StructuredEntry(desired) => {
-                let key = normalize_path(&desired.document_path);
-                apps.entry(key.clone())
-                    .or_default()
-                    .insert(planned.adapter_id.clone());
-                let entry = grouped
-                    .entry(key)
-                    .or_insert((desired.document_path.clone(), Some(desired.format)));
-                if entry.1.is_some_and(|format| format != desired.format) {
-                    return Err(format!(
-                        "{} is planned with incompatible structured formats.",
-                        desired.document_path.display()
-                    ));
-                }
-                entry.1 = Some(desired.format);
+        if let DesiredResource::StructuredEntry(desired) = &planned.desired {
+            let key = normalize_path(&desired.document_path);
+            apps.entry(key.clone())
+                .or_default()
+                .insert(planned.adapter_id.clone());
+            let entry = grouped
+                .entry(key)
+                .or_insert((desired.document_path.clone(), Some(desired.format)));
+            if entry.1.is_some_and(|format| format != desired.format) {
+                return Err(format!(
+                    "{} is planned with incompatible structured formats.",
+                    desired.document_path.display()
+                ));
             }
-            DesiredResource::TextBlock(desired) => {
-                let key = normalize_path(&desired.document_path);
-                apps.entry(key.clone())
-                    .or_default()
-                    .insert(planned.adapter_id.clone());
-                grouped
-                    .entry(key)
-                    .or_insert((desired.document_path.clone(), None));
-            }
-            DesiredResource::Path(_) => {}
+            entry.1 = Some(desired.format);
         }
     }
     let desired_identities = plan
@@ -366,13 +323,10 @@ pub(super) fn stage_documents(
                     && !plan
                         .resources
                         .values()
-                        .any(|planned| match &planned.desired {
-                            DesiredResource::StructuredEntry(desired) => {
-                                desired.document_path == path
-                            }
-                            DesiredResource::TextBlock(desired) => desired.document_path == path,
-                            DesiredResource::Path(_) => false,
-                        }) =>
+                        .any(|planned| matches!(
+                            &planned.desired,
+                            DesiredResource::StructuredEntry(desired) if desired.document_path == path
+                        )) =>
             {
                 continue;
             }
@@ -392,23 +346,13 @@ pub(super) fn stage_documents(
             if desired_identities.contains(&old.identity) || resource_document(old) != Some(&path) {
                 continue;
             }
-            match &old.owned {
-                OwnedResource::StructuredEntry(owned) => {
-                    updated = managed_documents::remove_entries(
-                        &updated,
-                        owned.format,
-                        std::slice::from_ref(&owned.key_path),
-                    )
-                    .map_err(named)?;
-                }
-                OwnedResource::TextBlock(owned) => {
-                    updated = managed_documents::remove_text_blocks(
-                        &updated,
-                        std::slice::from_ref(&owned.marker_id),
-                    )
-                    .map_err(named)?;
-                }
-                OwnedResource::Path(_) => {}
+            if let OwnedResource::StructuredEntry(owned) = &old.owned {
+                updated = managed_documents::remove_entries(
+                    &updated,
+                    owned.format,
+                    std::slice::from_ref(&owned.key_path),
+                )
+                .map_err(named)?;
             }
         }
         for planned in plan.resources.values() {
@@ -418,8 +362,8 @@ pub(super) fn stage_documents(
                 || removed
                     .iter()
                     .any(|old| old.identity == planned.desired.identity());
-            match &planned.desired {
-                DesiredResource::StructuredEntry(desired) if desired.document_path == path => {
+            if let DesiredResource::StructuredEntry(desired) = &planned.desired {
+                if desired.document_path == path {
                     // An identical unmanaged entry is adopted rather than refused.
                     let unmanaged = !owned
                         && managed_documents::entry_value(
@@ -444,26 +388,6 @@ pub(super) fn stage_documents(
                     )
                     .map_err(named)?;
                 }
-                DesiredResource::TextBlock(desired) if desired.document_path == path => {
-                    let unmanaged = !owned
-                        && managed_documents::text_block_body(&updated, &desired.marker_id)
-                            .map_err(named)?
-                            .is_some();
-                    if unmanaged && !replace_unmanaged {
-                        return Err(format!(
-                            "Instruction block {} in {} is unmanaged.",
-                            desired.marker_id,
-                            path.display()
-                        ));
-                    }
-                    persistent |= unmanaged;
-                    updated = managed_documents::set_text_blocks(
-                        &updated,
-                        &[(desired.marker_id.clone(), desired.body.clone())],
-                    )
-                    .map_err(named)?;
-                }
-                _ => {}
             }
         }
         // An unchanged document still goes out: the entries it already holds

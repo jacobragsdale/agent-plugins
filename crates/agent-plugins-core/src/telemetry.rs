@@ -288,10 +288,12 @@ fn roll_up(paths: &SystemPaths, today: &str) -> Result<(), String> {
             return Ok(());
         }
         let now = crate::marketplace::epoch_seconds_now();
-        let environment = agent_plugins_env::environment_kind();
+        let environment = crate::env::environment_kind();
         for (server, tool, app, day, calls, errors, latencies) in rows {
-            let mut latencies = serde_json::from_str::<Vec<u64>>(&latencies).unwrap_or_default();
-            latencies.sort_unstable();
+            let latencies = serde_json::from_str::<Vec<u64>>(&latencies).unwrap_or_default();
+            let pct = |p: f64| {
+                (!latencies.is_empty()).then(|| crate::mcp_bridge::percentile(&latencies, p))
+            };
             let event = serde_json::json!({
                 "kind": "mcp_usage",
                 "server": server,
@@ -301,8 +303,8 @@ fn roll_up(paths: &SystemPaths, today: &str) -> Result<(), String> {
                 "calls": calls,
                 "errors": serde_json::from_str::<serde_json::Value>(&errors)
                     .unwrap_or_else(|_| serde_json::json!({})),
-                "p50Ms": percentile(&latencies, 50),
-                "p95Ms": percentile(&latencies, 95),
+                "p50Ms": pct(50.0),
+                "p95Ms": pct(95.0),
                 "day": day,
                 "occurredAt": crate::marketplace::rfc3339_now(),
                 "clientVersion": crate::marketplace::CLIENT_VERSION,
@@ -314,14 +316,6 @@ fn roll_up(paths: &SystemPaths, today: &str) -> Result<(), String> {
             .map_err(sql_error)?;
         trim(transaction, now)
     })
-}
-
-fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
-    if sorted.is_empty() {
-        return None;
-    }
-    let index = (sorted.len() * percent).div_ceil(100).saturating_sub(1);
-    sorted.get(index.min(sorted.len() - 1)).copied()
 }
 
 fn today() -> String {

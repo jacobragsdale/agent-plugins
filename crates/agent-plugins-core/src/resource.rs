@@ -72,20 +72,10 @@ pub struct DesiredStructuredEntry {
     pub value: Value,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DesiredTextBlock {
-    pub document_path: PathBuf,
-    pub marker_id: String,
-    pub body: String,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum DesiredResource {
     Path(DesiredPath),
     StructuredEntry(DesiredStructuredEntry),
-    /// Instruction-file blocks. The executor handles them; no adapter emits one yet.
-    #[cfg_attr(not(test), allow(dead_code))]
-    TextBlock(DesiredTextBlock),
 }
 
 impl DesiredResource {
@@ -96,11 +86,6 @@ impl DesiredResource {
                 "entry:{}:{}",
                 normalized_path(&resource.document_path),
                 resource.key_path.join(".")
-            ),
-            Self::TextBlock(resource) => format!(
-                "block:{}:{}",
-                normalized_path(&resource.document_path),
-                resource.marker_id
             ),
         }
     }
@@ -131,7 +116,6 @@ impl DesiredResource {
                 })?;
                 hash_field(&mut hasher, &bytes);
             }
-            Self::TextBlock(resource) => hash_field(&mut hasher, resource.body.as_bytes()),
         }
         Ok(hex_encode(&hasher.finalize()))
     }
@@ -281,19 +265,5 @@ mod tests {
             .add_resource(path(&"b".repeat(64)), "codex", "codex", "codex-current")
             .expect_err("collision")
             .contains("Conflicting desired content"));
-    }
-
-    #[test]
-    fn text_block_identity_includes_marker() {
-        let resource = DesiredResource::TextBlock(DesiredTextBlock {
-            document_path: PathBuf::from("home/.agents/AGENTS.md"),
-            marker_id: "acme-review".to_string(),
-            body: "Review every change.\n".to_string(),
-        });
-        assert_eq!(
-            resource.identity(),
-            "block:home/.agents/agents.md:acme-review"
-        );
-        assert_eq!(resource.desired_digest().expect("digest").len(), 64);
     }
 }

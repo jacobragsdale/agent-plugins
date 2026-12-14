@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use super::{
-    effective, lane, load_publishers, not_owner, publisher_of, split, valid_namespace,
-    valid_package_id, PublisherView, View, Visibility, OFFICIAL_NAMESPACE,
+    effective, lane, load_publishers, not_owner, publisher_of, split, PublisherView, View,
+    Visibility, OFFICIAL_NAMESPACE,
 };
 use crate::{db, AppState, Error, Identity, Result};
 
@@ -432,26 +432,5 @@ async fn claim_publisher(conn: &mut PgConnection, ns: &str) -> Result<()> {
 }
 
 fn check_target(user: &Identity, ns: &str, id: &str) -> Result<()> {
-    if !user.owns(ns) {
-        if user.is_machine {
-            return Err(Error::forbidden(format!(
-                "{} may not publish to {ns}. A team owner creates a publish token for {ns}, or registers this pipeline under the team's CI settings.",
-                user.account
-            )));
-        }
-        if user.in_team(ns) {
-            return Err(Error::forbidden(format!(
-                "{} is a member of {ns}, not a publisher. Ask a team owner to make you a publisher.",
-                user.account
-            )));
-        }
-        return Err(not_owner(&user.account, ns));
-    }
-    if !valid_namespace(ns) {
-        return Err(Error::invalid(format!("{ns} is not a valid namespace.")));
-    }
-    if !valid_package_id(id) {
-        return Err(Error::invalid(format!("{id} is not a valid package id.")));
-    }
-    Ok(())
+    crate::publish::model::check_target(user, ns, id)
 }

@@ -163,9 +163,8 @@ The Admin page shows active users, installs, and the installed base of every pac
 - [Publish from Git](docs/ci.md): repository layout, `agent-plugins.json`, tokens and OIDC publishers, and the pipeline templates in [`ci/`](ci/).
 - [Roll out Agent Plugins](docs/rollout.md): the server, upgrading from V1, the Windows fleet, containers, telemetry, incidents, and backups.
 - [Work on Agent Plugins](docs/development.md): the workspace, the verification loop, and the recurring changes.
-- [`mcp-bridge` proposal](docs/mcp-bridge-proposal.md): why and how every MCP-capable AI app reaches remote MCP servers through the local bridge.
-- [V2 plan](V2_PLAN.md): the architecture and decisions behind this release.
-- [Rust API design and verification](docs/rust-api.md) covers the shared library, Windows authentication, migrations, acceptance checks and rollback.
+- [Simplification plan](SIMPLIFICATION_PLAN.md): the roadmap for streamlining the server, portal, and client.
+- [Rust API design](docs/rust-api.md): the shared library, Windows authentication, migrations, and architecture overview.
 - [`server/openapi.json`](server/openapi.json) is the pinned REST contract. [`server/README.md`](server/README.md) and [`website/README.md`](website/README.md) cover the server and portal dev loops.
 
 ## Develop

@@ -24,7 +24,7 @@ pub fn set(exe: &Path, enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         use winreg::enums::KEY_SET_VALUE;
-        let hkcu = crate::windows::hkcu();
+        let hkcu = super::windows::hkcu();
         // A choice made here overrides one made in Task Manager.
         if let Ok(approved) = hkcu.open_subkey_with_flags(APPROVED, KEY_SET_VALUE) {
             let _ = approved.delete_value(VALUE);
@@ -58,7 +58,7 @@ pub fn set(exe: &Path, enabled: bool) -> Result<(), String> {
 pub fn is_set() -> bool {
     #[cfg(windows)]
     {
-        crate::windows::hkcu()
+        super::windows::hkcu()
             .open_subkey(RUN)
             .and_then(|run| run.get_value::<String, _>(VALUE))
             .is_ok()

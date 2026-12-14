@@ -466,7 +466,7 @@ pub async fn save_connector_settings(values: BTreeMap<String, String>) -> Result
         .collect::<Vec<_>>();
     // Announcing the change to every window can wait seconds on a hung one.
     run_blocking("Connector settings", move || {
-        agent_plugins_env::user_env::save(&values)
+        crate::env::user_env::save(&values)
     })
     .await
 }

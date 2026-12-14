@@ -239,13 +239,7 @@ pub(crate) fn eligible(version: &DiscoveryVersion) -> bool {
         && matches!(version.mcp_approval.as_str(), "Approved" | "NotRequired")
 }
 
-pub(crate) fn parse_semver(text: &str) -> (u64, u64, u64) {
-    let mut parts = text.trim().split('.');
-    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (major, minor, patch)
-}
+pub(crate) use crate::access::parse_semver;
 
 pub(crate) fn components(package: &DiscoveryPackage, version: &DiscoveryVersion) -> Vec<Candidate> {
     let mut out = Vec::new();

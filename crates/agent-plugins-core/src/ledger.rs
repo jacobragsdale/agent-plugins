@@ -36,16 +36,6 @@ pub struct OwnedStructuredEntry {
     pub format: StructuredFormat,
     pub key_path: Vec<String>,
     pub value_digest: String,
-    pub document_digest: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnedTextBlock {
-    pub document_path: String,
-    pub marker_id: String,
-    pub body_digest: String,
-    pub document_digest: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -53,7 +43,6 @@ pub struct OwnedTextBlock {
 pub enum OwnedResource {
     Path(OwnedPath),
     StructuredEntry(OwnedStructuredEntry),
-    TextBlock(OwnedTextBlock),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

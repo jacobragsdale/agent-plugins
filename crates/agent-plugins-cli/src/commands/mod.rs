@@ -90,7 +90,7 @@ fn remove_from_path() -> Result<Report, CliError> {
     let Some(dir) = exe.parent() else {
         return Report::new(serde_json::json!({ "removed": false }), "");
     };
-    let removed = agent_plugins_env::user_path::remove(dir).map_err(CliError::from_core)?;
+    let removed = agent_plugins_core::env::user_path::remove(dir).map_err(CliError::from_core)?;
     Report::new(
         serde_json::json!({ "removed": removed, "folder": dir.display().to_string() }),
         if removed {

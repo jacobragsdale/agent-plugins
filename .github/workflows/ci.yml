@@ -6,8 +6,6 @@ on:
   pull_request:
 
 env:
-  # Bundled into the Windows installer (src-tauri/tools). Bump deliberately.
-  UV_VERSION: 0.8.0
   CARGO_BUILD_JOBS: 4
 
 jobs:
@@ -52,12 +50,11 @@ jobs:
       - run: pnpm format:check
       - run: pnpm build
       - run: cargo fmt --all --check
-      # The headless CLI and the environment crate build on their own, with no
-      # GUI dependencies, for containers, sandbox VMs, and WSL. Build the CLI
-      # before workspace clippy/tests so Tauri's Windows resource check finds
+      # The headless CLI builds on its own, with no GUI dependencies, for
+      # containers, sandbox VMs, and WSL. Build the CLI before workspace
+      # clippy/tests so Tauri's Windows resource check finds
       # target/release/agent-plugins.exe.
       - run: cargo build --locked --release -p agent-plugins-cli
-      - run: cargo build --locked --release -p agent-plugins-env
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace -- --test-threads=4
 
@@ -76,19 +73,6 @@ jobs:
           path: target/x86_64-unknown-linux-musl/release/agent-plugins
           if-no-files-found: error
           retention-days: 7
-
-      - name: Fetch the bundled uv for the Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $base = "https://github.com/astral-sh/uv/releases/download/$env:UV_VERSION"
-          $zip = Join-Path $env:RUNNER_TEMP "uv.zip"
-          Invoke-WebRequest "$base/uv-x86_64-pc-windows-msvc.zip" -OutFile $zip
-          Invoke-WebRequest "$base/uv-x86_64-pc-windows-msvc.zip.sha256" -OutFile "$zip.sha256"
-          $expected = (Get-Content "$zip.sha256").Split(" ")[0].ToLower()
-          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($expected -ne $actual) { throw "uv checksum mismatch: $actual" }
-          Expand-Archive $zip -DestinationPath src-tauri/tools -Force
 
       - name: Build Windows application bundles
         if: runner.os == 'Windows'

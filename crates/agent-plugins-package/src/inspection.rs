@@ -256,20 +256,9 @@ fn placeholders(text: &str) -> Vec<String> {
 /// A SKILL.md header as JSON, or None when the file has none or it is not valid YAML.
 fn skill_header(path: &std::path::Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return None;
-    }
-    let mut header = String::new();
-    for line in lines {
-        if line.trim() == "---" {
-            let value = serde_yaml_ng::from_str::<serde_json::Value>(&header).ok()?;
-            return value.is_object().then_some(value);
-        }
-        header.push_str(line);
-        header.push('\n');
-    }
-    None
+    let (frontmatter, _) = crate::catalog::split_skill_markdown(&text).ok()?;
+    let value = serde_yaml_ng::from_str::<serde_json::Value>(frontmatter).ok()?;
+    value.is_object().then_some(value)
 }
 
 /// Tags written as a list or as one comma-separated string, lowercased.

@@ -69,7 +69,7 @@ fn apply_launch_at_login_default() {
     let wanted = policy.or_else(|| {
         (!agent_plugins_core::host_setup::launch_default_applied(&paths)).then_some(true)
     });
-    let enabled = agent_plugins_env::launch_at_login::is_set();
+    let enabled = agent_plugins_core::env::launch_at_login::is_set();
     let result = match wanted {
         Some(wanted) if wanted != enabled => set_launch_at_login(wanted),
         _ => Ok(()),
@@ -88,7 +88,7 @@ fn apply_launch_at_login_default() {
 /// up, then makes the tray's check mark match what was applied.
 pub(crate) fn settle_launch_at_login<R: Runtime>(item: &CheckMenuItem<R>) {
     apply_launch_at_login_default();
-    if let Err(error) = item.set_checked(agent_plugins_env::launch_at_login::is_set()) {
+    if let Err(error) = item.set_checked(agent_plugins_core::env::launch_at_login::is_set()) {
         eprintln!("Could not update the Launch at Login menu state: {error}");
     }
 }
@@ -96,11 +96,11 @@ pub(crate) fn settle_launch_at_login<R: Runtime>(item: &CheckMenuItem<R>) {
 fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     let exe =
         std::env::current_exe().map_err(|error| format!("Could not find this program: {error}"))?;
-    agent_plugins_env::launch_at_login::set(&exe, enabled)
+    agent_plugins_core::env::launch_at_login::set(&exe, enabled)
 }
 
 fn toggle_launch_at_login<R: Runtime>(item: &CheckMenuItem<R>) -> Result<(), String> {
-    let was_enabled = agent_plugins_env::launch_at_login::is_set();
+    let was_enabled = agent_plugins_core::env::launch_at_login::is_set();
     match set_launch_at_login(!was_enabled) {
         Ok(()) => item.set_checked(!was_enabled).map_err(|error| {
             format!("Launch at login changed, but the tray menu could not be updated: {error}")
@@ -129,7 +129,7 @@ pub(crate) fn setup<R: Runtime>(app: &mut App<R>) -> Result<CheckMenuItem<R>, Bo
         true,
         None::<&str>,
     )?;
-    let launch_at_login_enabled = agent_plugins_env::launch_at_login::is_set();
+    let launch_at_login_enabled = agent_plugins_core::env::launch_at_login::is_set();
     let launch_at_login_item = CheckMenuItem::with_id(
         app,
         LAUNCH_AT_LOGIN_MENU_ID,

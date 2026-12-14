@@ -477,7 +477,7 @@ fn mcp_component_description(server: &McpServer) -> String {
     }
 }
 
-fn split_skill_markdown(contents: &str) -> Result<(&str, &str), String> {
+pub(crate) fn split_skill_markdown(contents: &str) -> Result<(&str, &str), String> {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let first_end = contents
         .find('\n')

@@ -306,7 +306,6 @@ pub fn run(input: &PreflightInput<'_>) -> (PreflightReport, PreflightFindings) {
     );
     catalog_check(&mut out, input.catalog_age_seconds);
     agent_checks(&mut out, input);
-    env_checks(&mut out);
     dependency_checks(&mut out, input);
 
     let blocked = out.checks.iter().any(|check| check.blocking);
@@ -584,62 +583,6 @@ fn host_checks(
             None,
             false,
         ),
-    }
-}
-
-/// The host environment `agent-plugins-env doctor` validates: the bundled
-/// tools and CLI folders on PATH, `uv`/`uvx`, uv's trust and index settings,
-/// the proxy variables, and a live probe of the package index. Proxy and
-/// PATH checks belong to the host group, the rest to dependencies.
-fn env_checks(out: &mut Collector) {
-    let started = Instant::now();
-    let report = agent_plugins_env::doctor(
-        &mut agent_plugins_env::LiveHost,
-        &agent_plugins_env::EnvConfig::from_environment(),
-        false,
-    );
-    for check in report.checks {
-        let (status, remediation) = match check.status {
-            agent_plugins_env::CheckStatus::Pass => (CheckStatus::Ok, None),
-            agent_plugins_env::CheckStatus::Fixed => {
-                (CheckStatus::Ok, Some(Remediation::AutoFixed))
-            }
-            agent_plugins_env::CheckStatus::Warn => (
-                CheckStatus::Warn,
-                check.hint.map(|text| Remediation::Manual { text }),
-            ),
-            agent_plugins_env::CheckStatus::Fail => (
-                CheckStatus::Fail,
-                check.hint.map(|text| Remediation::Manual { text }),
-            ),
-        };
-        out.push(
-            started,
-            &env_check_id(&check.id),
-            &env_check_title(&check.id),
-            status,
-            check.message,
-            remediation,
-            false,
-        );
-    }
-}
-
-fn env_check_id(id: &str) -> String {
-    if id == "proxy" || id.starts_with("path.") {
-        format!("host.{id}")
-    } else {
-        format!("dependencies.{id}")
-    }
-}
-
-fn env_check_title(id: &str) -> String {
-    match id {
-        "proxy" => "Proxy configuration".to_string(),
-        "path.tools" => "Bundled tools on PATH".to_string(),
-        "path.cli" => "Command line on PATH".to_string(),
-        "uv" | "uvx" => format!("{id} runs"),
-        other => other.to_string(),
     }
 }
 
@@ -1297,13 +1240,6 @@ mod tests {
         assert!(ensure_writable(&dir).expect("writable"));
         assert!(!ensure_writable(&dir).expect("writable again"));
         assert!(std::fs::read_dir(&dir).expect("read").next().is_none());
-    }
-
-    #[test]
-    fn doctor_checks_map_to_preflight_groups() {
-        assert_eq!(env_check_id("proxy"), "host.proxy");
-        assert_eq!(env_check_id("path.cli"), "host.path.cli");
-        assert_eq!(env_check_id("uv"), "dependencies.uv");
     }
 
     fn profile_state(target_id: TargetId, enabled: bool) -> AgentProfileState {

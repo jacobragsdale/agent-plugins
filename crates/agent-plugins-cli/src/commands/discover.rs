@@ -307,7 +307,7 @@ pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
                 for variable in env {
                     let set = variable["name"]
                         .as_str()
-                        .is_some_and(agent_plugins_env::user_env::is_set);
+                        .is_some_and(agent_plugins_core::env::user_env::is_set);
                     variable["isSet"] = json!(set);
                 }
             }
@@ -748,12 +748,37 @@ pub fn agents() -> Result<Report, CliError> {
     Report::new(states, text.into_string())
 }
 
-pub fn doctor(args: &DoctorArgs, json_output: bool) -> Result<Report, CliError> {
-    let report = agent_plugins_env::doctor(
-        &mut agent_plugins_env::LiveHost,
-        &agent_plugins_env::EnvConfig::from_environment(),
-        args.fix,
-    );
+pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError> {
+    let mut checks = Vec::new();
+    let cli_on_path = agent_plugins_core::env::find_program("agent-plugins").is_some();
+    if !cli_on_path && args.fix {
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        {
+            let _ = agent_plugins_core::env::user_path::add(&dir);
+        }
+    }
+    checks.push(json!({
+        "id": "path.cli",
+        "status": if cli_on_path { "pass" } else { "warn" },
+        "message": if cli_on_path {
+            "agent-plugins is on PATH.".to_string()
+        } else {
+            "agent-plugins is not on PATH.".to_string()
+        },
+        "hint": (!cli_on_path).then_some("Add the folder containing agent-plugins to your PATH."),
+    }));
+    let uv_path = agent_plugins_core::env::find_program("uv");
+    checks.push(json!({
+        "id": "uv",
+        "status": if uv_path.is_some() { "pass" } else { "warn" },
+        "message": match &uv_path {
+            Some(path) => format!("Found uv at {}.", path.display()),
+            None => "uv was not found on PATH (only needed for Python-scripted skills).".to_string(),
+        },
+        "hint": uv_path.is_none().then_some("Install uv separately if you run Python-scripted skills."),
+    }));
     let paths = paths()?;
     agent_profiles::apply_detected_defaults(&paths);
     let apps = agent_profiles::states(&paths).map_err(CliError::from_core)?;
@@ -763,54 +788,22 @@ pub fn doctor(args: &DoctorArgs, json_output: bool) -> Result<Report, CliError> 
         .map(|app| app.display_name.clone())
         .collect::<Vec<_>>();
     let tier1 = apps.iter().any(|app| app.detected && app.tier1);
-    let mut checks = serde_json::to_value(&report.checks)
-        .map_err(|error| CliError::internal(error.to_string()))?;
-    if let Some(list) = checks.as_array_mut() {
-        list.push(json!({
-            "id": "ai-apps",
-            "status": if tier1 { "pass" } else { "warn" },
-            "message": if detected.is_empty() {
-                "No supported AI app was found.".to_string()
-            } else {
-                format!("Found {}.", detected.join(", "))
-            },
-            "hint": (!tier1).then_some(agent_profiles::INSTALL_AN_APP),
-        }));
-    }
+    checks.push(json!({
+        "id": "ai-apps",
+        "status": if tier1 { "pass" } else { "warn" },
+        "message": if detected.is_empty() {
+            "No supported AI app was found.".to_string()
+        } else {
+            format!("Found {}.", detected.join(", "))
+        },
+        "hint": (!tier1).then_some(agent_profiles::INSTALL_AN_APP),
+    }));
     let data = json!({
-        "ok": report.ok(),
-        "environment": agent_plugins_env::environment_kind(),
+        "ok": true,
+        "environment": agent_plugins_core::env::environment_kind(),
         "checks": checks,
         "apps": apps,
     });
-    let failed = report
-        .checks
-        .iter()
-        .filter(|check| check.status == agent_plugins_env::CheckStatus::Fail)
-        .count();
-    if failed > 0 {
-        let names = report
-            .checks
-            .iter()
-            .filter(|check| check.status == agent_plugins_env::CheckStatus::Fail)
-            .map(|check| check.id.clone())
-            .collect::<Vec<_>>();
-        let mut error =
-            CliError::validation(format!("{failed} check(s) failed: {}.", names.join(", ")))
-                .with_details(data);
-        if !args.fix {
-            error =
-                error.with_hint("Run `agent-plugins doctor --fix` to repair what can be repaired.");
-        }
-        if let (false, CliError::Validation(problem)) = (json_output, &error) {
-            // A person still wants to read every check.
-            eprint!(
-                "{}",
-                doctor_text(problem.details.as_ref().unwrap_or(&Value::Null))
-            );
-        }
-        return Err(error);
-    }
     let text = doctor_text(&data);
     Report::new(data, text)
 }

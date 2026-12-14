@@ -667,7 +667,7 @@ impl ClientEvent {
             to_version: None,
             device: None,
             installed_versions: None,
-            environment: agent_plugins_env::environment_kind().to_string(),
+            environment: crate::env::environment_kind().to_string(),
             app: calling_app().to_string(),
         }
     }

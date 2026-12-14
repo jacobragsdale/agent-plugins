@@ -246,9 +246,6 @@ fn validate_document_identity_collisions(plan: &OperationPlan) -> Result<(), Str
             DesiredResource::StructuredEntry(entry) => {
                 documents.insert(normalize(&entry.document_path));
             }
-            DesiredResource::TextBlock(block) => {
-                documents.insert(normalize(&block.document_path));
-            }
         }
     }
     if let Some(conflict) = path_resources.intersection(&documents).next() {
@@ -396,7 +393,6 @@ pub fn preview(item: &CatalogItem, plan: &OperationPlan) -> InstallPreview {
                 kind: match resource.desired {
                     DesiredResource::Path(_) => "ownedPath",
                     DesiredResource::StructuredEntry(_) => "ownedStructuredEntry",
-                    DesiredResource::TextBlock(_) => "ownedTextBlock",
                 }
                 .to_string(),
                 identity: resource.desired.identity(),

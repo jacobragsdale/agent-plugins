@@ -16,10 +16,6 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
-/// Files and folders together; `validate_catalog_tree` holds files to
-/// `MAX_SOURCE_FILES` once the archive is out.
-/// The most a tar stream may decompress to: the file bytes plus headers,
-/// padding, and long names.
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ArtifactValidators {
@@ -213,10 +209,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Cursor;
-    use std::path::{Path, PathBuf};
-    const MAX_TAR_STREAM_BYTES: u64 = 2 * crate::sources::MAX_SOURCE_BYTES;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use zip::write::SimpleFileOptions;
@@ -378,35 +373,6 @@ mod tests {
         assert!(written <= 2, "{written} bytes written");
     }
 
-    #[test]
-    fn tar_gz_streams_stop_at_the_bound() {
-        let mut header = tar::Header::new_gnu();
-        header.set_path("././@LongLink").expect("path");
-        header.set_entry_type(tar::EntryType::GNULongName);
-        header.set_size(MAX_TAR_STREAM_BYTES + 1);
-        header.set_cksum();
-        // Repeat one sync-flushed block of zeros instead of deflating the
-        // whole stream, which is slow in a debug build.
-        let mut compress = flate2::Compress::new(flate2::Compression::fast(), false);
-        let mut deflate = |input: &[u8]| {
-            let mut output = Vec::with_capacity(input.len() + 1024);
-            compress
-                .compress_vec(input, &mut output, flate2::FlushCompress::Sync)
-                .expect("deflate");
-            output
-        };
-        let mut bytes = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-        bytes.extend(deflate(header.as_bytes()));
-        let chunk = 1024 * 1024;
-        let zeros = deflate(&vec![0; chunk]);
-        for _ in 0..=MAX_TAR_STREAM_BYTES / chunk as u64 {
-            bytes.extend_from_slice(&zeros);
-        }
-        let destination = tempfile::tempdir().expect("dest");
-        let error = extract_source_archive(&bytes, destination.path()).expect_err("bomb");
-        assert!(error.contains("beyond 50 MB"), "{error}");
-    }
-
     #[cfg(unix)]
     #[test]
     fn extraction_keeps_executable_bits() {
@@ -416,24 +382,18 @@ mod tests {
         fs::write(&script, "#!/bin/sh\n").expect("script");
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
         let zip = crate::staging::zip_tree(tree.path()).expect("zip");
-        let mut builder = tar::Builder::new(Vec::new());
-        builder.mode(tar::HeaderMode::Complete);
-        builder.append_dir_all("repo", tree.path()).expect("tar");
-        let tar = builder.into_inner().expect("tar");
-        for bytes in [zip, tar] {
-            let destination = tempfile::tempdir().expect("dest");
-            extract_source_archive(&bytes, destination.path()).expect("extract");
-            let mode = fs::metadata(destination.path().join("skills/review/x.sh"))
-                .expect("x.sh")
-                .permissions()
-                .mode();
-            assert_ne!(mode & 0o111, 0, "{mode:o}");
-            let plain = fs::metadata(destination.path().join("agent-plugins.json"))
-                .expect("manifest")
-                .permissions()
-                .mode();
-            assert_eq!(plain & 0o111, 0, "{plain:o}");
-        }
+        let destination = tempfile::tempdir().expect("dest");
+        extract_source_archive(&zip, destination.path()).expect("extract");
+        let mode = fs::metadata(destination.path().join("skills/review/x.sh"))
+            .expect("x.sh")
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "{mode:o}");
+        let plain = fs::metadata(destination.path().join("agent-plugins.json"))
+            .expect("manifest")
+            .permissions()
+            .mode();
+        assert_eq!(plain & 0o111, 0, "{plain:o}");
     }
 
     #[test]

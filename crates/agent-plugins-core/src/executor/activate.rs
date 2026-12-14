@@ -1,13 +1,11 @@
 //! Ledger commit after a staged journal activates.
 
 use super::journal::{activate, cleanup_staging, finish_committed, rollback, write_journal};
-use super::{resource_document, transaction_id, TransactionJournal, JOURNAL_FILE};
+use super::{transaction_id, TransactionJournal, JOURNAL_FILE};
 use crate::fs_retry;
-use crate::ledger::{self, InstallationLedger, OwnedResource};
+use crate::ledger::{self, InstallationLedger};
 use crate::paths::SystemPaths;
 use crate::sources::sync_directory;
-use std::fs;
-use std::path::Path;
 
 pub(super) fn commit(
     paths: &SystemPaths,
@@ -56,42 +54,4 @@ pub(super) fn persist_reset_ledger(
 ) -> Result<(), String> {
     next.last_transaction_id = Some(transaction_id(label));
     crate::ledger::write(paths, next)
-}
-
-pub(super) fn update_document_digests_from_journal(
-    ledger: &mut InstallationLedger,
-    journal: &TransactionJournal,
-) -> Result<(), String> {
-    for mutation in &journal.mutations {
-        let Some(staging) = &mutation.staging else {
-            continue;
-        };
-        let target = Path::new(&mutation.target);
-        let affects_document = ledger
-            .resources
-            .values()
-            .any(|resource| resource_document(resource).is_some_and(|path| path == target));
-        if !affects_document {
-            continue;
-        }
-        let bytes = fs::read(staging).map_err(|error| {
-            cleanup_staging(journal);
-            format!("Could not hash {staging}: {error}")
-        })?;
-        let digest = ledger::bytes_digest(&bytes);
-        for resource in ledger.resources.values_mut() {
-            match &mut resource.owned {
-                OwnedResource::StructuredEntry(owned)
-                    if Path::new(&owned.document_path) == target =>
-                {
-                    owned.document_digest.clone_from(&digest);
-                }
-                OwnedResource::TextBlock(owned) if Path::new(&owned.document_path) == target => {
-                    owned.document_digest.clone_from(&digest);
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
 }

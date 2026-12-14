@@ -99,7 +99,7 @@ pub(crate) fn connect(paths: &SystemPaths) -> Result<Connection, String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !initialized.contains(&file) {
-        initialize(paths, &mut connection)?;
+        initialize(&mut connection)?;
         initialized.insert(file);
     }
     Ok(connection)
@@ -116,7 +116,7 @@ fn sql_error(error: rusqlite::Error) -> String {
     format!("The state database refused a change: {error}")
 }
 
-fn initialize(paths: &SystemPaths, connection: &mut Connection) -> Result<(), String> {
+fn initialize(connection: &mut Connection) -> Result<(), String> {
     connection.execute_batch(SCHEMA).map_err(sql_error)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -124,20 +124,7 @@ fn initialize(paths: &SystemPaths, connection: &mut Connection) -> Result<(), St
     if meta_get(&transaction, "schema_version")?.is_none() {
         meta_set(&transaction, "schema_version", &SCHEMA_VERSION.to_string())?;
     }
-    let imported = meta_get(&transaction, "v4_import")?.is_some();
-    if !imported {
-        crate::state_import::import_v4(paths, &transaction)?;
-        meta_set(
-            &transaction,
-            "v4_import",
-            &crate::marketplace::rfc3339_now(),
-        )?;
-        bump_revision(&transaction)?;
-    }
     transaction.commit().map_err(sql_error)?;
-    // After the commit, so a failed import leaves the old files to try again.
-    // Also on later opens, in case a previous run stopped in between.
-    crate::state_import::rename_imported(paths);
     Ok(())
 }
 

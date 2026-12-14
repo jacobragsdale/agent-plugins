@@ -13,7 +13,6 @@ use super::service::{
 use crate::{AppState, Error, Identity, Result};
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const ACTION_FAILED: &str = "failed";
@@ -316,7 +315,11 @@ fn extract_and_discover(archive: &[u8], input_dir: &Path, ns: &str) -> Result<Ex
 
     if !survey.has_manifest {
         let skill_paths: Vec<String> = found.iter().map(|p| p.path.clone()).collect();
-        for (path, package_id) in discover_mcp_documents(&canonical_input, &skill_paths)? {
+        let mut docs =
+            agent_plugins_package::staging::discover_mcp_documents(&canonical_input, &skill_paths)
+                .map_err(Error::invalid)?;
+        docs.sort_by(|a, b| ordinal_cmp(&a.0, &b.0));
+        for (path, package_id) in docs {
             if !is_valid_package_id(&package_id) {
                 results.push(fail(
                     None,
@@ -366,90 +369,6 @@ fn extract_and_discover(archive: &[u8], input_dir: &Path, ns: &str) -> Result<Ex
         found,
         initial_results: results,
     })
-}
-
-/// Finds MCP documents outside discovered skill folders: every `*.json` directly inside an `mcp/`
-/// directory and every `*.mcp.json`, skipping hidden directories/files and `node_modules`.
-fn discover_mcp_documents(root: &Path, skill_paths: &[String]) -> Result<Vec<(String, String)>> {
-    let mut json_files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                continue;
-            }
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            if name_str.starts_with('.') || name_str == "node_modules" {
-                continue;
-            }
-            let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if file_type.is_file()
-                && strip_suffix_ignore_ascii_case(name_str, ".json").is_some()
-            {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                json_files.push(rel);
-            }
-        }
-    }
-
-    json_files.sort_by(|a, b| ordinal_cmp(a, b));
-
-    let mut out = Vec::new();
-    for relative in json_files {
-        let segments: Vec<&str> = relative.split('/').collect();
-        if segments
-            .iter()
-            .any(|seg| seg.starts_with('.') || *seg == "node_modules")
-        {
-            continue;
-        }
-        if skill_paths
-            .iter()
-            .any(|skill| skill.is_empty() || relative.starts_with(&format!("{skill}/")))
-        {
-            continue;
-        }
-        let Some(&name) = segments.last() else {
-            continue;
-        };
-        if let Some(stem) = strip_suffix_ignore_ascii_case(name, ".mcp.json") {
-            if !stem.is_empty() {
-                let id = stem.to_ascii_lowercase();
-                out.push((relative, id));
-            }
-        } else if segments.len() >= 2 && segments[segments.len() - 2] == "mcp" {
-            if let Some(stem) = strip_suffix_ignore_ascii_case(name, ".json") {
-                let id = stem.to_ascii_lowercase();
-                out.push((relative, id));
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
-    let bytes = text.as_bytes();
-    let suffix_bytes = suffix.as_bytes();
-    if bytes.len() >= suffix_bytes.len()
-        && bytes[bytes.len() - suffix_bytes.len()..].eq_ignore_ascii_case(suffix_bytes)
-    {
-        Some(&text[..text.len() - suffix.len()])
-    } else {
-        None
-    }
 }
 
 async fn find_and_prune_removed(

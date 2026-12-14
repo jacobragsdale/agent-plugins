@@ -125,119 +125,43 @@ pub fn is_marketplace_url(url: &str) -> bool {
 pub use agent_plugins_package::hash::{hex_encode, sha256_hex};
 pub fn canonicalize_artifact_url(input: &str) -> Result<String, String> {
     let input = input.trim();
-    let (scheme, remainder) = input
-        .split_once("://")
-        .ok_or_else(|| artifact_url_error("Use an https:// URL."))?;
+    if input
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || input.contains('\\')
+    {
+        return Err(artifact_url_error("The URL contains an invalid character."));
+    }
+    let mut parsed =
+        url::Url::parse(input).map_err(|_| artifact_url_error("Use an https:// URL."))?;
     // A marketplace that AGENT_PLUGINS_MARKETPLACE_URL names over HTTP (on
     // localhost, or anywhere in a development build) is read over HTTP.
-    let development = scheme.eq_ignore_ascii_case("http")
+    let development = parsed.scheme() == "http"
         && marketplace_base_url().is_some_and(|base| {
             input
                 .to_ascii_lowercase()
                 .starts_with(&format!("{}/", base.to_ascii_lowercase()))
         });
-    if !scheme.eq_ignore_ascii_case("https") && !development {
+    if parsed.scheme() != "https" && !development {
         return Err(artifact_url_error(
             "Only https:// URLs are supported. HTTP, including LAN Nexus, is not accepted.",
         ));
     }
-    if remainder.is_empty()
-        || remainder
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || remainder.contains('\\')
-    {
-        return Err(artifact_url_error("The URL contains an invalid character."));
-    }
-    let remainder = remainder
-        .split_once('#')
-        .map_or(remainder, |(without_fragment, _)| without_fragment);
-    let (authority, path_and_query) = remainder
-        .split_once('/')
-        .ok_or_else(|| artifact_url_error("The URL must include a path."))?;
-    if authority.is_empty() || authority.contains('@') {
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.host_str().is_none() {
         return Err(artifact_url_error(
             "Artifact URLs may not contain credentials or an empty host.",
         ));
     }
-    if path_and_query.is_empty() {
-        return Err(artifact_url_error("The URL must include a path."));
-    }
-    let (path, query) = path_and_query
-        .split_once('?')
-        .map_or((path_and_query, None), |(path, query)| (path, Some(query)));
-    let path = path.trim_end_matches('/');
+    let path = parsed.path().trim_end_matches('/').to_string();
     if path.is_empty() {
         return Err(artifact_url_error("The URL must include a path."));
     }
-    let (host, port) = canonical_host_and_port(authority)?;
-    let mut canonical = format!("{}://{host}", if development { "http" } else { "https" });
-    if let Some(port) = port {
-        canonical.push(':');
-        canonical.push_str(port);
+    if parsed.query() == Some("") {
+        return Err(artifact_url_error("The URL has an empty query string."));
     }
-    canonical.push('/');
-    canonical.push_str(path);
-    if let Some(query) = query {
-        if query.is_empty() {
-            return Err(artifact_url_error("The URL has an empty query string."));
-        }
-        canonical.push('?');
-        canonical.push_str(query);
-    }
-    Ok(canonical)
-}
-
-fn canonical_host_and_port(host_port: &str) -> Result<(String, Option<&str>), String> {
-    let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
-        let closing = bracketed
-            .find(']')
-            .ok_or_else(|| artifact_url_error("The URL has an invalid IPv6 host."))?;
-        let host_end = closing + 1;
-        let host = &host_port[..=host_end];
-        let suffix = &host_port[host_end + 1..];
-        let port = if suffix.is_empty() {
-            None
-        } else {
-            Some(
-                suffix
-                    .strip_prefix(':')
-                    .ok_or_else(|| artifact_url_error("The URL has an invalid host."))?,
-            )
-        };
-        (host, port)
-    } else {
-        if host_port.matches(':').count() > 1 {
-            return Err(artifact_url_error(
-                "IPv6 hosts must be enclosed in brackets.",
-            ));
-        }
-        host_port
-            .rsplit_once(':')
-            .map_or((host_port, None), |(host, port)| (host, Some(port)))
-    };
-    if host.is_empty()
-        || host == "[]"
-        || host
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || host.contains(['/', '@', '%'])
-    {
-        return Err(artifact_url_error("The URL has an invalid host."));
-    }
-    let port = match port {
-        Some(port) => {
-            let parsed = port
-                .parse::<u16>()
-                .map_err(|_| artifact_url_error("The URL has an invalid port."))?;
-            if parsed == 0 {
-                return Err(artifact_url_error("The URL has an invalid port."));
-            }
-            (parsed != 443).then_some(port)
-        }
-        None => None,
-    };
-    Ok((host.to_ascii_lowercase(), port))
+    parsed.set_fragment(None);
+    parsed.set_path(&path);
+    Ok(parsed.into())
 }
 
 fn artifact_url_error(detail: &str) -> String {

@@ -1,24 +1,22 @@
-//! Host preparation through `agent-plugins-env`, the app's log file, and the
-//! one-time Launch at Login default.
-//!
-//! `agent-plugins-env` owns PATH, proxy, `uv` and user-environment setup; this
-//! module runs it for this process and logs what it reported.
+//! Host preparation, the app's log file, and the one-time Launch at Login default.
 
 use crate::paths::SystemPaths;
-use agent_plugins_env::{EnvConfig, LiveHost};
 use std::path::PathBuf;
 
-/// Sets this process and the user environment up for the programs MCP
-/// servers start (PATH, proxy variables, `uv` trust and index). Idempotent and
-/// offline. What it changed goes to the log, never to a terminal an agent
-/// reads; `agent-plugins-env doctor` reports the same facts.
+/// Ensures the CLI folder beside the desktop app is on the Windows user PATH.
+/// Idempotent and offline.
 pub fn prepare_host() {
-    let report = agent_plugins_env::prepare(&mut LiveHost, &EnvConfig::from_environment());
-    for action in &report.actions {
-        eprintln!("Agent Plugins host setup: {action}");
-    }
-    for warning in &report.warnings {
-        eprintln!("Agent Plugins host setup warning: {warning}");
+    if let Some(cli) = crate::paths::cli_executable() {
+        if let Some(dir) = cli.parent() {
+            match crate::env::user_path::add(dir) {
+                Ok(true) => eprintln!(
+                    "Agent Plugins host setup: added {} to user PATH",
+                    dir.display()
+                ),
+                Ok(false) => {}
+                Err(error) => eprintln!("Agent Plugins host setup warning: {error}"),
+            }
+        }
     }
 }
 
@@ -88,7 +86,7 @@ pub fn remember_launch_default(paths: &SystemPaths) {
 /// and a reinstall starts over with Launch at Login on.
 pub fn forget_launch_at_login(paths: &SystemPaths) {
     if let Ok(exe) = std::env::current_exe() {
-        if let Err(error) = agent_plugins_env::launch_at_login::set(&exe, false) {
+        if let Err(error) = crate::env::launch_at_login::set(&exe, false) {
             eprintln!("{error}");
         }
     }

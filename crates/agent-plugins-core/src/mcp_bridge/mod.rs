@@ -1,7 +1,6 @@
 //! `mcp-bridge`: lets every MCP-capable AI app (Claude Desktop, Cowork,
 //! Cursor, Grok Build, GitHub Copilot, Claude Code, OpenCode, Codex) reach a
 //! remote `streamable-http` server through Agent Plugins' own signed binary.
-//! See `docs/mcp-bridge-proposal.md`.
 //!
 //! Every newline-delimited JSON-RPC message on the input is sent as an HTTPS
 //! `POST`; JSON and server-sent-event answers come back as one line each.

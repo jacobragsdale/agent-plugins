@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 use agent_plugins_package::hash::sha256_hex;
-use agent_plugins_package::manifest::{Deprecation, SOURCE_MANIFEST_FILE};
+use agent_plugins_package::manifest::Deprecation;
 use agent_plugins_package::wire;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -760,26 +760,7 @@ pub(crate) fn read_zip_entry(archive: &[u8], path: &str) -> Result<Option<String
     result
 }
 
-pub(crate) fn root_prefix(names: &[String]) -> String {
-    if names.iter().any(|n| n == SOURCE_MANIFEST_FILE) {
-        return String::new();
-    }
-    let mut top: Option<&str> = None;
-    for name in names {
-        let Some((segment, _)) = name.split_once('/') else {
-            return String::new();
-        };
-        if segment.is_empty() {
-            return String::new();
-        }
-        match top {
-            None => top = Some(segment),
-            Some(prev) if prev == segment => {}
-            Some(_) => return String::new(),
-        }
-    }
-    top.map(|t| format!("{t}/")).unwrap_or_default()
-}
+pub(crate) use crate::publish::archive::root_prefix;
 
 fn build_entry(
     package: &PackageRow,

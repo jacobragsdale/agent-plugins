@@ -445,7 +445,7 @@ fn command_name(target: TargetId) -> Option<&'static str> {
 }
 
 fn find_program(name: &str) -> Option<PathBuf> {
-    agent_plugins_env::find_program(name)
+    crate::env::find_program(name)
 }
 
 /// The VS Code-style editors detection reads `product.json` from.

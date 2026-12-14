@@ -14,13 +14,6 @@ name = "agent-plugins"
 path = "src/main.rs"
 bench = false
 
-# Standalone validator for scripts. The server uses the package crate directly.
-[[bin]]
-name = "validate-source"
-path = "src/bin/validate-source.rs"
-test = false
-bench = false
-
 [[bin]]
 name = "generate-schema"
 path = "src/bin/generate-schema.rs"
@@ -29,7 +22,6 @@ bench = false
 
 [dependencies]
 agent-plugins-core = { path = "../agent-plugins-core" }
-agent-plugins-env = { path = "../agent-plugins-env" }
 clap = { version = "4.6", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls-manual-roots", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }

@@ -620,14 +620,7 @@ pub(crate) fn reviewed_version(package: &PackageRow) -> Option<&VersionRow> {
         .max_by_key(|v| parse_semver(&v.version))
 }
 
-pub(crate) fn approval_text(approval: &str) -> &'static str {
-    match approval {
-        "NotRequired" => "not-required",
-        "Pending" => "pending",
-        "Approved" => "approved",
-        _ => "rejected",
-    }
-}
+pub(crate) use crate::publish::model::approval_text;
 
 pub(crate) fn parse_skills(json: Option<&serde_json::Value>) -> Vec<SkillFacts> {
     let Some(value) = json else {
@@ -667,31 +660,7 @@ pub(crate) fn trust_tier(servers: &[wire::McpServerFacts], config: &Config) -> O
 }
 
 pub(crate) fn is_internal_remote(url: Option<&str>, allowed_domains: &[String]) -> bool {
-    let Some(raw) = url else {
-        return false;
-    };
-    let Ok(parsed) = url::Url::parse(raw) else {
-        return false;
-    };
-    if parsed.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
-    allowed_domains.iter().any(|pattern| {
-        let pattern = pattern.trim().to_ascii_lowercase();
-        if let Some(suffix) = pattern.strip_prefix('*') {
-            if suffix.starts_with('.') {
-                host.ends_with(suffix)
-            } else {
-                host == pattern
-            }
-        } else {
-            host == pattern
-        }
-    })
+    crate::publish::model::is_internal_url(url, allowed_domains)
 }
 
 pub(crate) fn lane(ns: &str, publisher: Option<&PublisherInfo>) -> &'static str {
@@ -759,30 +728,16 @@ pub(crate) async fn notify(
     text: &str,
     link: Option<&str>,
 ) -> Result<()> {
-    let clipped = if text.chars().count() <= 512 {
-        text.to_string()
-    } else {
-        let mut s: String = text.chars().take(509).collect();
-        s.push_str("...");
-        s
-    };
-    let mut seen = HashSet::new();
-    for &uid in recipients {
-        if Some(uid) == actor || !seen.insert(uid) {
-            continue;
-        }
-        sqlx::query(
-            r#"INSERT INTO "Notifications" ("UserId", "Kind", "Text", "Link", "CreatedAt")
-               VALUES ($1, $2, $3, $4, now())"#,
-        )
-        .bind(uid)
-        .bind(kind)
-        .bind(&clipped)
-        .bind(link)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
+    crate::notifications::insert_notifications(
+        conn,
+        recipients,
+        actor,
+        kind,
+        text,
+        link,
+        Utc::now(),
+    )
+    .await
 }
 
 pub(crate) async fn load_publishers(

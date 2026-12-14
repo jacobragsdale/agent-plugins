@@ -21,7 +21,7 @@ pub struct UserEnv;
 
 impl EnvSource for UserEnv {
     fn get(&self, name: &str) -> Option<String> {
-        agent_plugins_env::user_env::read_declared(&[name])
+        crate::env::user_env::read_declared(&[name])
             .into_iter()
             .next()
             .and_then(|(_, value)| value)
@@ -36,6 +36,28 @@ impl UsageSink for OutboxSink {
         if let Err(error) = crate::telemetry::record_mcp_usage(events) {
             eprintln!("mcp-bridge: could not keep usage: {error}");
         }
+    }
+
+    fn save_rollup(&self, rollup: &super::UsageRollup) {
+        if rollup.is_empty() {
+            return;
+        }
+        let events = rollup
+            .entries()
+            .into_iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "server": entry.server,
+                    "tool": entry.tool,
+                    "app": entry.app,
+                    "day": entry.day,
+                    "calls": entry.calls,
+                    "errors": entry.errors,
+                    "latenciesMs": entry.latencies_ms,
+                })
+            })
+            .collect();
+        self.save(events);
     }
 }
 
@@ -53,7 +75,7 @@ pub fn installed_target(
         server_name: resolved.name,
         declared_env: resolved.environment,
         app: app.to_string(),
-        environment: agent_plugins_env::environment_kind().to_string(),
+        environment: crate::env::environment_kind().to_string(),
     })
 }
 

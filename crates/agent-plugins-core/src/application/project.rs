@@ -449,11 +449,11 @@ fn connector_from_server(
     let environment = server
         .environment_names()
         .into_iter()
-        .filter(|name| agent_plugins_env::user_env::check_name(name).is_ok())
+        .filter(|name| crate::env::user_env::check_name(name).is_ok())
         .map(|name| {
             let declared = metadata.get(&name);
             EnvVarState {
-                is_set: agent_plugins_env::user_env::is_set(&name),
+                is_set: crate::env::user_env::is_set(&name),
                 required: declared.is_none_or(|declared| declared.required),
                 secret: declared.is_some_and(|declared| declared.secret),
                 description: declared.and_then(|declared| declared.description.clone()),
@@ -481,7 +481,7 @@ fn connector_from_server(
             format!("Starts a program called {command} on this computer."),
             None,
             Some(command.clone()),
-            agent_plugins_env::find_program(command)
+            crate::env::find_program(command)
                 .is_none()
                 .then(|| program_to_install(command)),
             "local".to_string(),
@@ -550,10 +550,10 @@ fn connector_from_facts(
         environment: facts
             .env
             .iter()
-            .filter(|env| agent_plugins_env::user_env::check_name(&env.name).is_ok())
+            .filter(|env| crate::env::user_env::check_name(&env.name).is_ok())
             .map(|env| EnvVarState {
                 name: env.name.clone(),
-                is_set: agent_plugins_env::user_env::is_set(&env.name),
+                is_set: crate::env::user_env::is_set(&env.name),
                 required: env.required,
                 secret: env.secret,
                 description: env.description.clone(),
@@ -564,7 +564,7 @@ fn connector_from_facts(
         missing_program: facts
             .command
             .as_deref()
-            .filter(|command| !remote && agent_plugins_env::find_program(command).is_none())
+            .filter(|command| !remote && crate::env::find_program(command).is_none())
             .map(program_to_install),
         trust_tier: if remote {
             remote_tier(tier)

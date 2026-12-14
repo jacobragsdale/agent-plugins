@@ -15,6 +15,7 @@ pub mod artifact;
 pub mod choices;
 pub mod deep_link;
 pub mod delivery;
+pub mod env;
 pub mod executor;
 pub mod fs_retry;
 pub mod host_identity;
@@ -35,7 +36,6 @@ pub mod process;
 pub mod qa_paths;
 pub mod resource;
 pub mod state;
-mod state_import;
 pub mod telemetry;
 
 /// The window is running, so marketplace news can be shown. A command-line

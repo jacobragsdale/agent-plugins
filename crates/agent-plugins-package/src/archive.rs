@@ -1,11 +1,9 @@
 use crate::catalog::validate_portable_component;
 use crate::sources::{temporary_path, validate_catalog_tree, MAX_SOURCE_BYTES, MAX_SOURCE_FILES};
-use flate2::read::GzDecoder;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 const MAX_ARCHIVE_ENTRIES: usize = 2 * MAX_SOURCE_FILES;
-const MAX_TAR_STREAM_BYTES: u64 = 2 * MAX_SOURCE_BYTES;
 
 /// Publishing accepts only ZIP files. Preserve a bare skills/ or mcp/ package tree.
 pub fn extract(bytes: &[u8], destination: &Path) -> Result<(), String> {
@@ -20,13 +18,12 @@ pub fn extract_source_archive(bytes: &[u8], destination: &Path) -> Result<(), St
     if looks_like_json(bytes) {
         return Err("This download is a JSON document, not a package archive.".to_string());
     }
+    if !is_zip(bytes) {
+        return Err("The artifact is not a zip source archive.".to_string());
+    }
     fs::create_dir_all(destination)
         .map_err(|error| format!("Could not create {}: {error}", destination.display()))?;
-    match detect_archive(bytes)? {
-        ArchiveKind::Zip => extract_zip(bytes, destination)?,
-        ArchiveKind::Tar => extract_tar(Cursor::new(bytes), destination)?,
-        ArchiveKind::TarGz => extract_tar(GzDecoder::new(Cursor::new(bytes)), destination)?,
-    }
+    extract_zip(bytes, destination)?;
     unwrap_single_directory(destination)?;
     validate_catalog_tree(destination)
 }
@@ -38,27 +35,10 @@ fn looks_like_json(bytes: &[u8]) -> bool {
         .is_some_and(|byte| *byte == b'{' || *byte == b'[')
 }
 
-#[derive(Clone, Copy)]
-enum ArchiveKind {
-    Zip,
-    Tar,
-    TarGz,
-}
-
-fn detect_archive(bytes: &[u8]) -> Result<ArchiveKind, String> {
-    if bytes.starts_with(b"PK\x03\x04")
+fn is_zip(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
         || bytes.starts_with(b"PK\x05\x06")
         || bytes.starts_with(b"PK\x07\x08")
-    {
-        return Ok(ArchiveKind::Zip);
-    }
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        return Ok(ArchiveKind::TarGz);
-    }
-    if bytes.len() > 262 && bytes[257..262] == *b"ustar" {
-        return Ok(ArchiveKind::Tar);
-    }
-    Err("The artifact is not a zip, tar, or tar.gz source archive.".to_string())
 }
 
 fn extract_zip(bytes: &[u8], destination: &Path) -> Result<(), String> {
@@ -103,76 +83,6 @@ fn extract_zip(bytes: &[u8], destination: &Path) -> Result<(), String> {
                 relative.display()
             ));
         }
-        keep_executable_bits(&file, mode, &path)?;
-    }
-    Ok(())
-}
-
-fn extract_tar<R: Read>(reader: R, destination: &Path) -> Result<(), String> {
-    let mut archive = tar::Archive::new(reader.take(MAX_TAR_STREAM_BYTES));
-    let result = extract_tar_entries(&mut archive, destination);
-    // A stream cut off at the bound fails mid-entry or looks like a clean end.
-    if archive.into_inner().limit() == 0 {
-        return Err("The source expands beyond 50 MB.".to_string());
-    }
-    result
-}
-
-fn extract_tar_entries<R: Read>(
-    archive: &mut tar::Archive<R>,
-    destination: &Path,
-) -> Result<(), String> {
-    let mut file_count = 0;
-    let mut total_bytes = 0_u64;
-    for entry in archive
-        .entries()
-        .map_err(|error| format!("Could not read the tar artifact: {error}"))?
-    {
-        let mut entry = entry.map_err(|error| format!("Could not read a tar entry: {error}"))?;
-        let header = entry.header();
-        let entry_type = header.entry_type();
-        if entry_type.is_symlink()
-            || entry_type.is_hard_link()
-            || entry_type.is_fifo()
-            || entry_type.is_character_special()
-            || entry_type.is_block_special()
-        {
-            return Err("Source archives may not contain links or special files.".to_string());
-        }
-        let entry_path = entry
-            .path()
-            .map_err(|error| format!("Could not read a tar path: {error}"))?;
-        let relative = sanitize_archive_path(&entry_path)?;
-        let path = destination.join(&relative);
-        if entry_type.is_dir() {
-            account_extracted_file(0, &mut file_count, &mut total_bytes)?;
-            fs::create_dir_all(&path)
-                .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
-            continue;
-        }
-        if !entry_type.is_file()
-            && !entry_type.is_gnu_longname()
-            && !entry_type.is_pax_local_extensions()
-        {
-            return Err(format!(
-                "Source archives may not contain special entries: {}",
-                relative.display()
-            ));
-        }
-        if !entry_type.is_file() {
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-        }
-        let mode = header.mode().ok();
-        // The entry's size, not the header's: a PAX record can override it.
-        account_extracted_file(entry.size(), &mut file_count, &mut total_bytes)?;
-        let mut file = File::create_new(&path)
-            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
-        io::copy(&mut entry, &mut file)
-            .map_err(|error| format!("Could not extract {}: {error}", path.display()))?;
         keep_executable_bits(&file, mode, &path)?;
     }
     Ok(())

@@ -71,7 +71,6 @@ pub(super) fn reconcile(
     crate::executor::prune_backups(paths);
     if let Some(catalog) = catalog {
         (report.removed_items, report.still_pulled) = remove_revoked(paths, &catalog.revoked);
-        settle_imported(paths, fetched);
         update_unpinned(paths, catalog, fetched, &mut report);
     }
     let revoked = catalog.map_or(&[][..], |catalog| &catalog.revoked[..]);
@@ -126,29 +125,6 @@ fn remove_revoked(paths: &SystemPaths, revoked: &[String]) -> (Vec<String>, Vec<
         }
     }
     (removed, stuck)
-}
-
-/// A package imported from the previous version without a known version
-/// takes the catalog's version when its content is exactly that version's,
-/// without touching its files. Otherwise an unpinned one is updated below,
-/// and a held one stays as it is.
-fn settle_imported(paths: &SystemPaths, fetched: &Fetched) {
-    let Ok(ledger) = crate::executor::read_ledger(paths) else {
-        return;
-    };
-    for (id, record) in &ledger.items {
-        if !record.version.is_empty() || record.origin != PackageOrigin::Marketplace {
-            continue;
-        }
-        let Some(Ok(package)) = fetched.get(id) else {
-            continue;
-        };
-        if package.item.digest == record.item_digest {
-            if let Err(error) = crate::executor::adopt_version(paths, package) {
-                eprintln!("Could not record the version of {id}: {error}");
-            }
-        }
-    }
 }
 
 /// Moves unpinned marketplace packages to the catalog's version. One whose

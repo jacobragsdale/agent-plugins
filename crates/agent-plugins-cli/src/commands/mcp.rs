@@ -79,7 +79,7 @@ fn env(text: &str) -> Result<Report, CliError> {
                 "component": connector.component_id,
                 "variables": connector.environment.iter().map(|variable| json!({
                     "name": variable.name,
-                    "isSet": agent_plugins_env::user_env::is_set(&variable.name),
+                    "isSet": agent_plugins_core::env::user_env::is_set(&variable.name),
                     "required": variable.required,
                     "secret": variable.secret,
                     "description": variable.description,
@@ -152,7 +152,7 @@ fn set(
         return Err(CliError::usage("Say where the value comes from.")
             .with_hint("Pipe it with --from-stdin, or let the user type it with --prompt."));
     }
-    agent_plugins_env::user_env::check_name(name).map_err(CliError::usage)?;
+    agent_plugins_core::env::user_env::check_name(name).map_err(CliError::usage)?;
     let value = if from_stdin {
         terminal::read_stdin_value()?
     } else {

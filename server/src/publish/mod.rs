@@ -1,6 +1,6 @@
-mod archive;
+pub(crate) mod archive;
 pub(crate) use archive::{index_skills, inspect_skill, read_zip_files};
-mod model;
+pub(crate) mod model;
 mod repo;
 mod service;
 #[cfg(test)]

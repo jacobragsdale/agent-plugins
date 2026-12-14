@@ -19,7 +19,7 @@ pub fn cli_executable() -> Option<PathBuf> {
     if beside.is_file() {
         return Some(beside);
     }
-    agent_plugins_env::find_program("agent-plugins")
+    crate::env::find_program("agent-plugins")
 }
 
 #[derive(Clone, Debug)]

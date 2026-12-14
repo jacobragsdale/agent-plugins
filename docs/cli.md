@@ -261,7 +261,7 @@ The index comes from the `HKLM\Software\Policies\AgentPlugins\PyPIIndex` policy,
 
 Each newline-delimited JSON-RPC message on stdin goes out as an HTTPS `POST` to the server's `streamable-http` URL; JSON and server-sent-event answers come back as one line each. It keeps the `Mcp-Session-Id` and sends `DELETE` when stdin closes. A server that declares `"auth": "negotiate"` gets a Windows Kerberos token, and `"auth": "entra"` an Entra access token, only when its host is in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)); HTTP redirects are never followed. Local `stdio` MCP servers and the legacy `sse` transport are not bridged.
 
-Stdout carries nothing but JSON-RPC, so `--json` changes nothing; diagnostics go to stderr. A failure the server can't explain (sign-in refused, session expired, network or proxy error) comes back as a JSON-RPC error rather than a hang. Tool calls are counted per tool name for [telemetry](../README.md#telemetry), never with their arguments or results. [The mcp-bridge proposal](mcp-bridge-proposal.md) has the design and security model.
+Stdout carries nothing but JSON-RPC, so `--json` changes nothing; diagnostics go to stderr. A failure the server can't explain (sign-in refused, session expired, network or proxy error) comes back as a JSON-RPC error rather than a hang. Tool calls are counted per tool name for [telemetry](../README.md#telemetry), never with their arguments or results.
 
 The Windows uninstaller also runs a hidden command, `agent-plugins remove-from-path`, which takes the CLI's folder off the user `PATH`.
 
