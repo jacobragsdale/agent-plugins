@@ -52,10 +52,10 @@ pub fn too_old(c: &Config, h: &HeaderMap) -> Option<Error> {
         return None;
     }
     let url = format!(
-        "{}/#download",
+        "{}/installed",
         c.value("Server__PublicBaseUrl", "").trim_end_matches('/')
     );
-    let latest = c.value("Client__LatestVersion", "2.0.0");
+    let latest = c.value("Client__LatestVersion", env!("CARGO_PKG_VERSION"));
     Some(Error::new(426,"Update Agent Plugins").detail(format!("This version of Agent Plugins ({version}) is too old for the marketplace. Download {latest} from {url}.")).with("downloadUrl",url))
 }
 

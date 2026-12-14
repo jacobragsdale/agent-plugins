@@ -296,7 +296,10 @@ fn version_and_help_exit_zero() {
     let sandbox = Sandbox::new();
     let version = run(&mut sandbox.command(&["--version"]));
     assert_eq!(version.code, 0, "{version:?}");
-    assert_eq!(version.stdout.trim(), "agent-plugins 2.0.0");
+    assert_eq!(
+        version.stdout.trim(),
+        concat!("agent-plugins ", env!("CARGO_PKG_VERSION"))
+    );
     let help = run(&mut sandbox.command(&["--help"]));
     assert_eq!(help.code, 0, "{help:?}");
     for command in [

@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-cli"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-plugins-core",
  "clap",
@@ -35,12 +35,13 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.59.0",
+ "winreg",
  "zip",
 ]
 
 [[package]]
 name = "agent-plugins-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-plugins-package",
  "base64",
@@ -64,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-package"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "schemars",
  "serde",
@@ -78,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-server"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-plugins-package",
  "axum",

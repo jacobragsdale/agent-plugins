@@ -1,5 +1,8 @@
 //! A one-shot, loopback-only browser window for setup and plugin approval.
 
+#[cfg(windows)]
+mod desktop;
+
 use crate::cli::SetupArgs;
 use crate::error::CliError;
 use crate::output::Report;
@@ -35,7 +38,7 @@ pub fn run(args: &SetupArgs) -> Result<Report, CliError> {
         } else {
             args.apps.clone()
         };
-        let outcome = apply_setup(&paths, &selected, false).map_err(CliError::from_core)?;
+        let outcome = apply_setup(&paths, &selected, false, false).map_err(CliError::from_core)?;
         let summary = format!(
             "Connected {} app(s): {}\n",
             outcome["connected"].as_array().map_or(0, Vec::len),
@@ -48,16 +51,15 @@ pub fn run(args: &SetupArgs) -> Result<Report, CliError> {
         let Some(input) = request else {
             return setup_state(&paths).map_err(|_| "Couldn’t read your app settings.".to_owned());
         };
-        apply_setup(&paths, &input.apps, true).map_err(|error| {
-            eprintln!("{error}");
-            "Couldn’t finish setup. Close your AI apps and try again.".to_owned()
-        })
+        apply_setup(&paths, &input.apps, true, input.replace)
     })
 }
 
 #[derive(Deserialize)]
 pub(super) struct WizardInput {
     apps: Vec<String>,
+    #[serde(default)]
+    replace: bool,
     #[serde(default)]
     pub(super) settings: std::collections::BTreeMap<String, String>,
 }
@@ -77,6 +79,20 @@ pub(super) fn wizard(
     open_browser(&url).map_err(|_| {
         CliError::internal("Couldn’t open your browser. Check your default browser settings.")
     })?;
+    // A double-click creates an empty console. Closing it would also stop
+    // setup, so detach once the browser opens. Leave existing shells alone.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let mut pid = 0;
+        // SAFETY: the buffer holds one process ID. A larger count means
+        // another process shares the console and we must stay attached.
+        unsafe {
+            if GetConsoleProcessList(&mut pid, 1) == 1 && pid == std::process::id() {
+                FreeConsole();
+            }
+        }
+    }
     let deadline = std::time::Instant::now() + Duration::from_secs(900);
     listener
         .set_nonblocking(true)
@@ -204,7 +220,11 @@ fn setup_state(paths: &SystemPaths) -> Result<Value, String> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"action":"setup","apps":apps}))
+    #[cfg(windows)]
+    let desktop = agent_plugins_core::qa_paths::root()?.is_none() && desktop::find().is_some();
+    #[cfg(not(windows))]
+    let desktop = false;
+    Ok(json!({"action":"setup","apps":apps, "desktop":desktop}))
 }
 
 // Only keep a copy once the user chooses Connect. Use the canonical name even
@@ -226,49 +246,17 @@ fn install_helper(paths: &SystemPaths) -> Result<PathBuf, String> {
     Ok(installed)
 }
 
-fn apply_setup(
+fn configure_apps(
     paths: &SystemPaths,
-    selected_apps: &[String],
+    selected: &[TargetId],
     interactive: bool,
-) -> Result<Value, String> {
-    let selected = selected_apps
-        .iter()
-        .map(|id| {
-            TargetId::ALL
-                .into_iter()
-                .find(|t| t.as_str() == id && supports_marketplace_mcp(*t))
-                .ok_or_else(|| format!("Unsupported AI app: {id}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if selected.is_empty() {
-        return Err("Select at least one AI app.".into());
-    }
+) -> Result<PathBuf, String> {
     let previous = kv_get::<Vec<TargetId>>(paths, agent_profiles::SETUP_APPS)?.unwrap_or_default();
     let exe = if interactive {
         install_helper(paths)?
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
-    let mut warnings = Vec::new();
-    if agent_plugins_core::qa_paths::root()?.is_none() {
-        if let Err(err) = agent_plugins_core::env::link_handler::register(&exe) {
-            eprintln!("{err}");
-            warnings
-                .push("This computer couldn’t open marketplace links. Ask your IT team for help.");
-        }
-        if interactive {
-            if let Some(dir) = exe.parent() {
-                agent_plugins_core::env::user_path::add(dir)?;
-            }
-            #[cfg(target_os = "linux")]
-            if let Err(err) = register_linux(paths, &exe) {
-                eprintln!("{err}");
-                warnings.push(
-                    "This desktop couldn’t open marketplace links. Ask your IT team for help.",
-                );
-            }
-        }
-    }
     // Codex and ChatGPT can share a file. Never remove a shared entry that
     // another selected app still uses.
     let entries = |id| adapters::adapter(id).marketplace_entries(paths, &exe);
@@ -278,7 +266,7 @@ fn apply_setup(
             updates.insert(path, (format, root, value, false));
         }
     }
-    for &id in &selected {
+    for &id in selected {
         for (path, format, root, value) in entries(id)? {
             updates.insert(path, (format, root, value, true));
         }
@@ -304,7 +292,85 @@ fn apply_setup(
         fs_retry::replace_file(&path, &updated)
             .map_err(|e| format!("Could not update {}: {e}", path.display()))?;
     }
-    kv_set(paths, agent_profiles::SETUP_APPS, &selected)?;
+    kv_set(paths, agent_profiles::SETUP_APPS, selected)?;
+    Ok(exe)
+}
+
+fn apply_setup(
+    paths: &SystemPaths,
+    selected_apps: &[String],
+    interactive: bool,
+    replace: bool,
+) -> Result<Value, String> {
+    let selected = selected_apps
+        .iter()
+        .map(|id| {
+            TargetId::ALL
+                .into_iter()
+                .find(|t| t.as_str() == id && supports_marketplace_mcp(*t))
+                .ok_or_else(|| format!("Unsupported AI app: {id}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if selected.is_empty() {
+        return Err("Select at least one AI app.".into());
+    }
+    let live = agent_plugins_core::qa_paths::root()?.is_none();
+    #[cfg(windows)]
+    let desktop = if interactive && live {
+        desktop::find()
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    if let Some(old) = &desktop {
+        if !replace {
+            return Err("Reopen setup to confirm replacing the desktop app.".into());
+        }
+        old.ready()?;
+    }
+    let ledger = agent_plugins_core::state::prepare_upgrade(paths).map_err(|error| {
+        eprintln!("{error}");
+        "Couldn’t verify all your installed skills. The desktop app hasn’t been removed. Close it and try again.".to_owned()
+    })?;
+    let exe = configure_apps(paths, &selected, interactive).map_err(|error| {
+        eprintln!("{error}");
+        "Couldn’t save your setup. Close your AI apps and try again.".to_owned()
+    })?;
+    #[cfg(windows)]
+    if let Some(old) = &desktop {
+        old.uninstall()?;
+        let verified = agent_plugins_core::state::prepare_upgrade(paths).map_err(|_| {
+            "Couldn’t verify your skills after the update. Reopen setup to try again."
+        })?;
+        if verified.items != ledger.items
+            || verified.bindings != ledger.bindings
+            || verified.resources != ledger.resources
+        {
+            return Err(
+                "The skill library changed during setup. Reopen setup to check it again.".into(),
+            );
+        }
+    }
+    let mut warnings = Vec::new();
+    if live {
+        let link_error = |error: String| {
+            eprintln!("{error}");
+            "Couldn’t connect marketplace links. Reopen the downloaded app to try again.".to_owned()
+        };
+        agent_plugins_core::env::link_handler::register(&exe).map_err(link_error)?;
+        if interactive {
+            if let Some(dir) = exe.parent() {
+                if let Err(err) = agent_plugins_core::env::user_path::add(dir) {
+                    eprintln!("{err}");
+                    warnings.push(
+                        "Restart your AI apps. If they can’t find Agent Plugins, run setup again.",
+                    );
+                }
+            }
+            #[cfg(target_os = "linux")]
+            register_linux(paths, &exe).map_err(link_error)?;
+        }
+    }
     agent_profiles::apply_detected_defaults(paths);
     let connected: Vec<_> = selected
         .iter()
@@ -312,7 +378,6 @@ fn apply_setup(
         .collect();
 
     // Send immediate heartbeat so the web portal flips to "Connected" right away.
-    let ledger = agent_plugins_core::executor::read_ledger(paths).unwrap_or_default();
     let installed: Vec<String> = ledger.items.keys().cloned().collect();
     let versions = ledger
         .items
@@ -335,6 +400,8 @@ fn apply_setup(
         "portalUrl": locator::marketplace_base_url(),
         "synced":synced,
         "connected": connected,
+        "upgraded": replace,
+        "kept": ledger.items.len(),
         "warnings": warnings,
     }))
 }

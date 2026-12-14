@@ -37,6 +37,9 @@ pub const SCHEMA_VERSION: i64 = 5;
 const DB_FILE: &str = "state.db";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod upgrade;
+pub use upgrade::prepare_upgrade;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS installations (
@@ -80,8 +83,7 @@ pub fn path(paths: &SystemPaths) -> PathBuf {
 /// one `open` and two pragmas.
 static INITIALIZED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// Opens the database, creating it and importing the V1 (ledger v4) files on
-/// first use.
+/// Opens the database, creating it on first use. Only setup imports legacy skills.
 pub(crate) fn connect(paths: &SystemPaths) -> Result<Connection, String> {
     let file = path(paths);
     if let Some(parent) = file.parent() {
@@ -240,12 +242,15 @@ pub(crate) fn kv_put(connection: &Connection, name: &str, text: &str) -> Result<
 /// The installation ledger. A database written by a newer schema is shown
 /// but never changed.
 pub(crate) fn read_ledger(paths: &SystemPaths) -> Result<InstallationLedger, String> {
-    let connection = connect(paths)?;
-    let schema = meta_get(&connection, "schema_version")?
+    load_ledger(&connect(paths)?)
+}
+
+fn load_ledger(connection: &Connection) -> Result<InstallationLedger, String> {
+    let schema = meta_get(connection, "schema_version")?
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(SCHEMA_VERSION);
     let mut ledger = InstallationLedger {
-        last_transaction_id: meta_get(&connection, "last_transaction_id")?,
+        last_transaction_id: meta_get(connection, "last_transaction_id")?,
         read_only: schema > SCHEMA_VERSION,
         ..InstallationLedger::default()
     };
@@ -271,8 +276,8 @@ pub(crate) fn read_ledger(paths: &SystemPaths) -> Result<InstallationLedger, Str
             Err(error) => eprintln!("Ignored the unreadable installation {id}: {error}"),
         }
     }
-    read_records(&connection, "bindings", &mut ledger.bindings)?;
-    read_records(&connection, "resources", &mut ledger.resources)?;
+    read_records(connection, "bindings", &mut ledger.bindings)?;
+    read_records(connection, "resources", &mut ledger.resources)?;
     crate::ledger::prune(&mut ledger);
     Ok(ledger)
 }

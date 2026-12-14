@@ -82,6 +82,10 @@ async function load(){
     if(state.action==="setup"){
       el("title").textContent="Choose your AI apps";
       el("intro").textContent="We’ll save Agent Plugins on this computer and connect the apps you select. You can then find and install plugins from the marketplace.";
+      if(state.desktop){
+        el("title").textContent="Update Agent Plugins";
+        el("intro").textContent="We’ll keep your installed skills, replace the desktop app, and connect the apps below. Quit Agent Plugins from its tray icon before continuing. Confirm removal if Windows asks.";
+      }
       const more=document.createElement("details");
       const summary=document.createElement("summary");
       summary.textContent="Other supported apps";
@@ -92,7 +96,7 @@ async function load(){
         more.open=true;
       }
       if(more.childElementCount>1) choices.append(more);
-      confirmButton.textContent="Connect apps";
+      confirmButton.textContent=state.desktop?"Update Agent Plugins":"Connect apps";
       confirmButton.disabled=!checked().length;
     } else {
       const action={install:"Install",uninstall:"Uninstall",configure:"Set up"}[state.action];
@@ -143,11 +147,13 @@ async function apply(){
   confirmButton.disabled=el("cancel").disabled=true;
   confirmButton.textContent="Working…";
   try{
-    const data=await request("apply",{apps:checked(),settings});
+    const data=await request("apply",{apps:checked(),settings,replace:state.desktop===true});
     const names=data.connected?.map(app=>app.name).join(", ");
     el("title").textContent=names?(data.synced?"Your apps are connected":"Apps configured"):({install:"Plugin installed",uninstall:"Plugin uninstalled",configure:"Settings saved"}[state.action]);
     el("title").focus();
     el("intro").textContent=names?"Restart "+names+" to use Agent Plugins.":"Restart your AI apps to see the change.";
+    if(data.upgraded && data.synced)el("title").textContent="Agent Plugins updated";
+    if(data.kept)el("intro").textContent="Your "+data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. "+el("intro").textContent;
     choices.replaceChildren();
     el("message").textContent=(data.warnings||[]).join("\n");
     el("cancel").hidden=true;

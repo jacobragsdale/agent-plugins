@@ -119,7 +119,7 @@ async fn portal_identity_permissions_and_policies() {
         json!({
             "serverVersion": env!("CARGO_PKG_VERSION"),
             "minimumClientVersion": "2.0.0",
-            "latestClientVersion": "2.0.0",
+            "latestClientVersion": env!("CARGO_PKG_VERSION"),
             "environment": "Development",
             "authSchemes": ["ApiToken", "DevHeader", "UserJwt"],
             "adGroups": false,
@@ -175,17 +175,18 @@ async fn portal_identity_permissions_and_policies() {
     .await;
     assert_eq!(limited.status(), 429);
     assert!(limited.headers().contains_key("retry-after"));
+    let old = call(
+        &app,
+        "GET",
+        "/api/catalog",
+        &[("user-agent", "agent-plugins/1.4.0")],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(old.status(), 426);
     assert_eq!(
-        call(
-            &app,
-            "GET",
-            "/api/catalog",
-            &[("user-agent", "agent-plugins/1.4.0")],
-            Value::Null
-        )
-        .await
-        .status(),
-        426
+        doc(old).await["downloadUrl"],
+        "https://marketplace.test/installed"
     );
     h.cleanup().await;
 }

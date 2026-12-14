@@ -147,7 +147,7 @@ async fn health(State(s): State<AppState>) -> Result<Json<Health>> {
     Ok(Json(Health {
         server_version: env!("CARGO_PKG_VERSION"),
         minimum_client_version: c.value("Client__MinimumVersion", "2.0.0"),
-        latest_client_version: c.value("Client__LatestVersion", "2.0.0"),
+        latest_client_version: c.value("Client__LatestVersion", env!("CARGO_PKG_VERSION")),
         environment: if c.development {
             "Development"
         } else {

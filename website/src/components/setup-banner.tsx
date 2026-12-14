@@ -34,14 +34,27 @@ export function formatAgentName(id: string): string {
   return APP_LABELS[id] ?? id;
 }
 
+// The retired desktop app also reported agents. Only the 2.1+ helper
+// understands setup and removal links.
+export function needsUpgrade(me: Pick<Me, "app"> | undefined): boolean {
+  return Boolean(me?.app && !isHelper(me.app.version));
+}
+
+function isHelper(version?: string | null): boolean {
+  const [major, minor] = (version ?? "").split(".").map(Number);
+  return (major ?? 0) > 2 || (major === 2 && (minor ?? 0) >= 1);
+}
+
 export function hasApps(me: Pick<Me, "app"> | undefined): boolean {
-  return Boolean(me?.app?.agents?.length);
+  return !needsUpgrade(me) && Boolean(me?.app?.agents?.length);
 }
 
 export function downloadPath(
   release: DownloadsManifest["release"],
   platform: "windows" | "linux",
 ): string | undefined {
+  // A legacy manifest can still point to a desktop installer.
+  if (platform === "windows" && !isHelper(release?.version)) return undefined;
   const file = release?.platforms?.find((item) => item.id === platform)?.file;
   if (file) return `/downloads/${file}`;
   return release?.[platform]?.url;
@@ -49,10 +62,10 @@ export function downloadPath(
 
 type Platform = "windows" | "linux";
 
-export function SetupGuide(): ReactElement {
+export function SetupGuide({ upgrade = false }: { readonly upgrade?: boolean }): ReactElement {
   const manifest = useDownloadsManifest();
   const [platform, setPlatform] = useState<Platform>(() =>
-    /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent)
+    !upgrade && /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent)
       ? "linux"
       : "windows",
   );
@@ -75,20 +88,24 @@ export function SetupGuide(): ReactElement {
   return (
     <div className="space-y-5 text-sm">
       <p className="text-muted-foreground">
-        Agent Plugins connects this site to apps like Copilot, Cursor, and Claude. You only need to
-        set it up once on each computer.
+        {upgrade
+          ? "You can now manage plugins in your browser. The update replaces the desktop app and keeps your installed skills."
+          : "Agent Plugins connects this site to your AI apps. Set it up once per computer. If you have the old desktop app, setup will help you update it."}
       </p>
       <div className="flex flex-wrap items-center gap-3">
         {manifest.isLoading || available.isLoading ? (
           <Skeleton className="h-10 w-48" />
         ) : available.data ? (
-          <ButtonLink size="lg" render={<a href={href} download />}>
+          <ButtonLink
+            size="lg"
+            render={<a href={href} download={windows ? "Agent-Plugins-Setup.exe" : true} />}
+          >
             <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-            Download for {system}
+            {upgrade && windows ? "Download update for Windows" : `Download for ${system}`}
           </ButtonLink>
         ) : (
           <p role="status" className="text-sm text-muted-foreground">
-            The {system} download is unavailable. Ask your IT team for Agent Plugins.
+            The {system} download is unavailable. Please try again later.
           </p>
         )}
         <Button variant="ghost" onClick={() => setPlatform(windows ? "linux" : "windows")}>
@@ -103,17 +120,21 @@ export function SetupGuide(): ReactElement {
               : "Extract the archive and double-click agent-plugins. If needed, allow the file to run in its Properties."}
           </li>
           <li className="pl-1">
-            Choose your AI apps, then select <strong>Connect apps</strong>.
+            {upgrade && windows
+              ? "Follow the prompts to replace the desktop app. If it’s running, choose Quit Agent Plugins from its tray icon."
+              : "Choose your AI apps and confirm setup."}
           </li>
-          <li className="pl-1">Restart those apps and return here to install your first plugin.</li>
+          <li className="pl-1">Restart your AI apps and return here to check your connection.</li>
         </ol>
       )}
-      <div className="flex flex-wrap items-center gap-3 border-t pt-4">
-        Already set up on this computer?
-        <ButtonLink variant="outline" render={<a href="agent-plugins://setup" />}>
-          Open setup
-        </ButtonLink>
-      </div>
+      {!upgrade && (
+        <div className="flex flex-wrap items-center gap-3 border-t pt-4">
+          Already set up on this computer?
+          <ButtonLink variant="outline" render={<a href="agent-plugins://setup" />}>
+            Open setup
+          </ButtonLink>
+        </div>
+      )}
     </div>
   );
 }
@@ -166,34 +187,49 @@ export function SetupDialog({
   const [checked, setChecked] = useState(false);
   const me = useMe();
   const ready = hasApps(me.data);
+  const upgrade = needsUpgrade(me.data);
   return (
     <Dialog onOpenChange={() => setChecked(false)}>
       <DialogTrigger render={trigger} />
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{ready && id ? "Ready to install" : "Set up Agent Plugins"}</DialogTitle>
+          <DialogTitle>
+            {ready && id
+              ? "Ready to install"
+              : upgrade
+                ? "Update Agent Plugins"
+                : "Set up Agent Plugins"}
+          </DialogTitle>
           <DialogDescription>
-            {id
-              ? `${ready ? "Install" : "Connect an AI app to install"} ${name}.`
-              : "Connect your AI apps on this computer."}
+            {upgrade
+              ? id
+                ? `Update to install ${name}.`
+                : "Your account last connected with the desktop app."
+              : id
+                ? `${ready ? "Install" : "Connect an AI app to install"} ${name}.`
+                : "Connect your AI apps on this computer."}
           </DialogDescription>
         </DialogHeader>
-        {ready && id ? (
+        {ready && !id && checked ? (
+          <p role="status">Your AI apps are connected.</p>
+        ) : ready && id ? (
           <ButtonLink render={<a href={`agent-plugins://install/${id}`} />}>
             Install {name}
           </ButtonLink>
         ) : (
-          <SetupGuide />
+          <SetupGuide upgrade={upgrade} />
         )}
-        <Button
-          variant="ghost"
-          disabled={me.isFetching}
-          onClick={() => void me.refetch().then(() => setChecked(true))}
-        >
-          {me.isFetching ? "Checking…" : "Check connection"}
-        </Button>
+        {(!ready || (!checked && !id)) && (
+          <Button
+            variant="ghost"
+            disabled={me.isFetching}
+            onClick={() => void me.refetch().then(() => setChecked(true))}
+          >
+            {me.isFetching ? "Checking…" : "Check connection"}
+          </Button>
+        )}
         {checked && !ready && !me.isError && (
-          <p role="status">No apps have checked in yet. Finish setup and check again.</p>
+          <p role="status">Finish setup on this computer and check again.</p>
         )}
         {me.isError && <p role="alert">Couldn’t check your setup. Try again in a moment.</p>}
         {ready && !id && (
@@ -209,16 +245,21 @@ export function SetupDialog({
 export function SetupBanner(): ReactElement | null {
   const me = useMe();
   if (me.isLoading || hasApps(me.data)) return null;
+  const upgrade = needsUpgrade(me.data);
   return (
     <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[12px] border border-edge bg-card px-6 py-4">
       <div className="space-y-1">
-        <p className="font-semibold">Use plugins in your AI app</p>
+        <p className="font-semibold">
+          {upgrade ? "An update is available" : "Use plugins in your AI app"}
+        </p>
         <p className="text-sm text-muted-foreground">
           {me.isError
             ? "We couldn’t check your setup."
-            : me.data?.app
-              ? "Choose an AI app to finish setup."
-              : "Browse first, then connect Copilot, Cursor, or another app when you’re ready to install."}
+            : upgrade
+              ? "Replace the desktop app to manage plugins here. Your installed skills will stay in place."
+              : me.data?.app
+                ? "Choose an AI app to finish setup."
+                : "Browse first, then connect Copilot, Cursor, or another app when you’re ready to install."}
         </p>
       </div>
       {me.isError ? (
@@ -228,7 +269,7 @@ export function SetupBanner(): ReactElement | null {
           trigger={
             <Button>
               <DownloadIcon aria-hidden="true" data-icon="inline-start" />
-              {me.data?.app ? "Finish setup" : "Connect my apps"}
+              {upgrade ? "Update Agent Plugins" : me.data?.app ? "Finish setup" : "Connect my apps"}
             </Button>
           }
         />

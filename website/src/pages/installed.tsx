@@ -12,12 +12,19 @@ import type { ReactElement } from "react";
 
 import { useCatalog, useMe } from "#api/client.ts";
 import { PluginIcon } from "#components/package-card.tsx";
-import { formatAgentName, hasApps, SetupDialog, SetupGuide } from "#components/setup-banner.tsx";
+import {
+  formatAgentName,
+  hasApps,
+  needsUpgrade,
+  SetupDialog,
+  SetupGuide,
+} from "#components/setup-banner.tsx";
 
 export function InstalledPage(): ReactElement {
   const me = useMe();
   const { data: catalog } = useCatalog();
   const app = me.data?.app;
+  const upgrade = needsUpgrade(me.data);
   const ids = app?.installed ?? [];
   const byId = new Map(catalog?.packages.map((pkg) => [pkg.id, pkg]));
   const prompt = "What plugins are available for my team? Show me a few examples.";
@@ -37,12 +44,21 @@ export function InstalledPage(): ReactElement {
       ) : !app || !hasApps(me.data) ? (
         <section className="space-y-5 rounded-[18px] border border-edge bg-card p-6">
           <h2 className="text-lg font-semibold">
-            {app ? "Choose your AI apps" : "Connect your AI apps"}
+            {upgrade
+              ? "Update Agent Plugins"
+              : app
+                ? "Choose your AI apps"
+                : "Connect your AI apps"}
           </h2>
-          {app && (
+          {app && !upgrade && (
             <ButtonLink render={<a href="agent-plugins://setup" />}>Continue setup</ButtonLink>
           )}
-          <SetupGuide />
+          <SetupGuide upgrade={upgrade} />
+          {upgrade && ids.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Last reported plugins · {ids.map((id) => byId.get(id)?.name ?? id).join(", ")}
+            </p>
+          )}
         </section>
       ) : (
         <>

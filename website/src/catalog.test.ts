@@ -74,10 +74,14 @@ describe("first visit", () => {
     expect(hasApps(undefined)).toBe(false);
     expect(hasApps({ app: null })).toBe(false);
     expect(hasApps({ app: { agents: [] } })).toBe(false);
-    expect(hasApps({ app: { agents: ["cursor"] } })).toBe(true);
+    expect(hasApps({ app: { agents: ["cursor"] } })).toBe(false);
+    expect(hasApps({ app: { agents: ["cursor"], version: "2.0.0" } })).toBe(false);
+    expect(hasApps({ app: { agents: ["cursor"], version: "2.1.0" } })).toBe(true);
+    expect(hasApps({ app: { agents: ["cursor"], version: "2.10.0" } })).toBe(true);
   });
   it("reads the server release manifest, including an unpublished platform", () => {
     const release = {
+      version: "2.1.0",
       platforms: [
         { id: "windows", file: "releases/2/setup.exe" },
         { id: "linux", file: null },
@@ -85,6 +89,7 @@ describe("first visit", () => {
     };
     expect(downloadPath(release, "windows")).toBe("/downloads/releases/2/setup.exe");
     expect(downloadPath(release, "linux")).toBeUndefined();
+    expect(downloadPath({ ...release, version: "2.0.0" }, "windows")).toBeUndefined();
     expect(downloadPath(null, "windows")).toBeUndefined();
   });
 });

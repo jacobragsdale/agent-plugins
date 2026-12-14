@@ -12,7 +12,6 @@ Ship the API and CLI together and apply the `AgentDiscovery` migration. Follow [
 - PostgreSQL 16. The compose file below runs one; to use an existing server instead, drop the `db` service and `depends_on`, and point `ConnectionStrings__Marketplace` at a database whose user may create tables, because migrations run at startup.
 - Artifact Keeper with a generic repository (for example `files`) and a service account that can upload, download, and delete in it.
 - An Active Directory service account, and permission to register an SPN for it.
-- A software distribution tool for the PCs: Intune, Configuration Manager, or Group Policy.
 - Optionally, an internal PyPI simple index (for example `https://artifacts.contoso.internal/api/pypi/simple`), so `uvx`-based MCP servers install from inside the network.
 
 ## 1. Set up Kerberos
@@ -53,7 +52,7 @@ AD groups are optional. With `Auth:LdapDomain` set, a group can grant admin (`Au
 The image holds the Rust API with in-process validation, the Basis portal and the static Linux CLI. With the packed UI in `../basis-ui-dist`, build from the repository root.
 
 ```bash
-docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t registry.contoso.internal/marketplace-api:2.0.0 .
+docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t registry.contoso.internal/marketplace-api:2.1.0 .
 ```
 
 Push it to your registry, or build it on the host that runs it.
@@ -65,7 +64,7 @@ name: marketplace
 
 services:
   api:
-    image: registry.contoso.internal/marketplace-api:2.0.0
+    image: registry.contoso.internal/marketplace-api:2.1.0
     restart: unless-stopped
     environment:
       ASPNETCORE_ENVIRONMENT: Production
@@ -127,8 +126,8 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 | ----------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ConnectionStrings:Marketplace`                             | required                                              | PostgreSQL connection string.                                                                                                                                             |
 | `Server:PublicBaseUrl`                                      | always set it                                         | Required. The HTTPS base clients reach; every link and download URL is built from it.                                                                                     |
-| `Server:DownloadsPath`                                      | `/srv/downloads` in the image                         | Folder served at `/downloads`: the installer `manifest.json` and `releases/`.                                                                                             |
-| `Server:CliDownloadsPath`                                   | `/app/downloads` in the image                         | Folder baked into the image holding `linux-x64/agent-plugins`, served at `/downloads` after `DownloadsPath`, so a mounted downloads volume never hides it.                |
+| `Server:DownloadsPath`                                      | `/srv/downloads` in the image                         | Optional manifest and versioned release files served at `/downloads`.                                                                                             |
+| `Server:CliDownloadsPath`                                   | `/app/downloads` in the image                         | Windows and Linux downloads built into the image. Files under `DownloadsPath` take precedence.                |
 | `ArtifactKeeper:BaseUrl`, `Repository`, `Prefix`            | `http://artifact-keeper:8080`, `files`, `marketplace` | Where package versions are stored.                                                                                                                                        |
 | `ArtifactKeeper:Username`, `Password`                       | empty                                                 | The service account.                                                                                                                                                      |
 | `Auth:EnableNegotiate`                                      | `true`                                                | Kerberos sign-in in production. Development disables it by default.                                                                                                       |
@@ -139,7 +138,7 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 | `Auth:Machines`                                             | empty                                                 | OIDC issuers pipelines and workloads sign in with: `{ Authority, Audience, AccountClaim, Prefix }` each. See [Publish from Git](ci.md#an-oidc-identity-no-stored-secret). |
 | `Auth:UserJwt:SigningKey`                                   | unset                                                 | Required for Windows portal sign-in. Supply a random secret of at least 32 bytes shared across replicas.                                                                  |
 | `Auth:UserJwt:Authority`, `Audience`, `AccountClaim`        | unset                                                 | Optional external delegated user issuer. Tokens must include a delegated scope.                                                                                           |
-| `Client:MinimumVersion`, `LatestVersion`                    | `2.0.0`, `2.0.0`                                      | Older desktop apps and CLIs get `426 Update Agent Plugins` from everything except `/api/v2/me` and `/api/v2/events`. Below `LatestVersion`, the app offers the update.    |
+| `Client:MinimumVersion`, `LatestVersion`                    | `2.0.0`, server version                                      | Older desktop apps and CLIs get `426 Update Agent Plugins` from everything except `/api/v2/me` and `/api/v2/events`. Below `LatestVersion`, the app offers the update.    |
 | `Mcp:AllowedRemoteDomains`                                  | empty                                                 | Hosts of internal remote MCP servers: `*.contoso.internal` (any subdomain) or an exact host. A remote server elsewhere is `external-remote`.                              |
 | `Mcp:AutoApproveInternalRemote`                             | `true`                                                | A version whose servers are all internal remote needs no admin review.                                                                                                    |
 | `Catalog:OnboardingBundle`                                  | `official/onboarding`                                 | The bundle clients offer on first launch, when it exists and the caller may see it.                                                                                       |
@@ -164,45 +163,35 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 
 1. **Back up.** `pg_dump -Fc` the database (see [Back up and restore](#8-back-up-and-restore)). Artifact Keeper needs no migration: V2 reads every V1 archive at its stored path, `….alt.zip` ones included.
 2. **Start the V2 image.** The `V2` migration runs at startup. It merges each person's account spellings (`CONTOSO\alex`, `alex@contoso.internal`, a bare `alex`) into one user, turns team members into owners and publishers, moves `app:` and `github:` members to OIDC publishers, moves MCP approval from packages to versions, and moves problem reports to package feedback. It drops share links, invite links, suggestions, and the generated namespace archives.
-3. **Update the clients.** A V1 app or CLI gets `426 Update Agent Plugins` from a V2 server whatever `Client:MinimumVersion` says, and a V2 app can't use a V1 server, so schedule the server upgrade and the fleet push together: copy the V2 installers into the downloads folder before you start the V2 image, so the `426` page has something to offer, then push them with Intune as below. On its first launch the V2 desktop app moves the V1 ledger (`installations.json`, Ledger v4) into its SQLite database (`state.db`, Ledger v5), re-keying each installation to `ns/pkg@ver`. It does not rewrite installed skill files, and MCP approvals and saved variables carry over. Installed names stay `{ns}-{component}`.
+3. **Update the clients.** V1 clients get an update notice from the V2 server. Verify the [Windows download](#4-roll-out-the-windows-app) before directing people to the new site. Existing links to `/#download` open **My setup**.
 4. **If you must roll back**, stop the V2 container, restore the dump into an empty database with `pg_restore`, and start the V1 image tag. Anything published after the upgrade is lost from the index.
 5. **Move pipelines.** V1's `ci/publish-skills` action and template are gone. Teams copy a template from [`ci/`](../ci/) and keep their OIDC identity (now an OIDC publisher) or switch to a scoped token. See [Publish from Git](ci.md).
 
 ## 4. Roll out the Windows app
 
-### Install it
+### Self-service upgrade
 
-`pnpm tauri build` on Windows builds two installers into `target/release/bundle/` (`nsis/` and `msi/`); CI uploads them as the `windows-application-bundles` artifact of the Windows job. Both carry the desktop app (`agent-plugins-app.exe`), the CLI (`agent-plugins.exe`), and a bundled `uv` and `uvx` in `tools\`, so a PC behind a proxy or Defender rules needs no `uv` download.
+Publish the portal and the 2.1 Windows helper together. CI includes the Windows executable in the server image. For a local image build, include the Windows CLI artifact at `server/releases/windows-x64/agent-plugins.exe` before building. Verify that `/downloads/windows-x64/agent-plugins.exe` serves the new build. The site checks availability before offering a download.
 
-| Installer                         | Installs for                                                                                                                                         | Silent command                                                                    |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `Agent Plugins_<v>_x64-setup.exe` | The current user, in `%LOCALAPPDATA%\Agent Plugins`. Needs no admin rights.                                                                          | `"Agent Plugins_2.0.0_x64-setup.exe" /S`                                          |
-| `Agent Plugins_<v>_x64_en-US.msi` | Every user when run elevated; the current user with `ALLUSERS=""`. In Intune, upload it as a line-of-business app, which detects it by product code. | `msiexec /i "Agent Plugins_2.0.0_x64_en-US.msi" /qn` (add `ALLUSERS=""` per user) |
+1. Open **My setup**. The site offers an update when the account last reported a client older than 2.1. Without a report, choose **Connect my apps** on the home page. Both paths download the same file. The browser cannot check which programs are installed on a particular computer.
+2. Open **Agent-Plugins-Setup.exe**. Setup checks Windows for the old desktop app. If it's running, quit it from the tray. Choose the AI apps to connect and confirm **Update Agent Plugins**.
+3. Setup checks the skill library and installs the helper in `%LOCALAPPDATA%\agent-plugins\bin`. It runs the old per-user uninstaller without requesting data deletion. MSI installations use the Windows removal dialog and may require elevation. For an unrecognized installation, follow the prompt to remove the old app in Windows Settings and keep its data.
+4. Restart the selected AI apps. Open **My setup** to check the connected apps and installed skills.
 
-The app needs the Microsoft Edge WebView2 Runtime. Windows 11 includes it; on Windows 10 the installers download it, which fails without internet access, so deploy the WebView2 Evergreen Standalone Installer first. The app and CLI put their folder and `tools\` on the user `PATH`; uninstalling takes them off.
+Setup reuses the V2 database and imports the V1 version 4 ledger from `%APPDATA%\agent-plugins\installations.json` once. It leaves that file and the installed skill folders in place, including local edits. If the library is unreadable or two libraries conflict, setup stops before automatic removal. Keep both copies for recovery. Test the upgrade on a workstation with the previous build before announcing it.
 
 ### Point it at your marketplace
 
-Set these values under `HKLM\Software\Policies\AgentPlugins` through Group Policy Preferences or an Intune platform script. An Intune script must run as SYSTEM (not with the user's credentials) and in the 64-bit PowerShell host.
+Build with your marketplace address in `crates/agent-plugins-core/src/locator.rs`. Existing Windows policy values under `Software\Policies\AgentPlugins` still take precedence.
 
 | Value                | Type                            | Read from       | Meaning                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MarketplaceUrl`     | `REG_SZ`                        | HKLM, then HKCU | The marketplace, `https://marketplace.contoso.internal`. Must be `https`.                                                                                                                                                                      |
-| `DownloadUrl`        | `REG_SZ`                        | HKLM, then HKCU | Where "Update Agent Plugins" sends people. Defaults to `<MarketplaceUrl>/#download`.                                                                                                                                                           |
-| `LaunchAtLogin`      | `REG_DWORD`                     | HKLM, then HKCU | `1` always starts the app with Windows, `0` never does. Unset, it starts with Windows until the person turns that off in the tray menu.                                                                                                        |
+| `DownloadUrl`        | `REG_SZ`                        | HKLM, then HKCU | Where "Update Agent Plugins" sends people. Defaults to `<MarketplaceUrl>/installed`.                                                                                                                                                           |
 | `PyPIIndex`          | `REG_SZ`                        | HKLM only       | The internal PyPI simple index that `uv` uses: `https://artifacts.contoso.internal/api/pypi/simple`. A machine value wins over any user variable.                                                                                              |
 | `AllowedAuthDomains` | `REG_SZ` list or `REG_MULTI_SZ` | HKLM only       | Hosts `mcp-bridge` may send the user's Kerberos or Entra sign-in to: `*.contoso.internal` (subdomains, not the domain itself) or exact hosts, separated by commas, semicolons, or spaces. Unset, `mcp-bridge` sends corporate sign-in nowhere. |
 
-```powershell
-reg add HKLM\Software\Policies\AgentPlugins /v MarketplaceUrl /t REG_SZ /d https://marketplace.contoso.internal /f
-reg add HKLM\Software\Policies\AgentPlugins /v LaunchAtLogin /t REG_DWORD /d 1 /f
-reg add HKLM\Software\Policies\AgentPlugins /v PyPIIndex /t REG_SZ /d https://artifacts.contoso.internal/api/pypi/simple /f
-reg add HKLM\Software\Policies\AgentPlugins /v AllowedAuthDomains /t REG_SZ /d *.contoso.internal /f
-```
-
-A build can also carry the index: set `AGENT_PLUGINS_PYPI_INDEX` when building, and the policy still overrides it. Keep `LaunchAtLogin` on: the app picks up updates and removes revoked packages only while it runs, and its heartbeat is how the Admin page knows who has what.
-
-On a PC, `agent-plugins doctor` checks the result: `uv` and `uvx` run, `UV_SYSTEM_CERTS=1` makes `uv` trust the corporate root CA, `uv.toml` and `UV_DEFAULT_INDEX` name the index, and the index answers over HTTPS through the proxy. `doctor --fix` repairs the settings. See [doctor checks](cli.md#doctor-checks).
+A build can also carry the index through `AGENT_PLUGINS_PYPI_INDEX`. The policy still overrides it.
 
 ### Let MCP servers sign in as the user
 
@@ -221,9 +210,9 @@ The portal's **Install** button opens an `agent-plugins://install/…` link, and
 [{ "protocol": "agent-plugins", "allowed_origins": ["https://marketplace.contoso.internal"] }]
 ```
 
-### Publish installers on the download page
+### Optional versioned downloads
 
-The portal's download button reads `/downloads/manifest.json` from `Server:DownloadsPath` (the `./downloads` folder in the compose file, which can start empty). Copy the installer to `downloads/releases/<version>/`, and write `manifest.json` by hand in the shape of `server/releases/manifest.json`: for each platform, `file` is the path below `downloads/`, with its `sizeBytes` and lowercase `sha256` (`Get-FileHash -Algorithm SHA256`). After copying a release, set `Client__LatestVersion` and restart. Raise `Client__MinimumVersion` only when older clients must stop.
+The portal can also read `manifest.json` from `Server:DownloadsPath` for a versioned download. Use the shape of `server/releases/manifest.json`. Set the Windows file to the standalone executable relative to the downloads folder. The site ignores Windows manifests older than 2.1 to avoid reinstalling the retired app. Raise `Client__MinimumVersion` only when older clients must stop.
 
 ## 5. Containers and sandbox VMs
 

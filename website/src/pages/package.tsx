@@ -35,7 +35,13 @@ import {
   useRevokePackage,
   useYankVersion,
 } from "#api/client.ts";
-import { InstallAction, SetupDialog, hasApps, formatAgentName } from "#components/setup-banner.tsx";
+import {
+  InstallAction,
+  SetupDialog,
+  hasApps,
+  needsUpgrade,
+  formatAgentName,
+} from "#components/setup-banner.tsx";
 import { PluginIcon } from "#components/package-card.tsx";
 import { AccessPanel } from "#components/access-panel.tsx";
 import { SkillFileExplorer } from "#components/skill-file-explorer.tsx";
@@ -103,7 +109,8 @@ export function PackagePage({
   const agentPrompt = installed
     ? `Help me get started with ${detail.name}. What can I ask you to do, and what do you need from me?`
     : `Find ${detail.name} in the company marketplace and show me an example of how I could use it.`;
-  const apps = me?.app?.agents?.map(formatAgentName).join(", ");
+  const upgrade = needsUpgrade(me);
+  const apps = hasApps(me) ? me?.app?.agents?.map(formatAgentName).join(", ") : undefined;
 
   const requirements = detail.mcpServers.flatMap((server) => server.env);
   const signIns = [
@@ -178,12 +185,16 @@ export function PackagePage({
               <CheckIcon aria-hidden="true" className="size-5" />
               Installed
             </span>
-            <ButtonLink
-              variant="outline"
-              render={<a href={`agent-plugins://uninstall/${detail.id}`} />}
-            >
-              Uninstall
-            </ButtonLink>
+            {upgrade ? (
+              <SetupDialog trigger={<Button variant="outline">Update Agent Plugins</Button>} />
+            ) : (
+              <ButtonLink
+                variant="outline"
+                render={<a href={`agent-plugins://uninstall/${detail.id}`} />}
+              >
+                Uninstall
+              </ButtonLink>
+            )}
           </div>
         ) : (
           !detail.revoked && detail.version && <InstallAction id={detail.id} name={detail.name} />
@@ -246,7 +257,7 @@ export function PackagePage({
                   )}
                 </p>
               ))}
-              {installed && requirements.some((field) => field.required) && (
+              {installed && !upgrade && requirements.some((field) => field.required) && (
                 <ButtonLink
                   variant="outline"
                   render={<a href={`agent-plugins://configure/${detail.id}`} />}
@@ -353,14 +364,20 @@ export function PackagePage({
           <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
             <h2 className="font-semibold">Your AI apps</h2>
             <p className="text-sm text-muted-foreground">
-              {apps
-                ? `Last connected to ${apps}.`
-                : "Connect an app like Copilot or Cursor before your first install."}
+              {upgrade
+                ? "Update Agent Plugins to manage your skills here."
+                : apps
+                  ? `Last connected to ${apps}.`
+                  : "Connect an app like Copilot or Cursor before your first install."}
             </p>
             <SetupDialog
               trigger={
                 <Button variant="outline">
-                  {apps ? "Set up another computer" : "Connect my apps"}
+                  {upgrade
+                    ? "Update Agent Plugins"
+                    : apps
+                      ? "Set up another computer"
+                      : "Connect my apps"}
                 </Button>
               }
             />
