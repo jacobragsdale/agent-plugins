@@ -2,7 +2,6 @@ use super::{
     claim_publisher, compute_listing, latest_version, load_package_with_versions, publisher_exists,
     reviewed_version, PackageRow, VersionRow,
 };
-use crate::notifications::fire_webhook;
 use crate::publish::archive::{index_skills, inspect_archive, read_zip_files};
 use crate::publish::model::{
     approval_text, check_target, clip_opt, clip_str, format_commas, merge_tags, normalize_tags,
@@ -19,17 +18,10 @@ use sqlx::{PgConnection, PgPool};
 pub(super) enum Intent {
     Preview,
     Publish,
-    /// The live version whose files were checked. None means no version was live.
-    SkillEdit(Option<i32>),
 }
 
 impl Intent {
-    fn check_live(self, current: Option<i32>) -> Result<()> {
-        if matches!(self, Self::SkillEdit(expected) if expected != current) {
-            return Err(Error::conflict(
-                "This package changed while publishing. Review and try again.",
-            ));
-        }
+    fn check_live(self, _current: Option<i32>) -> Result<()> {
         Ok(())
     }
 }
@@ -181,7 +173,8 @@ impl<'a> PreparedPublish<'a> {
             tx.rollback().await?;
         } else {
             tx.commit().await?;
-            self.notify(state, &pkg, waiting);
+            tracing::info!(account = %self.user.account, namespace = %pkg.namespace,
+                package = %pkg.package_id, version = %self.version, "Published package version");
         }
         Ok((result, previous))
     }
@@ -435,22 +428,6 @@ impl<'a> PreparedPublish<'a> {
         )
         .await
     }
-
-    fn notify(&self, state: &AppState, pkg: &PackageRow, waiting: bool) {
-        if waiting {
-            fire_webhook(
-                state.http.clone(),
-                state.config.clone(),
-                format!(
-                    "{} {} ({}) has MCP servers waiting for an admin.",
-                    pkg.name, self.version, self.canonical_id
-                ),
-                Some("/admin".to_string()),
-            );
-        }
-        tracing::info!(account = %self.user.account, namespace = %pkg.namespace,
-            package = %pkg.package_id, version = %self.version, "Published package version");
-    }
 }
 
 fn review_warnings(
@@ -607,26 +584,4 @@ fn version_view(
 fn version_conflict(message: &str, versions: &[VersionRow]) -> Error {
     let next = SemVer::next_patch_from(versions.iter().map(|v| v.version.as_str())).to_string();
     Error::conflict(format!("{message} Publish {next} or later.")).with("suggestedVersion", next)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Intent;
-
-    #[test]
-    fn skill_edits_require_the_same_live_revision() {
-        for (checked, live) in [(None, Some(1)), (Some(1), None), (Some(1), Some(2))] {
-            assert_eq!(
-                Intent::SkillEdit(checked)
-                    .check_live(live)
-                    .unwrap_err()
-                    .status,
-                409
-            );
-            assert!(Intent::Publish.check_live(live).is_ok());
-        }
-        for id in [None, Some(1)] {
-            assert!(Intent::SkillEdit(id).check_live(id).is_ok());
-        }
-    }
 }

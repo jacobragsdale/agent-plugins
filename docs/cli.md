@@ -1,15 +1,8 @@
 # CLI reference
 
-`agent-plugins` is the headless command line for people, agents, CI pipelines, containers, and sandbox VMs. It finds, installs, updates, and exports skills, MCP servers, and bundles from the marketplace, writes each AI app's own configuration in one transaction, validates and publishes packages, governs teams, bundles, and sharing, and runs `mcp-bridge` so every MCP-capable AI app reaches remote `streamable-http` servers with corporate sign-in and TLS/proxy handling. It links the same core library as the desktop app, so a CLI install and an app install are the same operation.
+`agent-plugins` is both the workstation helper and the command line for automation. People using the marketplace can complete [setup and installation](../README.md#get-started) in their browser.
 
-| Platform                         | Where it is                                                                                                                                                                                        |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows                          | `agent-plugins.exe` in the app's install folder (per-user installs: `%LOCALAPPDATA%\Agent Plugins\agent-plugins.exe`), beside `agent-plugins-app.exe`. The app puts the folder on the user `PATH`. |
-| Linux (containers, VMs, WSL, CI) | A static `x86_64` binary the marketplace serves without sign-in at `<marketplace>/downloads/linux-x64/agent-plugins`.                                                                              |
-
-`agent-plugins <command> --help` prints the options of each command, and `agent-plugins --version` the version; this page is the contract behind them.
-
-For the opt-in MCP bridge, browser approvals and the Windows pilot, see [Company guidance](discovery.md). A pending browser review returns exit 3 and `error.details.reviewUrl`. Give that link to the signed-in person. Retrying with `--yes` cannot approve it.
+Opening the download on a Windows or Linux desktop starts the setup wizard. Connecting apps installs a per-user copy and registers the `agent-plugins://` links used for setup, installation, configuration and removal. Changes require local confirmation. The marketplace MCP server exposes `search_marketplace`, `read_skill` and `install_skill` to connected apps.
 
 ## Synopsis
 
@@ -24,18 +17,10 @@ agent-plugins list [--kind skill|mcp] [--updates]
 agent-plugins agents
 agent-plugins doctor [--fix]
 
-# Company guidance
-agent-plugins onboard
-agent-plugins preferences show
-agent-plugins preferences set [--mode automatic|manual] [--official-only true|false] [--exclude <source> | --include <source>]
-agent-plugins discover <topic words>...
-agent-plugins explain <ns>/<pkg>/<component>
-agent-plugins use <ns>/<pkg>/<skill> --selection <selection> [--reference <path>] [--offset <nextOffset>]
-agent-plugins endorse <team|official> <ns>/<pkg>/<component> [--remove]
-agent-plugins inbox <team> [--status open|resolved] [--before <nextBefore>]
-agent-plugins resolve <feedback-id> [--reopen]
-agent-plugins setup-discovery claude-desktop|cursor|grok-build|claude-code [--remove] [--apply]
-agent-plugins discovery-bridge
+# Workstation integration
+agent-plugins setup [--non-interactive --apps <app,app>]
+agent-plugins handle-link <url>
+agent-plugins mcp-marketplace
 
 # Install and local settings
 agent-plugins install <ns>/<pkg>[@<ver>] | <ns>/<pkg>/<skill> | <ns>/<bundle> | --local <path>
@@ -60,25 +45,6 @@ agent-plugins publish <path> [--namespace <ns>] [--package-id <id>] [--version <
                       [--changelog <text> | --changelog-file <path>] [--dry-run] [-y|--yes]
 agent-plugins publish-repo [<path>] --namespace <ns> [--dry-run] [--prune] [--changelog <text>]
                            [--source-repo-url <url>] [--source-branch <branch>] [--source-commit <sha>]
-agent-plugins withdraw <ns>/<pkg> <version> [--undo]
-agent-plugins deprecate <ns>/<pkg> [--replaced-by <ns>/<pkg>] [--message <text>] [--undo]
-agent-plugins revoke <ns>/<pkg> [--undo] [-y|--yes]
-agent-plugins feedback <ns>/<pkg> "<text>" [--kind bug|improvement] [--include-mcp-test] [--app <app>] [-y|--yes]
-
-# Governance
-agent-plugins team list | show <ns> | create <ns> --name <name> [--public] | rename <ns> --name <name> | delete <ns> [-y]
-agent-plugins team members add <ns> <account> [--role owner|publisher|member] | members remove <ns> <account>
-agent-plugins team groups add <ns> <group> [--role owner|publisher|member] | groups remove <ns> <group>
-agent-plugins team starter-kit <ns> <ns>/<bundle> | --clear
-agent-plugins team tokens create <ns> --scope publish|read --name <name> [--bundle <ns>/<bundle>] [--expires <when>]
-agent-plugins team tokens list <ns> | tokens revoke <id> [-y]
-agent-plugins team oidc-publishers add <ns> <subject> | oidc-publishers remove <ns> <subject>
-agent-plugins team feedback <ns> [--status open|resolved]
-agent-plugins bundle show <ns>/<bundle>
-agent-plugins bundle set <ns>/<bundle> --name <name> [--description <text>] [--grant-team-items] <ns>/<pkg>...
-agent-plugins bundle delete <ns>/<bundle> [-y]
-agent-plugins bundle access-check <ns>/<bundle> [--with <entry>]...
-agent-plugins share <ns> | <ns>/<pkg-or-bundle> [--public | --private | --inherit] [--add <entry>]... [--remove <entry>]...
 ```
 
 `@<ver>` pins an exact version, which keeps a container image reproducible. A component (`/<skill>`, `/<server>`) narrows a command to one skill or MCP server of a package. `<app>` is an id that `agents --json` lists: `claude-desktop`, `cursor`, `grok-build`, `github-copilot`, `claude-code`, `opencode`, `pi`, `codex`, or `chatgpt`. An `<entry>` is an account, `team:<ns>`, or `group:<name>`.
@@ -187,10 +153,6 @@ A command asks a `[y/N]` question only when stdin and stderr are both terminals 
 | `validate [<path>]`                      | Stages `<path>` (default `.`) the way `publish` would and runs the publish checks locally, with no credentials: `SKILL.md`, the MCP document schema, the credential scan, size limits (2,000 files, 50 MB), and compatibility with each AI app. `--namespace` names the namespace to check under (default: a source tree's `source.id`, else `local`); `--package-id` picks one package of a source tree that declares several. `--repo` checks every package `publish-repo` would find in the repository and prints a Markdown summary for a pull request.                                                                             |
 | `publish <path>`                         | Publishes one skill folder, folder of skills, MCP document, or source tree as a new version. `--namespace` picks one of your teams (default: your own namespace). `--package-id` picks one package of a source tree. Without `--version` the marketplace takes the next patch. `--visibility` (or `--private`) and `--tags` set the listing; `--changelog` or `--changelog-file` the release note. `--dry-run` has the marketplace check everything and list the files added, changed, or removed, and publishes nothing. `--yes` publishes without asking. A version that is taken or too low fails with a hint naming one that works. |
 | `publish-repo [<path>] --namespace <ns>` | Uploads the repository at `<path>` (default `.`, without `.git`, `node_modules`, caches, and links) and publishes every package whose files changed, recording the repository, branch, and commit. They come from GitHub Actions, Azure Pipelines, GitLab CI, Jenkins, or Bitbucket variables, or from `--source-repo-url`, `--source-branch`, and `--source-commit`. `--dry-run` returns the plan. `--prune` archives packages this repository published before and no longer holds. `--changelog` sets the release note. A failing package exits `8` with the full report. See [Publish from Git](ci.md).                             |
-| `withdraw <ns>/<pkg> <version>`          | Takes a version back; computers that have it move to the newest version left at their next sync. `--undo` puts it back. The version number is never reused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `deprecate <ns>/<pkg>`                   | Marks a package deprecated, so it drops out of search; `--replaced-by <ns>/<pkg>` names its replacement and `--message` says why. `--undo` clears it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `revoke <ns>/<pkg>`                      | Owners only: removes the package from every computer that has it, at their next sync. Needs `--yes` without a terminal. `--undo` offers it again; computers that removed it don't reinstall it on their own.                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `feedback <ns>/<pkg> "<text>"`           | Sends a bug report (`--kind bug`, the default) or an improvement (`--kind improvement`) to the package's owners, with the installed version, the AI app (`--app`), the OS, and the client version attached. `--include-mcp-test` attaches a sanitized `mcp test` result (status, error kind, missing runtime; no messages, addresses, or variables). Without `--yes` it only shows what would be sent.                                                                                                                                                                                                                                  |
 
 ### What `publish` takes
 
@@ -203,47 +165,9 @@ A command asks a `[y/N]` question only when stdin and stderr are both terminals 
 
 Versions are release versions (`major.minor.patch`); a pre-release such as `1.0.0-beta.1` is refused, and a version number is never reused, even after a withdrawal. A package takes at most 10 tags, each up to 32 lowercase letters, digits, and hyphens. Tool leftovers such as `.git`, `node_modules`, `.venv`, and `__pycache__` are left out. [Publish from Git](ci.md#what-the-checks-refuse) lists what the checks refuse.
 
-## Governance
-
-`team`, `bundle`, and `share` each make one marketplace call, and the marketplace decides who may. Deleting a team or bundle and revoking a token need `--yes` without a terminal.
-
-| Command                                                       | What it does                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `team list`                                                   | Your teams.                                                                                                                                                                                                                                                      |
-| `team show <ns>`                                              | A team: members and roles, AD groups, starter kit, and OIDC publishers.                                                                                                                                                                                          |
-| `team create <ns> --name <name> [--public]`                   | Creates a team. Its packages are visible to members only, unless `--public`.                                                                                                                                                                                     |
-| `team rename <ns> --name <name>`                              | Changes the name people see.                                                                                                                                                                                                                                     |
-| `team delete <ns>`                                            | Deletes a team whose packages are gone.                                                                                                                                                                                                                          |
-| `team members add\|remove <ns> <account>`                     | Adds a member, changes a member's `--role` (`owner`, `publisher`, or `member`, the default), or removes one.                                                                                                                                                     |
-| `team groups add\|remove <ns> <group>`                        | Binds an AD or Entra group to a team `--role`, or unbinds it.                                                                                                                                                                                                    |
-| `team starter-kit <ns> <ns>/<bundle>` / `--clear`             | Pins the bundle the team's members are offered first, or clears it.                                                                                                                                                                                              |
-| `team tokens create <ns> --scope publish\|read --name <name>` | Creates a scoped token for CI (`publish`) or containers (`read`) and prints it once: store it as `AGENT_PLUGINS_TOKEN`. `--bundle` limits a read token to one bundle; `--expires` takes an ISO 8601 time.                                                        |
-| `team tokens list <ns>` / `team tokens revoke <id>`           | Lists a team's tokens, or revokes one; whatever uses it stops working.                                                                                                                                                                                           |
-| `team oidc-publishers add\|remove <ns> <subject>`             | Lets an OIDC workload identity (such as `github:<owner>/<repo>`) publish for the team without a secret, or stops it.                                                                                                                                             |
-| `team feedback <ns> [--status open\|resolved]`                | Feedback on the team's packages.                                                                                                                                                                                                                                 |
-| `bundle show <ns>/<bundle>`                                   | A bundle and its packages.                                                                                                                                                                                                                                       |
-| `bundle set <ns>/<bundle> --name <name> <ns>/<pkg>...`        | Creates a bundle or replaces its contents (aliases `create`, `update`). `--description` describes it; `--grant-team-items` lets its audience install the namespace's private packages in it.                                                                     |
-| `bundle delete <ns>/<bundle>`                                 | Deletes a bundle.                                                                                                                                                                                                                                                |
-| `bundle access-check <ns>/<bundle> [--with <entry>]...`       | Which packages the bundle's audience, or the `--with` entries, could not install.                                                                                                                                                                                |
-| `share <ns>` / `share <ns>/<pkg-or-bundle>`                   | Shows who can see a namespace, package, or bundle. `--public`, `--private` (the namespace's members and the share list), or `--inherit` (follow the namespace) changes it; `--add <entry>` and `--remove <entry>` edit the share list. There are no share links. |
-
 ## doctor checks
 
-`doctor` checks what the environment crate sets up on Windows and Linux. With `--json`, `data.checks` lists `{ id, status, message, hint }`, where `status` is `pass`, `warn`, `fail`, or `fixed` (failing until `--fix` repaired it). When a check fails, the command exits `8` and the same report is in `error.details`.
-
-| ID                | Checks                                                                                                                                                          | `--fix`                                       |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `path.tools`      | The bundled tools folder (`tools` beside the executable) is on this process's `PATH` and the user `PATH`. Only when that folder exists.                         | Adds it.                                      |
-| `uv`              | `uv --version` runs, from the bundled tools folder or `PATH`. Security software blocking it shows up here.                                                      |                                               |
-| `uvx`             | `uvx --version` runs.                                                                                                                                           |                                               |
-| `uv.system-certs` | `UV_SYSTEM_CERTS=1`, so `uv` trusts the system certificate store (and a TLS-inspecting proxy). On Windows it must also be saved in the user environment.        | Sets and saves it.                            |
-| `uv.index`        | `UV_DEFAULT_INDEX` and the default index in the user `uv.toml` name the configured internal PyPI index. Passes when no index is configured.                     | Writes both.                                  |
-| `proxy`           | `HTTPS_PROXY`, `HTTP_PROXY`, and their lowercase twins are valid proxy URLs and agree with each other.                                                          | Mirrors them and adds loopback to `NO_PROXY`. |
-| `path.cli`        | The CLI's own folder is on `PATH`. Windows release builds only.                                                                                                 | Adds it.                                      |
-| `pypi.reachable`  | An HTTPS `GET` of the configured index returns `2xx`. A failure names its kind (TLS or corporate CA, proxy, DNS, timeout, connect, or HTTP status) and the fix. |                                               |
-| `ai-apps`         | A Tier-1 AI app is installed; otherwise a warning that says how to get one.                                                                                     |                                               |
-
-The index comes from the `HKLM\Software\Policies\AgentPlugins\PyPIIndex` policy, then `AGENT_PLUGINS_PYPI_INDEX`, then the value the build was made with.
+`doctor` reports whether the helper and optional Python runner are on PATH and which supported AI apps it detects. Its JSON check IDs are `path.cli`, `uv` and `ai-apps`. The optional `--fix` flag attempts to add the helper’s directory to the user PATH.
 
 ## mcp-bridge
 

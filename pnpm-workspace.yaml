@@ -1,5 +1,0 @@
-# The web portal in website/ is a standalone Vite+ (@basis/ui) project with its own lockfile.
-allowBuilds:
-  # Supported platforms use the locked prebuilt watcher.
-  "@parcel/watcher": false
-  esbuild: true

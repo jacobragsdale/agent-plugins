@@ -8,17 +8,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends musl-tools libc
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY schemas ./schemas
-COPY src-tauri/Cargo.toml src-tauri/build.rs src-tauri/windows-app-manifest.xml ./src-tauri/
-COPY src-tauri/src ./src-tauri/src
 COPY server/Cargo.toml ./server/
 COPY server/src/main.rs ./server/src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo build --locked --release -p agent-plugins-cli --bin agent-plugins --target x86_64-unknown-linux-musl \
-    && install -m 0755 target/x86_64-unknown-linux-musl/release/agent-plugins /agent-plugins
+    && install -m 0755 target/x86_64-unknown-linux-musl/release/agent-plugins /agent-plugins \
+    && tar -C / -czf /agent-plugins.tar.gz agent-plugins
 COPY server/migrations ./server/migrations
 COPY server/src ./server/src
-COPY server/openapi.json ./server/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo build --locked --release -p agent-plugins-server --features kerberos \
@@ -46,6 +44,12 @@ WORKDIR /app
 RUN install -d -o 1654 -g 1654 /app/data
 COPY --from=rust /marketplace ./marketplace
 COPY --from=rust /agent-plugins ./downloads/linux-x64/agent-plugins
+COPY --from=rust /agent-plugins.tar.gz ./downloads/linux-x64/agent-plugins.tar.gz
+# CI stages the Windows build here. Local Linux builds can omit it.
+RUN --mount=type=bind,source=server/releases,target=/releases \
+    if test -f /releases/windows-x64/agent-plugins.exe; then \
+        install -Dm644 /releases/windows-x64/agent-plugins.exe ./downloads/windows-x64/agent-plugins.exe; \
+    fi
 COPY --from=web /build/agent-plugins/website/dist ./wwwroot
 COPY schemas ./wwwroot/schema
 ENV KRB5RCACHEDIR=/tmp

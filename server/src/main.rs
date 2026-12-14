@@ -17,15 +17,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .trim_end_matches('/')
         .replace("*:", "0.0.0.0:");
     let app = AppState::new(config).await?;
-    let db = app.db.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-            if let Err(error) = agent_plugins_server::discovery::cleanup_expired(&db).await {
-                tracing::warn!(?error, "Could not remove expired discovery reviews");
-            }
-        }
-    });
+    if let Err(error) = agent_plugins_server::seed::seed_if_empty(&app).await {
+        tracing::warn!(?error, "Could not seed development data");
+    }
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(address=%listener.local_addr()?,"Marketplace ready");
     axum::serve(listener, router(app))

@@ -35,3 +35,6 @@ server/releases/*
 
 # Rust workspace build output
 /target
+
+# Local schemas left behind by the retired desktop build
+/src-tauri/gen/

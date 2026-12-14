@@ -1,226 +1,185 @@
-/* Teams directory & creation page (/teams). */
+/* Teams & Role Access overview (/teams): list teams, visibility, and create new teams. */
 
 import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
-  ErrorAlert,
+  DialogTrigger,
   Input,
   Label,
+  NativeSelect,
+  NativeSelectOption,
   Page,
-  QueryState,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  TextLink,
+  PlusIcon,
+  Skeleton,
+  toast,
+  UsersIcon,
 } from "@basis/ui";
-import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import type { ReactElement } from "react";
+import type { FormEvent, ReactElement } from "react";
 
-import { getTeamsQueryKey, useCreateTeam, useTeams } from "#api/client.ts";
+import { useCreateTeam, useTeams } from "#api/client.ts";
 import type { Visibility } from "#api/client.ts";
-import { runAsync } from "#domain/async.ts";
-import { suggestNamespace } from "#domain/format.ts";
-import { humanizeRole, humanizeVisibility } from "#domain/labels.ts";
 
-const teamVisibilityItems = [
-  { label: "Everyone at the firm", value: "public" },
-  { label: "Team members only", value: "private" },
-] as const;
-
-const elevatedRoles = new Set(["owner", "maintainer", "publisher"]);
-
-function CreateTeamDialog({
-  open,
-  onOpenChange,
-}: {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-}): ReactElement {
+export function TeamsPage(): ReactElement {
+  const { data: teams, isLoading } = useTeams();
   const createTeam = useCreateTeam();
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [displayName, setDisplayName] = useState("");
+
+  const [open, setOpen] = useState(false);
   const [namespace, setNamespace] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [visibility, setVisibility] = useState<Visibility>("public");
-  const [error, setError] = useState<unknown>(null);
 
-  const effectiveNs = namespace || suggestNamespace(displayName);
-
-  const handleCreate = async (): Promise<void> => {
-    setError(null);
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    const ns = namespace.trim().toLowerCase();
+    if (!ns) return;
+    const label = displayName.trim() || ns;
+    let errMsg: string | null = null;
     try {
-      const created = await createTeam.mutateAsync({
-        data: { displayName: displayName.trim(), namespace: effectiveNs, visibility },
+      await createTeam.mutateAsync({
+        displayName: label,
+        namespace: ns,
+        visibility,
       });
-      await queryClient.invalidateQueries({ queryKey: getTeamsQueryKey() });
-      onOpenChange(false);
-      await navigate({ params: { ns: created.data.namespace }, to: "/teams/$ns" });
-    } catch (error_: unknown) {
-      setError(error_);
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : "Could not create team.";
     }
+    if (errMsg !== null) {
+      toast.add({ title: errMsg, type: "destructive" });
+      return;
+    }
+    toast.add({ title: `Created team ${ns}.`, type: "success" });
+    setOpen(false);
+    setNamespace("");
+    setDisplayName("");
+    void navigate({ params: { ns }, to: "/teams/$ns" });
   };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Create a team space</DialogTitle>
-          <DialogDescription>
-            Share a namespace, manage publishers, and connect CI pipelines.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          {error !== null && <ErrorAlert error={error} />}
-          <div className="space-y-2">
-            <Label htmlFor="team-name">Display name</Label>
-            <Input
-              id="team-name"
-              value={displayName}
-              onChange={(event) => {
-                setDisplayName(event.target.value);
-              }}
-              placeholder="Data Platform"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="team-ns">Namespace (2–16 chars)</Label>
-            <Input
-              id="team-ns"
-              value={effectiveNs}
-              onChange={(event) => {
-                setNamespace(event.target.value);
-              }}
-              placeholder="data-platform"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="team-vis">Default visibility</Label>
-            <Select
-              items={teamVisibilityItems}
-              value={visibility}
-              onValueChange={(next) => {
-                if (next === "public" || next === "private") {
-                  setVisibility(next);
-                }
-              }}
-            >
-              <SelectTrigger id="team-vis" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {teamVisibilityItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              onOpenChange(false);
-            }}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            disabled={createTeam.isPending || displayName.trim() === "" || effectiveNs === ""}
-            onClick={() => {
-              runAsync(handleCreate);
-            }}
-          >
-            Create team
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function TeamsPage(): ReactElement {
-  const teamsQuery = useTeams();
-  const [createOpen, setCreateOpen] = useState(false);
 
   return (
     <Page
       title="Teams"
-      description="Shared namespaces where groups collaborate on skills, MCP servers, and starter kits."
+      description="Choose a team to manage members and plugin access."
       actions={
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => {
-            setCreateOpen(true);
-          }}
-        >
-          Create team
-        </Button>
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger
+            render={
+              <Button size="sm">
+                <PlusIcon aria-hidden="true" data-icon="inline-start" />
+                New Team
+              </Button>
+            }
+          />
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Create a team</DialogTitle>
+              <DialogDescription>
+                Give your team a shared place to publish plugins.
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleCreate} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="team-ns">Team ID</Label>
+                <Input
+                  id="team-ns"
+                  required
+                  placeholder="e.g. quant-research"
+                  value={namespace}
+                  onChange={(e) => setNamespace(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="team-name">Display name</Label>
+                <Input
+                  id="team-name"
+                  required
+                  placeholder="e.g. Quantitative Research"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="team-vis">Default package visibility</Label>
+                <NativeSelect
+                  id="team-vis"
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as Visibility)}
+                >
+                  <NativeSelectOption value="public">
+                    Public (everyone at company)
+                  </NativeSelectOption>
+                  <NativeSelectOption value="private">
+                    Role-restricted (team &amp; AD groups only)
+                  </NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={createTeam.isPending}>
+                  {createTeam.isPending ? "Creating..." : "Create Team"}
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
       }
     >
-      <QueryState
-        query={teamsQuery}
-        isEmpty={(result) => result.data.length === 0}
-        emptyTitle="You are not in any teams yet"
-        emptyDescription="Create a team space to collaborate on packages and CI publishing."
-      >
-        {(result) => (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {result.data.map((team) => (
-              <Card key={team.namespace}>
-                <CardHeader>
-                  <CardTitle>
-                    <TextLink
-                      variant="quiet"
-                      cover
-                      render={<Link to="/teams/$ns" params={{ ns: team.namespace }} />}
-                    >
-                      {team.displayName}
-                    </TextLink>
-                  </CardTitle>
-                  <CardDescription>
-                    <span className="font-mono text-xs">{team.namespace}</span>
-                  </CardDescription>
-                  {elevatedRoles.has(team.role) && (
-                    <CardAction>
-                      <Badge variant="outline">{humanizeRole(team.role)}</Badge>
-                    </CardAction>
-                  )}
-                </CardHeader>
-                <CardContent>
-                  <p className="border-t border-edge pt-3 text-xs text-muted-foreground tabular-nums">
-                    {String(team.memberCount)} {team.memberCount === 1 ? "member" : "members"} ·{" "}
-                    {humanizeVisibility(team.visibility)}
-                  </p>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </QueryState>
-      <CreateTeamDialog open={createOpen} onOpenChange={setCreateOpen} />
+      {isLoading ? (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <Skeleton className="h-36 rounded-md" />
+          <Skeleton className="h-36 rounded-md" />
+        </div>
+      ) : !teams || teams.length === 0 ? (
+        <Card className="p-8 text-center text-sm text-muted-foreground">
+          You haven’t joined a team yet. Create one to share plugins with colleagues.
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {teams.map((t) => (
+            <Card key={t.namespace} className="transition-colors hover:border-primary/40">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant={t.visibility === "private" ? "warning" : "outline"}>
+                    {t.visibility === "private" ? "Role-restricted" : "Public"}
+                  </Badge>
+                  <Badge variant="secondary">{t.role}</Badge>
+                </div>
+                <CardTitle className="pt-1 text-base">
+                  <Link to="/teams/$ns" params={{ ns: t.namespace }} className="hover:underline">
+                    {t.displayName}
+                  </Link>
+                </CardTitle>
+                <p className="font-mono text-xs text-muted-foreground">{t.namespace}</p>
+              </CardHeader>
+              <CardContent className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <UsersIcon className="size-3.5" />
+                  {t.memberCount} direct member{t.memberCount === 1 ? "" : "s"}
+                </span>
+                <Link
+                  to="/teams/$ns"
+                  params={{ ns: t.namespace }}
+                  className="font-medium text-primary hover:underline"
+                >
+                  Manage team →
+                </Link>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
     </Page>
   );
 }
-
-export { TeamsPage };

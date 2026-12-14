@@ -17,10 +17,10 @@ pub fn register(exe: &Path) -> Result<(), String> {
     }
 }
 
-/// What Windows runs for a link: the executable, with the link as its one argument.
+/// What Windows runs for a link: the executable, with the CLI subcommand and the link.
 #[cfg(any(test, windows))]
 fn command(exe: &Path) -> String {
-    format!("\"{}\" \"%1\"", exe.display())
+    format!("\"{}\" handle-link \"%1\"", exe.display())
 }
 
 #[cfg(windows)]
@@ -62,11 +62,11 @@ mod live {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_link_runs_the_executable_with_the_link_as_one_argument() {
+    fn the_link_runs_handle_link_with_the_url_as_one_argument() {
         let exe = std::path::Path::new(r"C:\Program Files\Agent Plugins\agent-plugins-app.exe");
         assert_eq!(
             super::command(exe),
-            r#""C:\Program Files\Agent Plugins\agent-plugins-app.exe" "%1""#
+            r#""C:\Program Files\Agent Plugins\agent-plugins-app.exe" handle-link "%1""#
         );
         #[cfg(not(windows))]
         assert_eq!(super::register(exe), Ok(()));

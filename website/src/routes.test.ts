@@ -1,18 +1,19 @@
-/* Route smoke & axe verification against committed fixtures for every portal route. */
+import { describe, expect, it } from "vite-plus/test";
 
-import { checkRoutes } from "@basis/ui/testing";
+import { router } from "./router.ts";
 
-import { routeTree } from "#routes.ts";
-
-checkRoutes(routeTree, {
-  params: {
-    "/b/$ns/$id": { id: "onboarding", ns: "official" },
-    "/b/$ns/$id/edit": { id: "onboarding", ns: "official" },
-    "/help/$topic": { topic: "publish" },
-    "/p/$ns/$pkg": { ns: "official", pkg: "sql-review" },
-    "/p/$ns/$pkg/edit-mcp": { ns: "official", pkg: "sql-review" },
-    "/p/$ns/$pkg/upload": { ns: "official", pkg: "sql-review" },
-    "/teams/$ns": { ns: "data-team" },
-    "/teams/$ns/ci": { ns: "data-team" },
-  },
+describe("portal routes", () => {
+  it("registers the marketplace routes", () => {
+    const paths = Object.values(router.routesById)
+      .map((r) => r.fullPath)
+      .sort();
+    expect(paths).toContain("/");
+    expect(paths).toContain("/skills");
+    expect(paths).toContain("/mcp");
+    expect(paths).toContain("/installed");
+    expect(paths).toContain("/p/$ns/$pkg");
+    expect(paths).toContain("/publish");
+    expect(paths).toContain("/teams");
+    expect(paths).toContain("/teams/$ns");
+  });
 });

@@ -15,9 +15,7 @@ pub use items::{
     set_manual_invocation, set_pin, uninstall_item, ResolvedMcpServer, Shown,
 };
 pub use packages::search;
-pub use sync::{
-    load_cached_app_state, pass_record, run_preflight, sync_app_state, sync_in_progress,
-};
+pub use sync::{load_cached_app_state, pass_record, sync_app_state, sync_in_progress};
 
 /// Focusing the window syncs when the last sync is older than this.
 const FOCUS_SYNC_AFTER_SECONDS: u64 = 60;

@@ -66,7 +66,6 @@ pub(super) fn cached_state(paths: &SystemPaths) -> Result<AppState, String> {
     let cache = cache_dir(paths);
     if state.marketplace_url.is_some() {
         state.identity = read_identity_cache(&cache);
-        state.preflight = crate::preflight::PreflightReport::read_cache(&cache);
     }
     Ok(state)
 }
@@ -150,7 +149,6 @@ pub(super) fn build_app_state(
         marketplace_url,
         download_url: crate::locator::download_url().map(str::to_string),
         identity: None,
-        preflight: None,
         notifications: Vec::new(),
         log_path: Some(crate::host_setup::log_path(paths).display().to_string()),
     })
@@ -600,39 +598,34 @@ pub(super) const IDENTITY_CACHE_FILE: &str = "marketplace-identity.json";
 /// could not be asked, the cached identity stays.
 pub(super) fn remember_identity(
     cache: &Path,
-    report: &crate::preflight::PreflightReport,
-    me: Option<crate::marketplace::Me>,
+    me: Result<crate::marketplace::Me, String>,
 ) -> Option<crate::app_state::MarketplaceIdentity> {
-    let identity = me.map(|me| crate::app_state::MarketplaceIdentity {
-        account: me.account,
-        namespace: me.namespace,
-        display_name: me.display_name,
-        admin: me.admin,
-        auth_mode: report.auth_mode.clone(),
-        namespaces: me.namespaces,
-        teams: me.teams,
-        suggestions_waiting: me.suggestions_waiting,
-        reports_waiting: me.reports_waiting,
-        unread_notifications: me.unread_notifications,
-    });
-    let rejected = report.checks.iter().any(|check| {
-        check.id == "auth.identity"
-            && (check.detail.contains("HTTP 401") || check.detail.contains("HTTP 403"))
-    });
     let path = cache.join(IDENTITY_CACHE_FILE);
-    match identity {
-        Some(identity) => {
+    match me {
+        Ok(me) => {
+            let identity = crate::app_state::MarketplaceIdentity {
+                account: me.account,
+                namespace: me.namespace,
+                display_name: me.display_name,
+                admin: me.admin,
+                auth_mode: String::new(),
+                namespaces: me.namespaces,
+                teams: me.teams,
+                suggestions_waiting: me.suggestions_waiting,
+                reports_waiting: me.reports_waiting,
+                unread_notifications: me.unread_notifications,
+            };
             if let Ok(json) = serde_json::to_vec(&identity) {
                 let _ = std::fs::create_dir_all(cache);
                 let _ = crate::fs_retry::replace_file(&path, &json);
             }
             Some(identity)
         }
-        None if rejected => {
+        Err(error) if error.contains("HTTP 401") || error.contains("HTTP 403") => {
             let _ = std::fs::remove_file(path);
             None
         }
-        None => read_identity_cache(cache),
+        Err(_) => read_identity_cache(cache),
     }
 }
 

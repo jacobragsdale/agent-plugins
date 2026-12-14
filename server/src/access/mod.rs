@@ -13,7 +13,7 @@ use axum::routing::{delete, get, put};
 use axum::Router;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 
 use crate::{AppState, Config, Error, Identity, Result};
 
@@ -718,26 +718,6 @@ pub(crate) fn account_username(account: &str) -> &str {
     } else {
         trimmed
     }
-}
-
-pub(crate) async fn notify(
-    conn: &mut PgConnection,
-    recipients: &[i32],
-    actor: Option<i32>,
-    kind: &str,
-    text: &str,
-    link: Option<&str>,
-) -> Result<()> {
-    crate::notifications::insert_notifications(
-        conn,
-        recipients,
-        actor,
-        kind,
-        text,
-        link,
-        Utc::now(),
-    )
-    .await
 }
 
 pub(crate) async fn load_publishers(

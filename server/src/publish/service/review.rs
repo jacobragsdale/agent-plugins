@@ -1,5 +1,4 @@
 use super::{find_version, reviewed_version, PackageRow, VersionRow};
-use crate::notifications::{insert_notifications, namespace_owners};
 use crate::publish::model::{
     blank, format_commas, trust_tier, McpServerFacts, PublicReview, ReviewRequest,
     APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, APPROVAL_PENDING, APPROVAL_REJECTED, MAX_REVIEW_NOTE,
@@ -102,7 +101,7 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
     Ok(reviews)
 }
 
-/// Admin approves or rejects one version's MCP servers, recording audit and notifying namespace owners.
+/// Admin approves or rejects one version's MCP servers, recording the decision in the audit log.
 pub async fn decide_review(
     state: &AppState,
     user: &Identity,
@@ -145,7 +144,7 @@ pub async fn decide_review(
 
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, versions, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
+    let (_, versions, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
     let ver = &versions[target_idx];
     if ver.mcp_approval == APPROVAL_NOT_REQUIRED {
         return Err(Error::not_found(&format!(
@@ -187,31 +186,6 @@ pub async fn decide_review(
         },
         &canonical_id,
         Some(&audit_detail),
-    )
-    .await?;
-
-    let recipients = namespace_owners(&mut tx, &state.config, ns).await?;
-    let notification_text = if approve {
-        format!(
-            "An admin approved the MCP servers in {} {}. Everyone who can see the package gets it now.",
-            pkg.name, ver.version
-        )
-    } else {
-        format!(
-            "An admin kept {} {} from the public: {}",
-            pkg.name,
-            ver.version,
-            note.as_deref().unwrap_or("")
-        )
-    };
-    insert_notifications(
-        &mut tx,
-        &recipients,
-        user.user_id,
-        "review.decided",
-        &notification_text,
-        Some(&format!("/p/{ns}/{package_id}")),
-        now,
     )
     .await?;
 

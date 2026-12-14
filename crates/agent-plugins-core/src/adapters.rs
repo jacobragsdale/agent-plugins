@@ -175,21 +175,21 @@ impl TargetSpec {
         })
     }
 
-    /// Render the built-in discovery bridge through the same dialect and paths
-    /// used for installed servers, without introducing a package dependency.
-    pub fn discovery_entry(
+    /// Render the built-in marketplace MCP helper (`agent-plugins mcp-marketplace`)
+    /// through the same dialect and paths used for installed servers.
+    pub fn marketplace_entries(
         self,
         paths: &SystemPaths,
-    ) -> Result<(PathBuf, StructuredFormat, &'static str, Value), String> {
-        let mut server = self.bridge_server_spec("")?;
-        if let McpServer::Stdio { args, .. } = &mut server {
-            *args = vec!["discovery-bridge".to_string()];
-        }
-        let mut entries = self.mcp_entries(&server, paths, "")?;
-        if entries.len() != 1 {
-            return Err("Discovery setup needs an app with one settings file.".into());
-        }
-        Ok(entries.remove(0))
+        executable: &Path,
+    ) -> Result<Vec<McpEntry>, String> {
+        let server = McpServer::Stdio {
+            command: executable.display().to_string(),
+            args: vec!["mcp-marketplace".to_string()],
+            env: BTreeMap::new(),
+            cwd: None,
+            env_metadata: BTreeMap::new(),
+        };
+        self.mcp_entries(&server, paths, "")
     }
 
     /// Where and how this target keeps `server`, or the plain reason it

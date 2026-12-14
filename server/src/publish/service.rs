@@ -9,12 +9,10 @@ pub(super) use lifecycle::{
 };
 pub(super) use review::{decide_review, list_public_reviews};
 
-use crate::publish::archive::{
-    diff_files, files_equal, inspect_archive, prepare_upload, read_zip_files, UploadData,
-};
+use crate::publish::archive::{diff_files, files_equal, read_zip_files};
 use crate::publish::model::{
-    check_target, clip_str, CheckFailure, CheckedArchive, CommitResult, DryRunFile, DryRunView,
-    PublishInput, SemVer, Visibility, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, OFFICIAL_NAMESPACE,
+    clip_str, CheckFailure, CheckedArchive, CommitResult, DryRunFile, DryRunView, PublishInput,
+    SemVer, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, OFFICIAL_NAMESPACE,
 };
 use crate::{AppState, Error, Identity, Result};
 use chrono::{DateTime, Utc};
@@ -196,133 +194,6 @@ async fn compare_files(
         Ok(diff_files(&proposed, &live))
     })
     .await
-}
-
-/// Discovery helper: validates, stages, enforces no-file-removal rule from `DiscoveryActions`,
-/// and publishes a single-skill package.
-pub async fn publish_skill(
-    state: &AppState,
-    user: &Identity,
-    ns: &str,
-    id: &str,
-    body: &str,
-    visibility: &str,
-) -> Result<serde_json::Value> {
-    skill(state, user, ns, id, body, visibility, SkillAction::Publish).await
-}
-
-/// Discovery helper: dry-run preview honoring the exact same rules as `DiscoveryActions.DraftSkill`,
-/// including 409 rejection if the edit would remove files from an existing package.
-pub async fn preview_skill(
-    state: &AppState,
-    user: &Identity,
-    ns: &str,
-    id: &str,
-    body: &str,
-    visibility: &str,
-) -> Result<serde_json::Value> {
-    skill(state, user, ns, id, body, visibility, SkillAction::Preview).await
-}
-
-enum SkillAction {
-    Preview,
-    Publish,
-}
-
-async fn skill(
-    state: &AppState,
-    user: &Identity,
-    ns: &str,
-    id: &str,
-    body: &str,
-    visibility: &str,
-    action: SkillAction,
-) -> Result<serde_json::Value> {
-    let vis = parse_discovery_visibility(visibility)?;
-    check_target(user, ns, id)?;
-    let archive = prepare_upload(UploadData {
-        namespace: ns.to_string(),
-        package_id: id.to_string(),
-        files: vec![("SKILL.md".to_string(), body.as_bytes().to_vec())],
-        archive: None,
-        name: None,
-        description: None,
-    })
-    .await?;
-    let checked = inspect_archive(ns, id, archive.clone())
-        .await
-        .map_err(CheckFailure::into_error)?;
-    let intent = match action {
-        SkillAction::Preview => Intent::Preview,
-        SkillAction::Publish => {
-            Intent::SkillEdit(ensure_no_removed_files(state, ns, id, &archive).await?)
-        }
-    };
-    let version = next_version(&state.db, ns, id).await?;
-    let input = PublishInput {
-        namespace: ns.to_string(),
-        package_id: id.to_string(),
-        version,
-        tags: Vec::new(),
-        changelog: None,
-        archive,
-        visibility: Some(vis),
-        provenance: None,
-    };
-    if intent == Intent::Preview {
-        let preview = dry_run_package(state, user, &input, Some(checked))
-            .await
-            .map_err(CheckFailure::into_error)?;
-        reject_removals(&preview.files)?;
-        Ok(serde_json::to_value(preview)?)
-    } else {
-        let (result, _) = commit::execute(state, user, &input, Some(checked), intent)
-            .await
-            .map_err(CheckFailure::into_error)?;
-        Ok(serde_json::to_value(result.version)?)
-    }
-}
-
-fn reject_removals(files: &[DryRunFile]) -> Result<()> {
-    if files.iter().any(|f| f.status == "removed") {
-        return Err(Error::conflict(
-            "This edit would remove package files. Edit the full package through its source.",
-        ));
-    }
-    Ok(())
-}
-
-fn parse_discovery_visibility(value: &str) -> Result<Visibility> {
-    match value.trim() {
-        "" | "private" => Ok(Visibility::Private),
-        "inherit" => Ok(Visibility::Inherit),
-        "public" => Ok(Visibility::Public),
-        _ => Err(Error::invalid(
-            "Specify namespace/package and choose private, inherit or public.",
-        )),
-    }
-}
-
-async fn ensure_no_removed_files(
-    state: &AppState,
-    ns: &str,
-    id: &str,
-    archive: &[u8],
-) -> Result<Option<i32>> {
-    let mut conn = state.db.acquire().await?;
-    let Some((pkg, versions)) = load_package_with_versions(&mut conn, ns, id).await? else {
-        return Ok(None);
-    };
-    let Some(live) = latest_version(&pkg, &versions) else {
-        return Ok(None);
-    };
-    let live_id = live.id;
-    let live_path = live.storage_path.clone();
-    drop(conn);
-
-    let files = compare_files(state, archive, Some(&live_path)).await?;
-    reject_removals(&files)?;
-    Ok(Some(live_id))
 }
 
 /// Lists Git-managed non-revoked packages in `ns` whose newest non-yanked version came from `repo_url`.

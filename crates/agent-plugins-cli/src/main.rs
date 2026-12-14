@@ -18,15 +18,32 @@ fn main() {
     std::process::exit(run(std::env::args_os().collect()));
 }
 
-fn run(args: Vec<std::ffi::OsString>) -> i32 {
+fn run(mut args: Vec<std::ffi::OsString>) -> i32 {
+    // Double-clicking a downloaded helper passes no arguments. Preserve clap's
+    // usage response for unattended Linux servers without a desktop.
+    if args.len() == 1
+        && (cfg!(windows)
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some())
+    {
+        args.push("setup".into());
+    }
+    // Older Windows registrations pass the URL directly.
+    if args.len() == 2
+        && args[1]
+            .to_str()
+            .is_some_and(agent_plugins_core::deep_link::looks_like_link)
+    {
+        args.insert(1, "handle-link".into());
+    }
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => return usage_error(&error, wants_json(&args)),
     };
-    // The bridge speaks JSON-RPC on stdout to the AI app that started it,
+    // MCP stdio servers speak JSON-RPC on stdout to the AI app that started them,
     // so nothing else may print there.
-    if let Command::DiscoveryBridge = &cli.command {
-        return commands::guidance::bridge();
+    if let Command::McpMarketplace = &cli.command {
+        return commands::mcp_marketplace::run();
     }
     if let Command::McpBridge(bridge) = &cli.command {
         return agent_plugins_core::mcp_bridge::run_installed(&bridge.server, &bridge.app);

@@ -300,6 +300,7 @@ fn version_and_help_exit_zero() {
     let help = run(&mut sandbox.command(&["--help"]));
     assert_eq!(help.code, 0, "{help:?}");
     for command in [
+        "setup",
         "whoami",
         "search",
         "show",
@@ -308,10 +309,6 @@ fn version_and_help_exit_zero() {
         "mcp",
         "validate",
         "publish-repo",
-        "feedback",
-        "team",
-        "bundle",
-        "share",
     ] {
         assert!(help.stdout.contains(command), "{command} missing from help");
     }
@@ -753,74 +750,77 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
 }
 
 #[test]
-fn discovery_setup_preserves_other_settings_and_refuses_to_replace_a_custom_connection() {
+fn setup_non_interactive_wires_marketplace_mcp_and_preserves_existing_settings() {
     let sandbox = Sandbox::new();
-    for app in ["claude-desktop", "cursor", "grok-build", "claude-code"] {
-        let preview = run(&mut sandbox.command(&["setup-discovery", app, "--json"]));
-        assert_eq!(preview.code, 0, "{preview:?}");
-        let path = PathBuf::from(preview.json()["data"]["path"].as_str().expect("path"));
-        assert!(!path.exists());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            if app == "grok-build" {
-                "model = 'keep'\n"
-            } else {
-                r#"{"model":"keep"}"#
-            },
-        )
-        .unwrap();
-        let setup = || run(&mut sandbox.command(&["setup-discovery", app, "--apply", "--json"]));
-        let installed = setup();
-        assert_eq!(installed.code, 0, "{installed:?}");
-        assert_eq!(setup().json()["data"]["action"], "unchanged");
-        let contents = std::fs::read_to_string(&path).unwrap();
-        assert!(contents.contains("discovery-bridge"));
-        let remove = || {
-            run(&mut sandbox.command(&["setup-discovery", app, "--apply", "--remove", "--json"]))
-        };
-        let custom = contents.replace("discovery-bridge", "other");
-        std::fs::write(&path, &custom).unwrap();
-        assert_eq!(remove().code, 6);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
-        std::fs::write(&path, contents).unwrap();
-        assert_eq!(remove().code, 0);
-        let final_text = std::fs::read_to_string(&path).unwrap();
-        assert!(final_text.contains("keep"));
-        assert!(!final_text.contains("discovery-bridge"));
-    }
+    let claude_json = sandbox.path().join("qa").join("home").join(".claude.json");
+    std::fs::create_dir_all(claude_json.parent().expect("qa home")).expect("create qa home");
+    std::fs::write(&claude_json, r#"{"model":"keep"}"#).expect("seed claude.json");
+    let result = run(&mut sandbox.command(&[
+        "setup",
+        "--non-interactive",
+        "--apps",
+        "claude-code",
+        "--json",
+    ]));
+    assert_eq!(result.code, 0, "{result:?}");
+    let contents = std::fs::read_to_string(&claude_json).expect("read claude.json");
+    assert!(
+        contents.contains(r#""model": "keep""#) || contents.contains(r#""model":"keep""#),
+        "{contents}"
+    );
+    assert!(contents.contains("agent-plugins-marketplace"), "{contents}");
+    assert!(contents.contains("mcp-marketplace"), "{contents}");
+
+    let switch = run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor"]));
+    assert_eq!(switch.code, 0, "{switch:?}");
+    let updated = std::fs::read_to_string(&claude_json).expect("read updated claude.json");
+    assert!(!updated.contains("agent-plugins-marketplace"), "{updated}");
+    let settings: serde_json::Value = serde_json::from_str(&updated).expect("valid settings");
+    assert_eq!(settings["model"], "keep");
 }
 
 #[test]
 #[cfg(target_os = "linux")]
-fn discovery_cli_and_stdio_forward_the_same_request() {
-    let response = r#"{"jsonrpc":"2.0","id":1,"result":{"isError":false,"structuredContent":{"matches":[]},"content":[]}}"#;
-    let mock = Mock::start(vec![("POST", "/api/v2/mcp", 200, response.to_owned())]);
+fn mcp_marketplace_exposes_three_tools_and_returns_portal_links() {
+    let catalog = r#"{"packages":[{"id":"official/sql-review","namespace":"official","packageId":"sql-review","kind":"skill","name":"SQL Review","description":"Review SQL migrations.","version":"1.0.0","archiveDigest":"abc","archiveUrl":"/api/v2/packages/official/sql-review/versions/1.0.0/archive","tags":["sql"],"restricted":false}]}"#;
+    let mock = Mock::start(vec![("GET", "/api/v2/catalog", 200, catalog.to_owned())]);
     let sandbox = Sandbox::new();
-    let command = |args: &[&str]| {
-        let mut cmd = sandbox.command(args);
-        cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
-        cmd
-    };
-    let cli = run(&mut command(&["discover", "nightly", "run", "--json"]));
-    assert_eq!(cli.code, 0, "{cli:?}");
-    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{"query":"nightly run"}}}"#;
-    let bridge = run_with_stdin(
-        &mut command(&["discovery-bridge"]),
-        &format!("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n{request}\n"),
+    let mut cmd = sandbox.command(&["mcp-marketplace"]);
+    cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
+    let stdin = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql"}}}"#,
+        "\n"
     );
-    assert_eq!(bridge.code, 0, "{bridge:?}");
+    let out = run_with_stdin(&mut cmd, stdin);
+    assert_eq!(out.code, 0, "{out:?}");
+    let lines: Vec<Value> = out
+        .stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("jsonrpc line"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{out:?}");
+    let tool_names: Vec<&str> = lines[1]["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
     assert_eq!(
-        bridge.json()["result"]["structuredContent"],
-        cli.json()["data"]
+        tool_names,
+        vec!["search_marketplace", "read_skill", "install_skill"]
     );
-    let expected: Value = serde_json::from_str(request).unwrap();
+    let search_text = lines[2]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("search text");
+    let search_json: Value = serde_json::from_str(search_text).expect("search json");
+    assert_eq!(search_json["count"], 1);
     assert_eq!(
-        mock.requests()
-            .iter()
-            .filter(|r| r.path == "/api/v2/mcp"
-                && serde_json::from_str::<Value>(&r.body).unwrap() == expected)
-            .count(),
-        2
+        search_json["results"][0]["marketplaceUrl"],
+        format!("{}/p/official/sql-review", mock.url)
     );
 }

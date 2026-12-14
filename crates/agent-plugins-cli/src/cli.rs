@@ -4,18 +4,15 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
-Discovery: whoami, search, show, list, agents, doctor, onboard, preferences, discover, explain, use
-Install and settings: install, export, update, uninstall, sync, config, mcp, mcp-bridge,
-  setup-discovery, discovery-bridge
-Authoring, CI, and governance: validate, publish, publish-repo, withdraw, deprecate, revoke,
-  feedback, inbox, resolve, endorse, team, bundle, share
+Setup & discovery: setup, whoami, search, show, list, agents, doctor
+Install & runtime: install, update, uninstall, sync, export, config, mcp, mcp-bridge,
+  mcp-marketplace, handle-link
+Authoring & CI: validate, publish, publish-repo
 
 --json prints one envelope on stdout: {\"ok\":true,\"data\":...} or
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\",\"details\"}}.
 Exit status: 0 ok, 1 internal, 2 usage, 3 approval required, 4 not found,
 5 offline, 6 conflict, 7 auth, 8 validation.
-Without a terminal (or with --json) nothing waits for an answer: the command
-returns a review link or names the flag it needs (--yes, --approve-mcp, --replace, --force).
 
 Environment: AGENT_PLUGINS_TOKEN signs in with a scoped token (ap_pub_..., ap_read_...)
 or an OIDC JWT; AGENT_PLUGINS_MARKETPLACE_URL names the marketplace.";
@@ -36,97 +33,30 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum PreferenceAction {
-    Show,
-    /// Broader access requires review in your browser. Exclude a team:name,
-    /// publisher:name, namespace/package or namespace/package/component.
-    Set {
-        #[arg(long, value_parser = ["manual", "automatic"])]
-        mode: Option<String>,
-        #[arg(long, action = clap::ArgAction::Set)]
-        official_only: Option<bool>,
-        #[arg(long, conflicts_with = "include")]
-        exclude: Option<String>,
-        #[arg(long)]
-        include: Option<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Guided setup wizard: connect your detected AI apps to the marketplace.
+    Setup(SetupArgs),
+    /// Handle an agent-plugins:// link from the web portal.
+    HandleLink(HandleLinkArgs),
+    /// Run the 3-tool marketplace MCP server over stdio (AI apps start this).
+    McpMarketplace,
+
     /// Who the marketplace thinks you are, and how this computer signs in.
     Whoami,
-    /// Show the first-run choice without changing anything.
-    Onboard,
-    /// Show or change account-wide discovery settings.
-    Preferences {
-        #[command(subcommand)]
-        command: PreferenceAction,
-    },
-    /// Rank up to five eligible components for short topic keywords (Automatic only).
-    Discover {
-        #[arg(required = true)]
-        query: Vec<String>,
-    },
-    /// Explain the source and version of an eligible namespace/package/component.
-    Explain { id: String },
-    /// Read a discovered skill or named reference inline, without installing it.
-    Use {
-        id: String,
-        #[arg(long)]
-        selection: String,
-        #[arg(long)]
-        reference: Option<String>,
-        #[arg(long)]
-        offset: Option<u32>,
-    },
-    /// Review a recommendation for a team you own.
-    Endorse {
-        team: String,
-        id: String,
-        #[arg(long)]
-        remove: bool,
-    },
-    /// Read a team feedback inbox, newest first.
-    Inbox {
-        team: String,
-        #[arg(long)]
-        before: Option<i64>,
-        #[arg(long, default_value = "open", value_parser = ["open", "resolved"])]
-        status: String,
-    },
-    /// Resolve a feedback report or reopen it.
-    Resolve {
-        id: i64,
-        #[arg(long)]
-        reopen: bool,
-    },
-    /// Serve the marketplace discovery tools to a local MCP host over stdio.
-    DiscoveryBridge,
-    /// Preview the local discovery connection for one app. Use --apply to save.
-    SetupDiscovery {
-        #[arg(value_parser = ["claude-desktop", "cursor", "grok-build", "claude-code"])]
-        app: String,
-        #[arg(long)]
-        remove: bool,
-        #[arg(long)]
-        apply: bool,
-    },
     /// Search the marketplace catalog.
     Search(SearchArgs),
-    /// A package or bundle in detail: components, SKILL.md, MCP servers,
-    /// variables, trust tier, versions, and which apps can use it.
+    /// A package or bundle in detail: components, SKILL.md, MCP servers, and compatibility.
     Show(ShowArgs),
     /// What is installed on this computer.
     List(ListArgs),
     /// The AI apps on this computer and whether Agent Plugins configures them.
     Agents,
-    /// Check uv, the Python package index, TLS and proxy settings, PATH, and the AI apps.
+    /// Check PATH, optional uv availability, and detected AI apps.
     Doctor(DoctorArgs),
 
     /// Install a package, one of its skills, or a bundle into every detected AI app.
     Install(InstallArgs),
-    /// Write a package or bundle out for a custom agent runtime or Claude Cowork.
+    /// Write a package or bundle out for a container or custom agent runtime.
     Export(ExportArgs),
     /// Update installed packages to the marketplace's current versions.
     Update(UpdateArgs),
@@ -147,24 +77,29 @@ pub enum Command {
     Publish(PublishArgs),
     /// Publish every changed package of a repository (for CI on the main branch).
     PublishRepo(PublishRepoArgs),
-    /// Withdraw a published version (or put it back with --undo).
-    Withdraw(WithdrawArgs),
-    /// Mark a package deprecated, optionally naming its replacement.
-    Deprecate(DeprecateArgs),
-    /// Remove a package from every computer that has it (owners only).
-    Revoke(RevokeArgs),
-    /// Send feedback or a bug report to a package's owners.
-    Feedback(FeedbackArgs),
-    /// Teams: members and roles, AD groups, starter kit, CI tokens, OIDC publishers.
-    Team(TeamArgs),
-    /// Bundles: curated sets of packages that install together.
-    Bundle(BundleArgs),
-    /// Who can see a namespace or package.
-    Share(ShareArgs),
 
     /// Take this program's folder off the user PATH (the uninstaller runs it).
     #[command(hide = true)]
     RemoveFromPath,
+}
+
+#[derive(Debug, Args)]
+pub struct SetupArgs {
+    /// Connect apps without opening the browser wizard.
+    #[arg(long)]
+    pub non_interactive: bool,
+    /// Specific AI apps to connect when running with --non-interactive.
+    #[arg(long, value_delimiter = ',')]
+    pub apps: Vec<String>,
+    /// Local port for the one-shot browser wizard (0 picks an ephemeral port).
+    #[arg(long, default_value_t = 0)]
+    pub port: u16,
+}
+
+#[derive(Debug, Args)]
+pub struct HandleLinkArgs {
+    /// An agent-plugins:// URL (e.g. agent-plugins://install/official/sql-migration-review).
+    pub url: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -471,280 +406,6 @@ pub struct PublishRepoArgs {
     pub source_branch: Option<String>,
     #[arg(long, value_name = "SHA")]
     pub source_commit: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub struct WithdrawArgs {
-    /// <ns>/<package>
-    pub target: String,
-    pub version: String,
-    /// Put the version back.
-    #[arg(long)]
-    pub undo: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct DeprecateArgs {
-    /// <ns>/<package>
-    pub target: String,
-    /// The package that replaces it, <ns>/<package>.
-    #[arg(long, value_name = "NS/ID")]
-    pub replaced_by: Option<String>,
-    #[arg(long)]
-    pub message: Option<String>,
-    /// No longer deprecated.
-    #[arg(long, conflicts_with_all = ["replaced_by", "message"])]
-    pub undo: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct RevokeArgs {
-    /// <ns>/<package>
-    pub target: String,
-    /// Offer it again (computers that removed it don't reinstall it on their own).
-    #[arg(long)]
-    pub undo: bool,
-    #[arg(long, short = 'y')]
-    pub yes: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum FeedbackKind {
-    Bug,
-    Improvement,
-}
-
-#[derive(Debug, Args)]
-pub struct FeedbackArgs {
-    /// <ns>/<package>
-    pub target: String,
-    /// What you tried, what happened, and what you expected (no secrets or code).
-    pub text: String,
-    #[arg(long, value_enum, default_value_t = FeedbackKind::Bug)]
-    pub kind: FeedbackKind,
-    /// Attach a sanitized `mcp test` result (status, error kind, missing runtime; no secrets).
-    #[arg(long)]
-    pub include_mcp_test: bool,
-    /// The AI app it was used in, such as claude-desktop.
-    #[arg(long)]
-    pub app: Option<String>,
-    /// Send it; without this the command only shows what would be sent.
-    #[arg(long, short = 'y')]
-    pub yes: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum Role {
-    Owner,
-    Publisher,
-    Member,
-}
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Owner => "owner",
-            Role::Publisher => "publisher",
-            Role::Member => "member",
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct TeamArgs {
-    #[command(subcommand)]
-    pub command: TeamCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum TeamCommand {
-    /// Your teams.
-    List,
-    /// A team: members and roles, AD groups, starter kit, OIDC publishers.
-    Show { namespace: String },
-    Create {
-        namespace: String,
-        /// The team's name as people see it.
-        #[arg(long)]
-        name: String,
-        /// Everyone can see the team's packages (default: members only).
-        #[arg(long)]
-        public: bool,
-    },
-    Rename {
-        namespace: String,
-        #[arg(long)]
-        name: String,
-    },
-    Delete {
-        namespace: String,
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
-    /// Add, change, or remove a member.
-    Members {
-        #[command(subcommand)]
-        command: MembersCommand,
-    },
-    /// Bind an AD / Entra group to a team role.
-    Groups {
-        #[command(subcommand)]
-        command: GroupsCommand,
-    },
-    /// Pin the bundle the team's members are offered first, or clear it.
-    #[command(group(ArgGroup::new("kit").required(true).args(["bundle", "clear"])))]
-    StarterKit {
-        namespace: String,
-        /// <ns>/<bundle>
-        bundle: Option<String>,
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Scoped tokens for CI (publish) and containers (read).
-    Tokens {
-        #[command(subcommand)]
-        command: TokensCommand,
-    },
-    /// OIDC workload identities that may publish (zero-secret CI).
-    OidcPublishers {
-        #[command(subcommand)]
-        command: OidcCommand,
-    },
-    /// Feedback on the team's packages.
-    Feedback {
-        namespace: String,
-        #[arg(long, value_parser = ["open", "resolved"])]
-        status: Option<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum MembersCommand {
-    Add {
-        namespace: String,
-        account: String,
-        #[arg(long, value_enum, default_value_t = Role::Member)]
-        role: Role,
-    },
-    Remove {
-        namespace: String,
-        account: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum GroupsCommand {
-    Add {
-        namespace: String,
-        group: String,
-        #[arg(long, value_enum, default_value_t = Role::Member)]
-        role: Role,
-    },
-    Remove {
-        namespace: String,
-        group: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum TokenScope {
-    Publish,
-    Read,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum TokensCommand {
-    /// Create a token; it is shown once.
-    Create {
-        namespace: String,
-        #[arg(long, value_enum)]
-        scope: TokenScope,
-        /// What it is for, such as jenkins.
-        #[arg(long)]
-        name: String,
-        /// Limit a read token to one bundle, <ns>/<bundle>.
-        #[arg(long)]
-        bundle: Option<String>,
-        /// When it stops working (ISO 8601, such as 2027-06-30T00:00:00Z).
-        #[arg(long, value_name = "WHEN")]
-        expires: Option<String>,
-    },
-    List {
-        namespace: String,
-    },
-    Revoke {
-        id: u64,
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum OidcCommand {
-    Add { namespace: String, subject: String },
-    Remove { namespace: String, subject: String },
-}
-
-#[derive(Debug, Args)]
-pub struct BundleArgs {
-    #[command(subcommand)]
-    pub command: BundleCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum BundleCommand {
-    Show {
-        /// <ns>/<bundle>
-        target: String,
-    },
-    /// Create a bundle or replace its contents.
-    #[command(visible_aliases = ["create", "update"])]
-    Set {
-        /// <ns>/<bundle>
-        target: String,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        description: Option<String>,
-        /// Let the bundle's audience install its namespace's private items.
-        #[arg(long)]
-        grant_team_items: bool,
-        /// The packages in it, <ns>/<package>.
-        #[arg(required = true)]
-        members: Vec<String>,
-    },
-    Delete {
-        target: String,
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
-    /// Which members the bundle's audience (or the given entries) could not install.
-    AccessCheck {
-        target: String,
-        /// An account, team:<ns>, or group:<name> to check for.
-        #[arg(long = "with", value_name = "ENTRY")]
-        with: Vec<String>,
-    },
-}
-
-#[derive(Debug, Args)]
-#[command(group(ArgGroup::new("visibility").args(["public", "private", "inherit"])))]
-pub struct ShareArgs {
-    /// <ns> or <ns>/<package-or-bundle>
-    pub target: String,
-    #[arg(long)]
-    pub public: bool,
-    /// Only the namespace's members and the share list.
-    #[arg(long)]
-    pub private: bool,
-    /// Follow the namespace's visibility.
-    #[arg(long)]
-    pub inherit: bool,
-    /// An account, team:<ns>, or group:<name>.
-    #[arg(long, value_name = "ENTRY")]
-    pub add: Vec<String>,
-    #[arg(long, value_name = "ENTRY")]
-    pub remove: Vec<String>,
 }
 
 #[cfg(test)]

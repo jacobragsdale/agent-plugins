@@ -121,15 +121,6 @@ pub struct SkillFacts {
     pub fingerprint: Option<String>,
 }
 
-impl SkillFacts {
-    pub(crate) fn from_json(value: Option<&serde_json::Value>) -> Vec<Self> {
-        let Some(value) = value else {
-            return Vec::new();
-        };
-        serde_json::from_value(value.clone()).unwrap_or_default()
-    }
-}
-
 fn null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,

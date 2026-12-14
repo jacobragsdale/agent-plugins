@@ -1,19 +1,15 @@
 pub mod access;
-mod admin;
 pub mod auth;
 mod config;
-mod contract;
 pub mod db;
 mod delivery;
-pub mod discovery;
 mod error;
 mod events;
 mod facts;
 mod host;
-mod inbox;
-mod notifications;
 mod policy;
 pub mod publish;
+pub mod seed;
 pub mod storage;
 pub use auth::Identity;
 pub use config::Config;
@@ -96,20 +92,12 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(access::routes())
         .merge(delivery::routes())
         .merge(events::routes())
-        .merge(admin::routes())
-        .merge(inbox::routes())
-        .merge(notifications::routes())
         .merge(publish::routes())
-        .merge(discovery::routes())
         .route("/me", get(host::me))
         .route_layer(from_fn_with_state(state.clone(), policy::authorize));
     Router::new()
         .nest("/api/v2", authenticated)
         .merge(host::routes())
-        .route(
-            "/metrics",
-            get(events::metrics).layer(tower_http::compression::CompressionLayer::new()),
-        )
         .layer(from_fn_with_state(state.clone(), host::headers))
         .with_state(state)
 }

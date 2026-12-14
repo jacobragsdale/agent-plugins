@@ -818,7 +818,7 @@ async fn a_missing_declared_variable_is_explained_to_each_request() {
     assert_eq!(outcome.lines.len(), 1);
     let error = &outcome.lines[0]["error"];
     assert!(error["message"].as_str().is_some_and(
-        |message| message.contains("agent-plugins mcp env set WAREHOUSE_TOKEN --prompt")
+        |message| message.contains("Finish setup") && message.contains("WAREHOUSE_TOKEN")
     ));
     assert_eq!(error["data"]["missingEnv"], json!(["WAREHOUSE_TOKEN"]));
     assert!(mock.requests().is_empty());

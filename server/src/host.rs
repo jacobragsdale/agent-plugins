@@ -17,24 +17,9 @@ use std::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::contract::{PORTAL, REST};
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
-        .route(
-            "/openapi/v1.json",
-            get(|| async { ([(header::CONTENT_TYPE, "application/json")], REST) }),
-        )
-        .route(
-            "/openapi/portal.json",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/json")],
-                    PORTAL.as_str(),
-                )
-            }),
-        )
         .fallback(files)
 }
 
@@ -50,28 +35,12 @@ pub(crate) struct MeView {
     teams: Vec<crate::auth::Team>,
     token: Option<crate::auth::Token>,
     app: Option<Value>,
-    reports_waiting: i64,
-    open_feedback: i64,
-    unread_notifications: i64,
 }
 
 pub(crate) async fn me(
     State(s): State<AppState>,
     Extension(user): Extension<Identity>,
 ) -> Result<Json<MeView>> {
-    let (reports_waiting, open_feedback, unread_notifications) = sqlx::query_as(
-        r#"SELECT
-            (SELECT count(*) FROM "Reports" r JOIN "Packages" p ON p."Id" = r."PackageId"
-             WHERE r."ResolvedAt" IS NULL AND p."Namespace" = ANY($1)),
-            (SELECT count(*) FROM "Feedback" f JOIN "Packages" p ON p."Id" = f."PackageId"
-             WHERE f."Status" = 'Open' AND p."Namespace" = ANY($1)),
-            (SELECT count(*) FROM "Notifications" WHERE "ReadAt" IS NULL AND "UserId" = $2)"#,
-    )
-    .bind(&user.namespaces)
-    .bind(user.user_id)
-    .fetch_one(&s.db)
-    .await?;
-
     // Apply installs and uninstalls since the last heartbeat to its inventory.
     let app = sqlx::query_scalar(
         r#"WITH latest AS (
@@ -85,7 +54,8 @@ pub(crate) async fn me(
             ORDER BY "PackageId", "OccurredAt" DESC
         )
         SELECT jsonb_build_object(
-            'os', "OsBuild", 'version', "ClientVersion", 'environment', "Environment", 'lastSeenAt', "OccurredAt",
+            'os', "OsBuild", 'version', "ClientVersion", 'environment', "Environment",
+            'agents', "Agents", 'lastSeenAt', "OccurredAt",
             'installed', array(SELECT x FROM unnest("Installed") x WHERE NOT EXISTS (SELECT FROM changes WHERE "PackageId" = x))
                 || array(SELECT "PackageId" FROM changes WHERE "Kind" = 'install' ORDER BY "OccurredAt")
         ) FROM latest"#,
@@ -103,9 +73,6 @@ pub(crate) async fn me(
         teams: user.teams,
         token: user.token,
         app,
-        reports_waiting,
-        open_feedback,
-        unread_notifications,
     }))
 }
 
@@ -213,13 +180,12 @@ pub fn content_policy(c: &Config) -> Result<HeaderValue> {
         }
     }
     let scripts = sources.join(" ");
-    format!("default-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data: blob:; object-src 'none'; script-src {scripts}; style-src 'self' 'unsafe-inline'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'")
+    format!("default-src 'self'; connect-src 'self'; font-src 'self' data:; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; script-src {scripts}; style-src 'self' 'unsafe-inline'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'")
         .parse().map_err(|_|Error::internal("Invalid content policy."))
 }
 pub async fn headers(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let review = path.starts_with("/api/v2/discovery/review/");
-    let rest = path.starts_with("/api/v2/") && !review && path != "/api/v2/mcp";
+    let rest = path.starts_with("/api/v2/");
     let mut res = next.run(req).await;
     // Axum's extractor rejections use text/plain by default. Keep the portal
     // error contract and avoid echoing parser diagnostics to callers.
@@ -239,9 +205,9 @@ pub async fn headers(State(s): State<AppState>, req: Request, next: Next) -> Res
         }
     }
     let headers = res.headers_mut();
-    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert_with(||if review{
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-    }else{s.csp.clone()});
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| s.csp.clone());
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

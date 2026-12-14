@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use super::{
-    account_username, effective, load_rules, notify, split, valid_namespace, PersonView, Rule,
-    TeamRef, View, Visibility, MAX_ENTRY_LENGTH, OFFICIAL_NAMESPACE,
+    account_username, effective, load_rules, split, valid_namespace, PersonView, Rule, TeamRef,
+    View, Visibility, MAX_ENTRY_LENGTH, OFFICIAL_NAMESPACE,
 };
 use crate::auth::{self, canonical, Team};
 use crate::{db, AppState, Error, Identity, Result};
@@ -316,7 +316,7 @@ pub(super) async fn set_member(
     Path(ns): Path<String>,
     Json(req): Json<MemberRequest>,
 ) -> Result<Json<TeamView>> {
-    let team = owned_team(&state.db, &user, &ns).await?;
+    let _team = owned_team(&state.db, &user, &ns).await?;
     let account = req.account.as_deref().unwrap_or("").trim();
     if account.is_empty() || account.chars().count() > MAX_ENTRY_LENGTH {
         return Err(Error::invalid(format!(
@@ -360,25 +360,6 @@ pub(super) async fn set_member(
         .bind(target_uid)
         .bind(role)
         .execute(&mut *tx)
-        .await?;
-        let can = if role == "Member" {
-            "You can install everything it shares with the team."
-        } else {
-            "You can publish there now."
-        };
-        let text = format!(
-            "{} added you to {}. {can}",
-            user.display_name, team.display_name
-        );
-        let link = format!("/teams/{ns}");
-        notify(
-            &mut tx,
-            &[target_uid],
-            user.user_id,
-            "team.added",
-            &text,
-            Some(&link),
-        )
         .await?;
     }
 

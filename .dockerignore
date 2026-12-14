@@ -2,6 +2,7 @@
 **/node_modules
 website/.angular
 website/dist
+website/.shots
 dist
 src-tauri/target
 target

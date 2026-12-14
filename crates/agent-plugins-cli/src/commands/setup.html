@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Plugins</title>
+<style>
+  :root { color-scheme: light dark; --bg:#e8effb; --card:white; --ink:#172641; --muted:#455671; --line:#d3dcea; --accent:#284fa7; --selected:#f0f5ff; }
+  @media(prefers-color-scheme:dark) { :root { --bg:#132540; --card:#111d31; --ink:#faf9ff; --muted:#c1cde0; --line:#394d68; --selected:#1c3358; } }
+  * { box-sizing:border-box }
+  body { margin:0; font:16px/1.5 system-ui,sans-serif; background:linear-gradient(130deg,var(--bg),var(--card)); color:var(--ink); padding:20px; display:grid; min-height:100dvh; place-items:center }
+  main { width:min(540px,100%); padding:clamp(22px,5vw,40px); border:1px solid var(--line); background:var(--card); border-radius:14px; box-shadow:0 12px 45px #1726410d; overflow-wrap:anywhere }
+  header { display:flex; gap:10px; align-items:center; font-weight:700; letter-spacing:-.03em }
+  h1 { font-size:clamp(24px,5vw,30px); line-height:1.2; letter-spacing:-.04em; margin:28px 0 10px }
+  p,summary { color:var(--muted); font-size:15px; margin:0 0 20px }
+  summary { cursor:pointer; margin:16px 0 10px }
+  label { display:flex; align-items:center; gap:14px; border:1px solid var(--line); padding:14px; margin-bottom:10px; border-radius:12px; cursor:pointer; font-weight:500 }
+  label:has(:checked) { background:var(--selected) }
+  input { width:19px; height:19px; margin:0; accent-color:var(--accent) }
+  input[type="password"] { display:block; width:100%; height:38px; margin-top:6px; border:1px solid var(--line); border-radius:8px; padding:6px }
+  label:has(input[type="password"]) { display:block }
+  footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px; margin-top:26px }
+  button { font:inherit; font-size:15px; font-weight:600; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; cursor:pointer; padding:10px 21px }
+  button.primary { color:white; background:var(--accent); border-color:var(--accent) }
+  button:disabled { opacity:.55; cursor:default }
+  #message { margin-top:18px; font-weight:500; white-space:pre-line }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 40 40" width="32" height="32" aria-hidden="true">
+      <path fill="#345dbb" d="M1 10 20 0 39 10 20 20Z"/>
+      <path fill="#6d93db" d="m1 19 6-3 13 7 13-7 6 3-19 10Z"/>
+      <path fill="#234689" d="m1 28 6-3 13 7 13-7 6 3-19 10Z"/>
+    </svg>Agent Plugins
+  </header>
+  <h1 id="title" tabindex="-1">Getting ready…</h1>
+  <p id="intro"></p>
+  <div id="choices"></div>
+  <p id="message" role="status"></p>
+  <footer>
+    <button id="cancel">Cancel</button>
+    <button class="primary" id="confirm" disabled>Continue</button>
+  </footer>
+</main>
+<script>
+const token = "__TOKEN__";
+const el = id => document.getElementById(id);
+const confirmButton = el("confirm");
+const choices = el("choices");
+const checked = () => [...choices.querySelectorAll("input:checked")].map(input=>input.value);
+let state;
+async function request(path,body) {
+  const response = await fetch("/api/setup/"+path,{
+    method:body?"POST":"GET", headers:{"X-Setup-Token":token}, body:JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Try again.");
+  return data;
+}
+function addApp(app,parent) {
+  const label = document.createElement("label");
+  const checkbox = document.createElement("input");
+  checkbox.type="checkbox";
+  checkbox.value=app.id;
+  checkbox.checked=app.selected;
+  checkbox.onchange=()=>{confirmButton.disabled=!checked().length};
+  label.append(checkbox,app.name);
+  parent.append(label);
+}
+function message(error) {
+  el("message").textContent=error instanceof TypeError
+    ? "This window lost its connection. Open Agent Plugins again." : error.message;
+}
+async function load(){
+  confirmButton.disabled=true;
+  choices.replaceChildren();
+  el("message").textContent="";
+  try {
+    state=await request("state");
+    if(state.action==="setup"){
+      el("title").textContent="Choose your AI apps";
+      el("intro").textContent="We’ll save Agent Plugins on this computer and connect the apps you select. You can then find and install plugins from the marketplace.";
+      const more=document.createElement("details");
+      const summary=document.createElement("summary");
+      summary.textContent="Other supported apps";
+      more.append(summary);
+      for(const app of state.apps) addApp(app,app.detected||app.selected?choices:more);
+      if(!choices.childElementCount){
+        el("message").textContent="We didn’t find any supported apps. Select one you already use or install an AI app first.";
+        more.open=true;
+      }
+      if(more.childElementCount>1) choices.append(more);
+      confirmButton.textContent="Connect apps";
+      confirmButton.disabled=!checked().length;
+    } else {
+      const action={install:"Install",uninstall:"Uninstall",configure:"Set up"}[state.action];
+      el("title").textContent=action+" "+state.name+"?";
+      el("intro").textContent=state.id;
+      for(const risk of state.risks||[]){
+        const item=document.createElement("p");
+        item.textContent=risk;
+        choices.append(item);
+      }
+      const fields=Object.entries(state.required||{});
+      if(fields.length){
+        const note=document.createElement("p");
+        note.textContent="These settings are saved on this computer for the server above. They aren’t sent to the marketplace.";
+        choices.append(note);
+      }else if(state.action==="configure"){
+        el("message").textContent="All required settings are already saved.";
+      }
+      for(const [name,description] of fields){
+        const label=document.createElement("label");
+        const input=document.createElement("input");
+        input.type="password";
+        input.name=name;
+        input.required=true;
+        input.autocomplete="off";
+        label.append(description?description+" ("+name+")":name,input);
+        choices.append(label);
+      }
+      confirmButton.textContent=state.action==="configure"?"Continue":action;
+      confirmButton.disabled=false;
+    }
+    confirmButton.onclick=apply;
+  }catch(error){
+    el("title").textContent="Couldn’t load details";
+    message(error);
+    confirmButton.textContent="Try again";
+    confirmButton.disabled=false;
+    confirmButton.onclick=load;
+  }
+}
+async function apply(){
+  const settings=Object.create(null);
+  for(const input of choices.querySelectorAll('input[type="password"]')){
+    if(!input.reportValidity())return;
+    settings[input.name]=input.value;
+  }
+  const original=confirmButton.textContent;
+  confirmButton.disabled=el("cancel").disabled=true;
+  confirmButton.textContent="Working…";
+  try{
+    const data=await request("apply",{apps:checked(),settings});
+    const names=data.connected?.map(app=>app.name).join(", ");
+    el("title").textContent=names?(data.synced?"Your apps are connected":"Apps configured"):({install:"Plugin installed",uninstall:"Plugin uninstalled",configure:"Settings saved"}[state.action]);
+    el("title").focus();
+    el("intro").textContent=names?"Restart "+names+" to use Agent Plugins.":"Restart your AI apps to see the change.";
+    choices.replaceChildren();
+    el("message").textContent=(data.warnings||[]).join("\n");
+    el("cancel").hidden=true;
+    confirmButton.textContent=data.portalUrl?"Go to my setup":"Finish";
+    confirmButton.onclick=()=>finish(data.portalUrl);
+  }catch(error){
+    message(error);
+    confirmButton.textContent=original;
+  }finally{
+    confirmButton.disabled=el("cancel").disabled=false;
+  }
+}
+async function finish(url){
+  await request("done",{}).catch(()=>{});
+  if(url)location.replace(url+"/installed");
+  else {
+    el("title").textContent="You can close this tab.";
+    el("intro").textContent=el("message").textContent="";
+    choices.replaceChildren();
+    document.querySelector("footer").hidden=true;
+  }
+}
+el("cancel").onclick=()=>finish();
+load();
+</script>
+</body>
+</html>

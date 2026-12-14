@@ -174,6 +174,10 @@ pub fn read(paths: &SystemPaths) -> Vec<AgentProfile> {
     materialize(&configured)
 }
 
+/// Without a setup choice (for example, on headless hosts), detection alone
+/// still determines which apps are enabled.
+pub const SETUP_APPS: &str = "setup-apps";
+
 /// Enables what detection finds and disables what it no longer finds. A probe
 /// that timed out or failed keeps the agent as it was. Never fails: a profile
 /// file that cannot be written is logged and retried on the next pass.
@@ -198,14 +202,20 @@ fn apply_detections(
     paths: &SystemPaths,
     detections: &BTreeMap<TargetId, Detection>,
 ) -> (Vec<AgentProfile>, bool) {
+    let selected = crate::state::kv_get::<Vec<TargetId>>(paths, SETUP_APPS);
+    let allowed = |id: &TargetId| match &selected {
+        Ok(Some(apps)) => apps.contains(id),
+        Ok(None) => true,
+        Err(_) => false,
+    };
     let detected = detections
         .iter()
-        .filter(|(_, detection)| detection.detected)
+        .filter(|(id, detection)| detection.detected && allowed(id))
         .map(|(target, _)| *target)
         .collect::<Vec<_>>();
     let inconclusive = detections
         .iter()
-        .filter(|(_, detection)| detection.inconclusive)
+        .filter(|(id, detection)| detection.inconclusive && allowed(id))
         .map(|(target, _)| *target)
         .collect::<Vec<_>>();
     let _guard = profiles_lock();

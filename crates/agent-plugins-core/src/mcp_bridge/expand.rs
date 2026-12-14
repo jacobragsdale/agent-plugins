@@ -87,13 +87,8 @@ impl Resolved {
 
 /// What to tell someone whose server needs variables they have not set.
 pub(super) fn missing_message(target: &BridgeTarget, missing: &[String]) -> String {
-    let commands = missing
-        .iter()
-        .map(|name| format!("`agent-plugins mcp env set {name} --prompt`"))
-        .collect::<Vec<_>>()
-        .join(", then ");
     format!(
-        "{} needs {} set before it can start. Run {commands}, then restart {}.",
+        "{} needs {} before it can start. Open the plugin page in Agent Plugins, choose Finish setup, then restart {}.",
         target.server_name,
         missing.join(", "),
         super::app_name(&target.app),

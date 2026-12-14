@@ -22,7 +22,6 @@ pub mod host_identity;
 pub mod host_setup;
 pub mod install;
 pub mod invocation;
-pub mod ipc_error;
 pub mod ledger;
 pub mod locator;
 pub mod managed_documents;
@@ -31,17 +30,11 @@ pub mod mcp_bridge;
 pub mod package;
 pub mod paths;
 pub mod planner;
-pub mod preflight;
 pub mod process;
 pub mod qa_paths;
 pub mod resource;
 pub mod state;
 pub mod telemetry;
-
-/// The window is running, so marketplace news can be shown. A command-line
-/// sync leaves it unread for the window to show later.
-pub static WINDOW_RUNNING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 pub use host_setup::prepare_host;
 

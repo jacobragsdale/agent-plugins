@@ -854,15 +854,15 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         "mcp-owner/dbtool/1.0.2.zip"
     );
 
-    // Verify share.added notification was written for friend.
-    let notif_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "Notifications" WHERE "UserId" = $1 AND "Kind" = 'share.added' AND "Link" = '/p/mcp-owner/dbtool'"#,
+    let shares: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "AuditEvents"
+           WHERE "Target" = 'mcp-owner/dbtool' AND "Action" = 'access.set' AND "Actor" = $1"#,
     )
-    .bind(friend.user_id.unwrap())
+    .bind(&owner.account)
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(notif_count, 1);
+    assert_eq!(shares, 1);
 
     // Add AD group to share list -> broad audience again -> group member gets v1.0.0 only and 403 on v1.0.2.
     let (put2, _, _) = send(

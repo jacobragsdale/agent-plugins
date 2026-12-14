@@ -1,4 +1,4 @@
-use crate::{contract, db, router, test_support::TestHarness};
+use crate::{db, router, test_support::TestHarness};
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -108,35 +108,8 @@ async fn doc(response: Response) -> Value {
     .unwrap()
 }
 #[tokio::test]
-async fn every_pinned_rest_operation_is_mounted_and_protected() {
-    let Some(h) = TestHarness::setup().await else {
-        return;
-    };
-    let app = router(h.state.clone());
-    let api: Value = serde_json::from_str(contract::REST).unwrap();
-    let variable = regex::Regex::new(r"\{[^}]+\}").unwrap();
-    for (path, methods) in api["paths"].as_object().unwrap() {
-        let url = variable.replace_all(path, "example");
-        for method in methods.as_object().unwrap().keys() {
-            let response = call(&app, &method.to_ascii_uppercase(), &url, &[], Value::Null).await;
-            let expected = if path.starts_with("/api/v2/") {
-                401
-            } else {
-                200
-            };
-            assert_eq!(response.status(), expected, "{method} {path}");
-        }
-    }
-    h.cleanup().await;
-}
-#[tokio::test]
-async fn portal_identity_permissions_policies_and_metrics() {
-    let Some(h) = TestHarness::configured(&[
-        ("RateLimits__WritesPerMinute", "1"),
-        ("Metrics__BearerToken", "test-only"),
-    ])
-    .await
-    else {
+async fn portal_identity_permissions_and_policies() {
+    let Some(h) = TestHarness::configured(&[("RateLimits__WritesPerMinute", "1")]).await else {
         return;
     };
     let app = router(h.state.clone());
@@ -166,9 +139,6 @@ async fn portal_identity_permissions_policies_and_metrics() {
     for field in ["app", "token"] {
         assert_eq!(me.get(field), Some(&Value::Null), "{field}");
     }
-    for field in ["reportsWaiting", "openFeedback", "unreadNotifications"] {
-        assert_eq!(me[field], 0, "{field}");
-    }
     let invalid = call(
         &app,
         "GET",
@@ -179,12 +149,6 @@ async fn portal_identity_permissions_policies_and_metrics() {
     .await;
     assert_eq!(invalid.status(), 401);
     assert_eq!(doc(invalid).await["type"], "invalid-token");
-    assert_eq!(
-        call(&app, "GET", "/api/v2/admin/summary", &person, Value::Null)
-            .await
-            .status(),
-        403
-    );
     let body = json!({"events":[{"kind":"heartbeat","occurredAt":chrono::Utc::now(),"clientVersion":"2.0.1","device":"one"}]});
     let path = "/api/v2/events";
     assert_eq!(
@@ -211,24 +175,6 @@ async fn portal_identity_permissions_policies_and_metrics() {
     .await;
     assert_eq!(limited.status(), 429);
     assert!(limited.headers().contains_key("retry-after"));
-    assert_eq!(
-        call(&app, "GET", "/metrics", &person, Value::Null)
-            .await
-            .status(),
-        401
-    );
-    assert_eq!(
-        call(
-            &app,
-            "GET",
-            "/metrics",
-            &[("authorization", "Bearer test-only")],
-            Value::Null
-        )
-        .await
-        .status(),
-        200
-    );
     assert_eq!(
         call(
             &app,

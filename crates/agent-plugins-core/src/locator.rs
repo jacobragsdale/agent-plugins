@@ -103,7 +103,7 @@ pub fn download_url() -> Option<&'static str> {
     static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     URL.get_or_init(|| {
         policy_url("DownloadUrl")
-            .or_else(|| marketplace_base_url().map(|base| format!("{base}/#download")))
+            .or_else(|| marketplace_base_url().map(|base| format!("{base}/installed")))
     })
     .as_deref()
 }

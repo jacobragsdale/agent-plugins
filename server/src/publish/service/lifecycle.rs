@@ -1,7 +1,6 @@
 use super::{
     compute_listing, find_version, latest_version, load_package, load_package_with_versions,
 };
-use crate::notifications::{insert_notifications, namespace_owners};
 use crate::publish::model::{blank, check_owner, is_valid_replacement, DeprecationRequest};
 use crate::{AppState, Error, Identity, Result};
 use chrono::{DateTime, Utc};
@@ -168,19 +167,6 @@ pub async fn set_revoked(
         )
         .await?;
 
-        if revoked && user.is_admin {
-            let recipients = namespace_owners(&mut tx, &state.config, ns).await?;
-            insert_notifications(
-                &mut tx,
-                &recipients,
-                user.user_id,
-                "package.revoked",
-                &format!("An admin removed {} from every PC.", pkg.name),
-                Some(&format!("/p/{ns}/{package_id}")),
-                now,
-            )
-            .await?;
-        }
         tracing::info!(
             account = %user.account,
             action = if revoked { "revoked" } else { "restored" },

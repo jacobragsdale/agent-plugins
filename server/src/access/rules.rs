@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use super::{
-    effective, load_rules, not_owner, notify, valid_namespace, valid_package_id, PersonView, Rule,
-    TeamRef, Visibility, MAX_ENTRIES, MAX_ENTRY_LENGTH,
+    effective, load_rules, not_owner, valid_namespace, valid_package_id, PersonView, Rule, TeamRef,
+    Visibility, MAX_ENTRIES, MAX_ENTRY_LENGTH,
 };
 use crate::{auth, db, AppState, Error, Identity, Result};
 
@@ -391,25 +391,6 @@ async fn set_share(
     );
     db::audit(&mut tx, &user.account, "access.set", &target, Some(&detail)).await?;
 
-    let added: Vec<i32> = user_ids
-        .iter()
-        .copied()
-        .filter(|uid| !before_set.contains(uid))
-        .collect();
-    if !added.is_empty() && visibility != Visibility::Public {
-        let (name, link) = describe_target(&mut tx, ns, id).await?;
-        let text = format!("{} shared {} with you.", user.display_name, name);
-        notify(
-            &mut tx,
-            &added,
-            user.user_id,
-            "share.added",
-            &text,
-            link.as_deref(),
-        )
-        .await?;
-    }
-
     tx.commit().await?;
     get_share_view(state, user, ns, id).await
 }
@@ -429,49 +410,6 @@ async fn check_may_set(state: &AppState, user: &Identity, ns: &str) -> Result<()
         }
     }
     Ok(())
-}
-
-async fn describe_target(
-    conn: &mut PgConnection,
-    ns: &str,
-    id: Option<&str>,
-) -> Result<(String, Option<String>)> {
-    let Some(item_id) = id else {
-        let space: Option<String> =
-            sqlx::query_scalar(r#"SELECT "DisplayName" FROM "Publishers" WHERE "Namespace" = $1"#)
-                .bind(ns)
-                .fetch_optional(&mut *conn)
-                .await?;
-        let name = space
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| ns.to_string());
-        return Ok((name, None));
-    };
-
-    let package: Option<String> = sqlx::query_scalar(
-        r#"SELECT "Name" FROM "Packages" WHERE "Namespace" = $1 AND "PackageId" = $2"#,
-    )
-    .bind(ns)
-    .bind(item_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-
-    if let Some(pkg_name) = package {
-        return Ok((pkg_name, Some(format!("/p/{ns}/{item_id}"))));
-    }
-
-    let bundle: Option<String> = sqlx::query_scalar(
-        r#"SELECT "Name" FROM "Bundles" WHERE "Namespace" = $1 AND "BundleId" = $2"#,
-    )
-    .bind(ns)
-    .bind(item_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-
-    Ok((
-        bundle.unwrap_or_else(|| item_id.to_string()),
-        Some(format!("/b/{ns}/{item_id}")),
-    ))
 }
 
 fn validate_target(user: &Identity, ns: &str, id: Option<&str>) -> Result<String> {

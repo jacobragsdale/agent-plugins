@@ -1,268 +1,608 @@
-/* Skill publishing and new-version upload page (/publish and /p/$ns/$pkg/upload). */
-
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
+  Badge,
   Button,
-  CircleCheckIcon,
-  ErrorAlert,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Label,
+  NativeSelect,
+  NativeSelectOption,
   Page,
-  UnsavedChangesGuard,
+  PlusIcon,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+  toast,
+  UploadIcon,
+  XIcon,
 } from "@basis/ui";
-import { useNavigate, useParams } from "@tanstack/react-router";
+
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import type { ReactElement } from "react";
+import type { ChangeEvent, FormEvent, ReactElement } from "react";
 
-import { useMe, usePackage, usePublish } from "#api/client.ts";
-import type { DryRunView, PackageDetail, PublishBody } from "#api/client.ts";
-import { runAsync } from "#domain/async.ts";
-import { nextVersion, packageIdFor, skillMd } from "#domain/format.ts";
-import { publishedPaths, skillMdOf } from "#domain/skill-upload.ts";
+import { keys, publishPackageFiles, getAccess, useMe, useSaveAccess } from "#api/client.ts";
+import type { Visibility } from "#api/client.ts";
 
-import { PublishMetadataCard } from "./publish-cards.tsx";
-import type { PublishFormState } from "./publish-cards.tsx";
-import { PublishSourceCard } from "./publish-source-card.tsx";
-import { PublishVersionCard } from "./publish-version-card.tsx";
+const STARTER_SKILL_MD = `---
+name: my-skill
+description: Describe when an AI assistant should use this skill and what outcome it produces.
+---
 
-const initialPublishState: PublishFormState = {
-  bump: "patch",
-  changelog: "",
-  description: "",
-  name: "",
-  packageId: "",
-  skillBody: "# Instructions\n\nDescribe when and how to apply this skill.\n",
-  sourceMode: "upload",
-  space: "",
-  tags: "",
-  upload: null,
-  visibility: "inherit",
-};
+# My Skill
 
-interface ResolvedPublishTarget {
-  readonly isUpdate: boolean;
-  readonly namespaces: readonly string[];
-  readonly existingVersions: readonly string[];
-  readonly activeSpace: string;
-  readonly activeName: string;
-  readonly activePkgId: string;
-  readonly activeDescription: string;
-  readonly computedVersion: string;
+## When to use
+
+- Explain the situations where this skill applies.
+
+## Steps
+
+1. Inspect the inputs and confirm prerequisites.
+2. Follow the team checklist below.
+
+> [!TIP]
+> You can also attach \`references/\` and \`scripts/\` by uploading a folder or \`.zip\`.
+`;
+
+interface EnvVarRow {
+  name: string;
+  description: string;
+  helpUrl: string;
 }
 
-function isDryRun(value: unknown): value is DryRunView {
-  return typeof value === "object" && value !== null && "files" in value && "warnings" in value;
-}
-
-function resolvePublishTarget(options: {
-  readonly existingNs: string;
-  readonly existingPkg: string;
-  readonly namespaces: readonly string[];
-  readonly existingDetail: PackageDetail | undefined;
-  readonly form: PublishFormState;
-}): ResolvedPublishTarget {
-  const { existingDetail, existingNs, existingPkg, form, namespaces } = options;
-  const isUpdate = existingNs !== "" && existingPkg !== "";
-  const existingVersions = existingDetail?.versions.map((ver) => ver.version) ?? [];
-  const activeSpace = isUpdate ? existingNs : form.space || (namespaces[0] ?? "");
-  const activeName = isUpdate ? (existingDetail?.name ?? existingPkg) : form.name;
-  const activePkgId = isUpdate
-    ? existingPkg
-    : form.packageId || packageIdFor(form.name, activeSpace);
-  const activeDescription =
-    isUpdate && form.description === "" ? (existingDetail?.description ?? "") : form.description;
-  return {
-    activeDescription,
-    activeName,
-    activePkgId,
-    activeSpace,
-    computedVersion: nextVersion(existingVersions, form.bump),
-    existingVersions,
-    isUpdate,
-    namespaces,
+async function submitPublishPayload(args: {
+  readonly tab: "skill" | "mcp";
+  readonly skillSource: "editor" | "upload";
+  readonly ns: string;
+  readonly packageId: string;
+  readonly displayName: string;
+  readonly description: string;
+  readonly tags: string;
+  readonly version: string;
+  readonly changelog: string;
+  readonly visibility: Visibility | "";
+  readonly skillMd: string;
+  readonly zipFile: File | null;
+  readonly folderFiles: readonly { readonly path: string; readonly content: File }[];
+  readonly mcpUrl: string;
+  readonly mcpAuth: "negotiate" | "entra" | "none";
+  readonly envRows: readonly EnvVarRow[];
+}): Promise<string | null> {
+  const base = {
+    changelog: args.changelog.trim() || undefined,
+    description: args.description.trim() || undefined,
+    name: args.displayName.trim() || undefined,
+    ns: args.ns,
+    packageId: args.packageId,
+    tags: args.tags.trim() || undefined,
+    version: args.version.trim() || undefined,
+    visibility: args.visibility || undefined,
   };
-}
 
-function buildPublishBody(
-  form: PublishFormState,
-  target: ResolvedPublishTarget,
-  dryRun: boolean,
-): PublishBody {
-  const base: PublishBody = {
-    version: target.computedVersion,
-    visibility: form.visibility,
-    ...(form.changelog.trim() === "" ? {} : { changelog: form.changelog.trim() }),
-    ...(target.activeDescription === "" ? {} : { description: target.activeDescription }),
-    ...(dryRun ? { dryRun: "true" } : {}),
-    ...(target.activeName === "" ? {} : { name: target.activeName }),
-    ...(form.tags.trim() === "" ? {} : { tags: form.tags.trim() }),
-  };
-  const slug = target.activePkgId === "" ? "skill" : target.activePkgId;
-  if (form.sourceMode === "upload" && form.upload?.kind === "zip") {
-    return { ...base, archive: form.upload.file };
+  if (args.tab === "skill") {
+    if (args.skillSource === "editor") {
+      await publishPackageFiles({ ...base, files: [{ content: args.skillMd, path: "SKILL.md" }] });
+      return null;
+    }
+    if (args.zipFile) {
+      await publishPackageFiles({ ...base, archive: args.zipFile });
+      return null;
+    }
+    if (args.folderFiles.length > 0) {
+      await publishPackageFiles({ ...base, files: args.folderFiles });
+      return null;
+    }
+    return "Choose a .zip archive or skill folder to upload.";
   }
-  if (form.sourceMode === "upload" && form.upload?.kind === "folder") {
-    return {
-      ...base,
-      files: form.upload.files.map(({ file }) => file),
-      paths: publishedPaths(form.upload.files, slug),
+
+  const cleanUrl = args.mcpUrl.trim();
+  const endpoint = URL.parse(cleanUrl);
+  if (
+    !endpoint ||
+    (endpoint.protocol !== "https:" &&
+      !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1"))
+  ) {
+    return "Remote MCP servers must use an https:// URL.";
+  }
+  const envConfig: Record<
+    string,
+    { required: boolean; secret: boolean; description?: string; helpUrl?: string }
+  > = {};
+  const headers: Record<string, string> = {};
+  for (const row of args.envRows) {
+    const k = row.name.trim();
+    if (!k) continue;
+    const entry: { required: boolean; secret: boolean; description?: string; helpUrl?: string } = {
+      required: true,
+      secret: true,
     };
+    if (row.description.trim()) entry.description = row.description.trim();
+    if (row.helpUrl.trim()) entry.helpUrl = row.helpUrl.trim();
+    envConfig[k] = entry;
+    if (args.mcpAuth === "none" && Object.keys(headers).length === 0) {
+      headers["Authorization"] = `Bearer \${${k}}`;
+    }
   }
-  const composed = skillMd({
-    body: form.skillBody,
-    description: target.activeDescription === "" ? "Skill instructions" : target.activeDescription,
-    name: slug,
-  });
-  return {
-    ...base,
-    files: [new File([composed], "SKILL.md", { type: "text/markdown" })],
-    paths: [`skills/${slug}/SKILL.md`],
+  const serverDef: Record<string, unknown> = {
+    type: "streamable-http",
+    url: cleanUrl,
   };
-}
+  if (args.mcpAuth !== "none") serverDef["auth"] = args.mcpAuth;
+  if (Object.keys(headers).length > 0) serverDef["headers"] = headers;
+  if (Object.keys(envConfig).length > 0) serverDef["envMetadata"] = envConfig;
 
-/** Whether the form has nothing to publish yet: no upload, or a folder without SKILL.md. */
-function lacksFiles(form: PublishFormState): boolean {
-  if (form.sourceMode !== "upload") {
-    return false;
-  }
-  return (
-    form.upload === null ||
-    (form.upload.kind === "folder" && skillMdOf(form.upload.files) === undefined)
+  const mcpJson = JSON.stringify(
+    {
+      $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+      mcpServers: { [args.packageId]: serverDef },
+    },
+    null,
+    2,
   );
+  await publishPackageFiles({
+    ...base,
+    files: [{ content: mcpJson, path: "mcp.json" }],
+    name: args.displayName.trim() || args.packageId,
+  });
+  return null;
 }
 
-function usePublishState(existingNs: string, existingPkg: string) {
-  const meQuery = useMe();
-  const pkgQuery = usePackage(existingNs, existingPkg, {
-    query: { enabled: existingNs !== "" && existingPkg !== "" },
-  });
-  const [form, setForm] = useState<PublishFormState>(initialPublishState);
-  const [dirty, setDirty] = useState(false);
-
-  const target = resolvePublishTarget({
-    existingDetail: pkgQuery.data?.data,
-    existingNs,
-    existingPkg,
-    form,
-    namespaces: meQuery.data?.data.namespaces ?? [],
-  });
-  const patchForm = (patch: Partial<PublishFormState>): void => {
-    setForm((prev) => ({ ...prev, ...patch }));
-    setDirty(true);
-  };
-  return { dirty, form, patchForm, setDirty, target };
-}
-
-function PublishPage(): ReactElement {
-  const params = useParams({ strict: false });
-  const existingNs = typeof params.ns === "string" ? params.ns : "";
-  const existingPkg = typeof params.pkg === "string" ? params.pkg : "";
-  const { dirty, form, patchForm, setDirty, target } = usePublishState(existingNs, existingPkg);
-  const publishMutation = usePublish();
+export function PublishPage(): ReactElement {
+  const { data: me } = useMe();
+  const qc = useQueryClient();
   const navigate = useNavigate();
-  const [outcome, setOutcome] = useState<{
-    readonly dryRun: DryRunView | null;
-    readonly error: unknown;
-  }>({ dryRun: null, error: null });
 
-  const applyOutcome = async (dryRun: boolean, resultData: unknown): Promise<void> => {
-    if (dryRun) {
-      if (isDryRun(resultData)) {
-        setOutcome({ dryRun: resultData, error: null });
-      }
+  const namespaces = me?.namespaces ?? (me?.namespace ? [me.namespace] : ["official"]);
+  const [ns, setNs] = useState("");
+  const activeNs = ns || namespaces[0] || "official";
+
+  const [tab, setTab] = useState<"skill" | "mcp">("skill");
+  const [packageId, setPackageId] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [description, setDescription] = useState("");
+  const [tags, setTags] = useState("");
+  const [version, setVersion] = useState("");
+  const [changelog, setChangelog] = useState("");
+
+  // RBAC
+  const [visibility, setVisibility] = useState<Visibility | "">("");
+  const [groups, setGroups] = useState<string[]>([]);
+  const [groupDraft, setGroupDraft] = useState("");
+
+  // Skill authoring vs upload
+  const [skillSource, setSkillSource] = useState<"editor" | "upload">("editor");
+  const [skillMd, setSkillMd] = useState(STARTER_SKILL_MD);
+  const [zipFile, setZipFile] = useState<File | null>(null);
+  const [folderFiles, setFolderFiles] = useState<{ path: string; content: File }[]>([]);
+
+  // Remote MCP
+  const [mcpUrl, setMcpUrl] = useState("https://");
+  const [mcpAuth, setMcpAuth] = useState<"negotiate" | "entra" | "none">("negotiate");
+  const [envRows, setEnvRows] = useState<EnvVarRow[]>([]);
+
+  const [submitting, setSubmitting] = useState(false);
+  const cleanId = packageId.trim().toLowerCase();
+  const saveAccess = useSaveAccess(activeNs, cleanId);
+
+  const addGroup = () => {
+    const clean = groupDraft.trim();
+    if (clean && !groups.includes(clean)) setGroups([...groups, clean]);
+    setGroupDraft("");
+  };
+
+  const onFilePick = (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    if (picked.length === 0) return;
+    if (picked.length === 1 && picked[0]?.name.toLowerCase().endsWith(".zip")) {
+      setZipFile(picked[0]);
+      setFolderFiles([]);
+    } else {
+      setZipFile(null);
+      setFolderFiles(
+        picked.map((f) => {
+          const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          const parts = rel.split("/");
+          const stripped = parts.length > 1 ? parts.slice(1).join("/") : rel;
+          return { content: f, path: stripped };
+        }),
+      );
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cleanId) {
+      toast.add({
+        title: "Package ID is required (lowercase letters, digits, hyphens).",
+        type: "destructive",
+      });
       return;
     }
-    setDirty(false);
-    await navigate({
-      params: { ns: target.activeSpace, pkg: target.activePkgId },
-      to: "/p/$ns/$pkg",
-    });
-  };
 
-  const submit = async (dryRun: boolean): Promise<void> => {
-    setOutcome({ dryRun: null, error: null });
-    const data = buildPublishBody(form, target, dryRun);
+    setSubmitting(true);
+    const requestedGroups = [...groups, groupDraft.trim()].filter(Boolean);
+    const shouldSaveGroups = visibility === "private" && requestedGroups.length > 0;
+    let sharingFailed = false;
+    let validationError: string | null = null;
+    let failedMessage: string | null = null;
     try {
-      const result = await publishMutation.mutateAsync({
-        data,
-        ns: target.activeSpace,
-        packageId: target.activePkgId,
+      validationError = await submitPublishPayload({
+        changelog,
+        description,
+        displayName,
+        envRows,
+        folderFiles,
+        mcpAuth,
+        mcpUrl,
+        ns: activeNs,
+        packageId: cleanId,
+        skillMd,
+        skillSource,
+        tab,
+        tags,
+        version,
+        visibility,
+        zipFile,
       });
-      await applyOutcome(dryRun, result.data);
+      if (validationError === null) {
+        if (shouldSaveGroups) {
+          // The access endpoint replaces the whole list, including users and teams.
+          try {
+            const rule = await getAccess(activeNs, cleanId);
+            await saveAccess.mutateAsync({
+              visibility,
+              groups: [...new Set([...rule.groups, ...requestedGroups])],
+              teams: rule.teams.map((team) => team.namespace),
+              users: rule.users.map((user) => user.account),
+            });
+          } catch {
+            sharingFailed = true;
+          }
+        }
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: keys.catalog }),
+          qc.invalidateQueries({ queryKey: keys.pkg(activeNs, cleanId) }),
+          qc.invalidateQueries({ queryKey: keys.access(activeNs, cleanId) }),
+        ]);
+      }
     } catch (error) {
-      setOutcome({ dryRun: null, error });
+      failedMessage = error instanceof Error ? error.message : "Publish failed.";
     }
+    setSubmitting(false);
+
+    if (validationError !== null) {
+      toast.add({ title: validationError, type: "destructive" });
+      return;
+    }
+    if (failedMessage !== null) {
+      toast.add({ title: failedMessage, type: "destructive" });
+      return;
+    }
+    if (sharingFailed) {
+      toast.add({
+        title:
+          "Plugin published, but group access couldn’t be saved. Open About this plugin to review access.",
+        type: "destructive",
+      });
+    } else {
+      toast.add({ title: `Published ${activeNs}/${cleanId}`, type: "success" });
+    }
+    void navigate({ params: { ns: activeNs, pkg: cleanId }, to: "/p/$ns/$pkg" });
   };
 
   return (
-    <Page
-      title={
-        target.isUpdate ? `Publish new version of ${existingNs}/${existingPkg}` : "Publish a skill"
-      }
-      description="Drop the skill's folder or a .zip of it. Its SKILL.md fills in the name and description."
-    >
-      <UnsavedChangesGuard when={dirty} />
-      <div className="max-w-4xl space-y-6">
-        {outcome.error !== null && <ErrorAlert error={outcome.error} />}
-        {outcome.dryRun !== null && (
-          <Alert variant="success">
-            <CircleCheckIcon aria-hidden="true" />
-            <AlertTitle>Dry-run preview passed</AlertTitle>
-            <AlertDescription>
-              {String(outcome.dryRun.files.length)} files validated and ready to publish.
-            </AlertDescription>
-          </Alert>
-        )}
-        <PublishSourceCard form={form} onPatch={patchForm} />
-        <PublishMetadataCard
-          isUpdate={target.isUpdate}
-          namespaces={target.namespaces}
-          activeSpace={target.activeSpace}
-          activePkgId={target.activePkgId}
-          activeDescription={target.activeDescription}
-          form={form}
-          onPatch={patchForm}
-        />
-        <PublishVersionCard
-          existingVersions={target.existingVersions}
-          computedVersion={target.computedVersion}
-          form={form}
-          onPatch={patchForm}
-        />
-      </div>
-      <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t border-border bg-background px-5 py-3">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={
-            publishMutation.isPending ||
-            lacksFiles(form) ||
-            target.activeSpace === "" ||
-            target.activePkgId === ""
-          }
-          onClick={() => {
-            runAsync(async () => submit(true));
-          }}
-        >
-          Dry-run check
-        </Button>
-        <Button
-          type="button"
-          disabled={
-            publishMutation.isPending ||
-            lacksFiles(form) ||
-            target.activeSpace === "" ||
-            target.activePkgId === ""
-          }
-          onClick={() => {
-            runAsync(async () => submit(false));
-          }}
-        >
-          {publishMutation.isPending ? "Publishing…" : `Publish v${target.computedVersion}`}
-        </Button>
-      </div>
+    <Page title="Publish a plugin" description="Share a skill or connect a tool for your team.">
+      <form onSubmit={handleSubmit} className="space-y-6">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as "skill" | "mcp")}>
+          <TabsList>
+            <TabsTrigger value="skill">Skill</TabsTrigger>
+            <TabsTrigger value="mcp">MCP server</TabsTrigger>
+          </TabsList>
+
+          {/* Shared Identity & RBAC card */}
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle className="text-base">About your plugin</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-ns">Publish as</Label>
+                <NativeSelect id="pub-ns" value={activeNs} onChange={(e) => setNs(e.target.value)}>
+                  {namespaces.map((n) => (
+                    <NativeSelectOption key={n} value={n}>
+                      {n}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-id">Plugin ID</Label>
+                <Input
+                  id="pub-id"
+                  required
+                  placeholder={tab === "skill" ? "e.g. sql-migration-review" : "e.g. jira-remote"}
+                  value={packageId}
+                  onChange={(e) => setPackageId(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-name">Display name</Label>
+                <Input
+                  id="pub-name"
+                  placeholder={
+                    tab === "skill" ? "e.g. SQL Migration Review" : "e.g. Jira Cloud (SSO)"
+                  }
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-tags">Tags (comma-separated)</Label>
+                <Input
+                  id="pub-tags"
+                  placeholder="e.g. sql, database, review"
+                  value={tags}
+                  onChange={(e) => setTags(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5 md:col-span-2">
+                <Label htmlFor="pub-desc">Short description</Label>
+                <Input
+                  id="pub-desc"
+                  placeholder="One sentence explaining what this helps employees do."
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-vis">Who can use this?</Label>
+                <NativeSelect
+                  id="pub-vis"
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as Visibility | "")}
+                >
+                  <NativeSelectOption value="">
+                    Keep current access (team default for new plugins)
+                  </NativeSelectOption>
+                  <NativeSelectOption value="public">
+                    Public (everyone at company)
+                  </NativeSelectOption>
+                  <NativeSelectOption value="private">Role-restricted (private)</NativeSelectOption>
+                  <NativeSelectOption value="inherit">Inherit from team default</NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pub-ver">Version (optional — auto-bumps if blank)</Label>
+                <Input
+                  id="pub-ver"
+                  placeholder="e.g. 1.0.0"
+                  value={version}
+                  onChange={(e) => setVersion(e.target.value)}
+                />
+              </div>
+              {visibility === "private" && (
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label htmlFor="pub-group">Add security groups to existing access</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="pub-group"
+                      placeholder="e.g. SG-Research-Analysts"
+                      value={groupDraft}
+                      onChange={(e) => setGroupDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addGroup();
+                        }
+                      }}
+                    />
+                    <Button type="button" variant="outline" onClick={addGroup}>
+                      Add Group
+                    </Button>
+                  </div>
+                  {groups.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {groups.map((g) => (
+                        <Badge key={g} variant="secondary" className="gap-1 font-mono">
+                          {g}
+                          <button
+                            type="button"
+                            aria-label={`Remove ${g}`}
+                            onClick={() => setGroups(groups.filter((x) => x !== g))}
+                          >
+                            <XIcon className="size-3" />
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Skill Tab Content */}
+          <TabsContent value="skill" className="mt-4 space-y-4">
+            <Card>
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between space-y-0">
+                <CardTitle className="text-base">Skill content</CardTitle>
+                <div className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={skillSource === "editor" ? "secondary" : "ghost"}
+                    onClick={() => setSkillSource("editor")}
+                  >
+                    Write
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={skillSource === "upload" ? "secondary" : "ghost"}
+                    onClick={() => setSkillSource("upload")}
+                  >
+                    Upload files
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {skillSource === "editor" ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="instructions">Skill instructions (Markdown)</Label>
+                    <Textarea
+                      id="instructions"
+                      value={skillMd}
+                      rows={14}
+                      onChange={(event) => setSkillMd(event.target.value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-md border border-dashed border-border p-6 text-center">
+                    <UploadIcon className="mx-auto size-6 text-muted-foreground" />
+                    <p className="text-sm text-muted-foreground">
+                      Select a <code className="font-mono">.zip</code> package or multiple files
+                      including <code className="font-mono">SKILL.md</code>.
+                    </p>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".zip,.md,.py,.sh,.ps1,.sql,.json,.yaml,.yml,.txt,.png,.jpg"
+                      onChange={onFilePick}
+                      aria-label="Choose skill files"
+                      className="mx-auto block max-w-full text-xs"
+                    />
+                    {zipFile && (
+                      <Badge variant="info">
+                        Archive: {zipFile.name} ({(zipFile.size / 1024).toFixed(1)} KB)
+                      </Badge>
+                    )}
+                    {folderFiles.length > 0 && (
+                      <Badge variant="info">{folderFiles.length} file(s) selected</Badge>
+                    )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Remote MCP Server Tab Content */}
+          <TabsContent value="mcp" className="mt-4 space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Remote HTTPS MCP Endpoint</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mcp-url">Streamable HTTP Endpoint URL</Label>
+                    <Input
+                      id="mcp-url"
+                      placeholder="https://mcp.contoso.internal/jira"
+                      value={mcpUrl}
+                      onChange={(e) => setMcpUrl(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mcp-auth">Authentication Mode</Label>
+                    <NativeSelect
+                      id="mcp-auth"
+                      value={mcpAuth}
+                      onChange={(e) => setMcpAuth(e.target.value as "negotiate" | "entra" | "none")}
+                    >
+                      <NativeSelectOption value="negotiate">
+                        Windows SSO (Negotiate)
+                      </NativeSelectOption>
+                      <NativeSelectOption value="entra">Entra ID (OAuth)</NativeSelectOption>
+                      <NativeSelectOption value="none">
+                        User API Key / Header Variable
+                      </NativeSelectOption>
+                    </NativeSelect>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label>User Environment Variables (optional)</Label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setEnvRows([...envRows, { description: "", helpUrl: "", name: "" }])
+                      }
+                    >
+                      <PlusIcon aria-hidden="true" data-icon="inline-start" />
+                      Add Variable
+                    </Button>
+                  </div>
+                  {envRows.map((row, idx) => (
+                    <div key={idx} className="grid gap-2 md:grid-cols-[180px_1fr_1fr_auto]">
+                      <Input
+                        placeholder="WAREHOUSE_TOKEN"
+                        value={row.name}
+                        onChange={(e) => {
+                          const next = [...envRows];
+                          next[idx] = { ...row, name: e.target.value };
+                          setEnvRows(next);
+                        }}
+                      />
+                      <Input
+                        placeholder="Short description for users"
+                        value={row.description}
+                        onChange={(e) => {
+                          const next = [...envRows];
+                          next[idx] = { ...row, description: e.target.value };
+                          setEnvRows(next);
+                        }}
+                      />
+                      <Input
+                        placeholder="Help URL (https://...)"
+                        value={row.helpUrl}
+                        onChange={(e) => {
+                          const next = [...envRows];
+                          next[idx] = { ...row, helpUrl: e.target.value };
+                          setEnvRows(next);
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Remove variable ${idx + 1}`}
+                        onClick={() => setEnvRows(envRows.filter((_, i) => i !== idx))}
+                      >
+                        <XIcon className="size-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        <div className="flex items-center justify-between gap-4">
+          <Input
+            className="max-w-md"
+            aria-label="What changed"
+            placeholder="Optional changelog note for this version..."
+            value={changelog}
+            onChange={(e) => setChangelog(e.target.value)}
+          />
+          <Button type="submit" disabled={submitting}>
+            {submitting
+              ? "Publishing..."
+              : tab === "skill"
+                ? "Publish Skill"
+                : "Publish MCP Server"}
+          </Button>
+        </div>
+      </form>
     </Page>
   );
 }
-
-export { PublishPage };

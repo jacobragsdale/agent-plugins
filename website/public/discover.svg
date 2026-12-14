@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 232" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x2="440">
+      <stop stop-color="#507dc3" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#507dc3" stop-opacity="0"/>
+    </linearGradient>
+    <g id="lines" stroke="url(#ink)">
+      <path d="M0 26C175 43 195 231 465 194"/>
+      <path d="M0 41C173 50 200 225 465 185"/>
+      <path d="M0 56C171 57 205 219 465 176"/>
+      <path d="M0 71C169 64 210 213 465 167"/>
+      <path d="M0 86C167 71 215 207 465 158"/>
+      <path d="M0 101C165 78 220 201 465 149"/>
+      <path d="M0 116C163 85 225 195 465 140"/>
+      <path d="M0 131C161 92 230 189 465 131"/>
+      <path d="M0 146C159 99 235 183 465 122"/>
+      <path d="M0 161C157 106 240 177 465 113"/>
+      <path d="M0 176C155 113 245 171 465 104"/>
+      <path d="M0 191C153 120 250 165 465 95"/>
+      <path d="M0 206C151 127 255 159 465 86"/>
+      <path d="M0 221C149 134 260 153 465 77"/>
+      <path d="M0 236C147 141 265 147 465 68"/>
+    </g>
+  </defs>
+  <use href="#lines"/>
+  <use href="#lines" transform="translate(1440 232) rotate(180)"/>
+</svg>

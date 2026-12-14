@@ -304,7 +304,6 @@ pub struct AppState {
     /// Where a person downloads a newer client, when the build configures one.
     pub download_url: Option<String>,
     pub identity: Option<MarketplaceIdentity>,
-    pub preflight: Option<crate::preflight::PreflightReport>,
     /// Marketplace news that arrived since the last sync.
     pub notifications: Vec<crate::marketplace::Notification>,
     /// Where the app writes its log, for "Open logs".
@@ -350,34 +349,9 @@ pub struct BulkResult {
     pub backup_paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum ScheduledSync {
-    Updated { state: Box<AppState> },
-    Failed { error: crate::ipc_error::IpcError },
-}
-
-impl ScheduledSync {
-    pub fn from_result(result: Result<AppState, String>) -> Self {
-        match result {
-            Ok(state) => Self::Updated {
-                state: Box::new(state),
-            },
-            Err(message) => Self::Failed {
-                error: message.into(),
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const FIXTURE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../src/ipc/fixtures/app-state.json"
-    );
 
     fn text(value: &str) -> String {
         value.to_string()
@@ -454,7 +428,6 @@ mod tests {
     /// report of the last good sync.
     fn fixture_state() -> AppState {
         use crate::agent_profiles::TargetId;
-        use crate::preflight::{CheckStatus, PreflightCheck, PreflightReport, Remediation};
         use crate::resource::CapabilityResult;
 
         let mut publish = item("official", "publish", "Publish", ItemStatus::Installed);
@@ -644,36 +617,6 @@ mod tests {
                 reports_waiting: 0,
                 unread_notifications: 0,
             }),
-            preflight: Some(PreflightReport {
-                started_at_epoch_seconds: 1_789_999_000,
-                duration_millis: 1_840,
-                blocked: false,
-                auth_mode: text("Windows sign-in (Kerberos)"),
-                checks: vec![
-                    PreflightCheck {
-                        id: text("server.health"),
-                        group: text("server"),
-                        title: text("Marketplace server"),
-                        status: CheckStatus::Fail,
-                        detail: text("Could not reach marketplace.contoso.internal."),
-                        remediation: Some(Remediation::Manual {
-                            text: text("Check your network connection."),
-                        }),
-                        blocking: true,
-                        duration_millis: 120,
-                    },
-                    PreflightCheck {
-                        id: text("dependencies.uv"),
-                        group: text("dependencies"),
-                        title: text("uv"),
-                        status: CheckStatus::Ok,
-                        detail: text("uv is installed."),
-                        remediation: Some(Remediation::AutoFixed),
-                        blocking: false,
-                        duration_millis: 30,
-                    },
-                ],
-            }),
             notifications: vec![crate::marketplace::Notification {
                 id: 41,
                 kind: text("suggestion.created"),
@@ -683,30 +626,6 @@ mod tests {
             }],
             log_path: Some(text("C:\\Users\\sam\\AppData\\Local\\agent-plugins\\agent-plugins.log")),
         }
-    }
-
-    /// The window's contract test parses this file. Regenerate with
-    /// `UPDATE_FIXTURES=1 cargo test -p agent-plugins-core app_state_fixture`,
-    /// then `pnpm exec prettier --write src/ipc/fixtures/app-state.json`; the
-    /// comparison is by value, so Prettier's layout does not matter.
-    #[test]
-    fn app_state_fixture_matches_the_checked_in_contract() {
-        let state = fixture_state();
-        if std::env::var_os("UPDATE_FIXTURES").is_some_and(|value| value == "1") {
-            // From the struct, not a `Value`, so fields keep their declared order.
-            let mut text = serde_json::to_string_pretty(&state).expect("json");
-            text.push('\n');
-            std::fs::write(FIXTURE, text).expect("write fixture");
-            return;
-        }
-        let generated = serde_json::to_value(&state).expect("json");
-        let checked_in: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(FIXTURE).expect("read fixture"))
-                .expect("parse fixture");
-        assert!(
-            generated == checked_in,
-            "{FIXTURE} is out of date; rerun this test with UPDATE_FIXTURES=1"
-        );
     }
 
     #[test]

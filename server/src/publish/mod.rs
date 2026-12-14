@@ -1,12 +1,22 @@
 pub(crate) mod archive;
-pub(crate) use archive::{index_skills, inspect_skill, read_zip_files};
 pub(crate) mod model;
 mod repo;
 mod service;
 #[cfg(test)]
 mod tests;
 
-pub use service::{claim_publisher, preview_skill, publish_skill};
+pub use service::claim_publisher;
+
+pub(crate) async fn publish_seeded(
+    state: &AppState,
+    user: &Identity,
+    input: PublishInput,
+) -> Result<()> {
+    publish_package(state, user, input, None)
+        .await
+        .map(|_| ())
+        .map_err(CheckFailure::into_error)
+}
 
 use crate::{AppState, Error, Identity, Result};
 use archive::{prepare_upload, UploadData};

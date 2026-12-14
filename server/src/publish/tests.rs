@@ -9,8 +9,8 @@ use super::model::{
     APPROVAL_PENDING, APPROVAL_REJECTED, MAX_FILES,
 };
 use super::repo::render_markdown;
+use super::routes;
 use super::service::publish_package;
-use super::{preview_skill, publish_skill, routes};
 use crate::auth::Team;
 use crate::facts::EnvVarFacts;
 use crate::Identity;
@@ -1164,16 +1164,21 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     let (status, _, _) = h.send(&admin, req).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let notes: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "Text" FROM "Notifications" WHERE "UserId" = $1 ORDER BY "Id""#,
+    let decisions: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "Action", "Detail" FROM "AuditEvents"
+           WHERE "Target" = 'mcpdev/dbtool' AND "Action" LIKE 'review.%'
+           ORDER BY "Action""#,
     )
-    .bind(owner.user_id.unwrap())
     .fetch_all(&h.state.db)
     .await
     .unwrap();
-    assert_eq!(notes.len(), 2);
-    assert!(notes[0].contains("approved"));
-    assert!(notes[1].contains("Pin endpoint."));
+    assert_eq!(
+        decisions,
+        [
+            ("review.approve".into(), "1.0.0".into()),
+            ("review.reject".into(), "1.0.2: Pin endpoint.".into())
+        ]
+    );
 
     // Internal remote MCP auto-approves.
     let internal = make_skill_and_mcp_package(
@@ -1676,58 +1681,11 @@ async fn pg_repository_publish_markdown_prune_and_detach_git() {
 }
 
 #[tokio::test]
-async fn pg_publish_skill_discovery_rules_and_concurrent_race() {
+async fn pg_concurrent_publish_race() {
     let Some(h) = TestHarness::setup().await else {
         return;
     };
     let alice = h.seed_person(r"TEST\garden", "garden", false).await;
-
-    let body =
-        "---\nname: planting\ndescription: Explain the growing season.\n---\nPlant in spring.\n";
-    let preview = preview_skill(&h.state, &alice, "garden", "planting", body, "private")
-        .await
-        .expect("preview skill");
-    assert_eq!(preview["version"], "1.0.0");
-
-    let published = publish_skill(&h.state, &alice, "garden", "planting", body, "private")
-        .await
-        .expect("publish skill");
-    assert_eq!(published["id"], "garden/planting");
-    assert_eq!(published["version"], "1.0.0");
-
-    // Publish a multi-file package, then verify publish_skill/preview_skill refuses to remove extra files (409).
-    let multi = make_skill_package(
-        "garden",
-        "multi",
-        "Multi file.",
-        Some(("extra.md", "keep me")),
-    );
-    assert_eq!(
-        h.post_publish(
-            &alice,
-            "garden",
-            "multi",
-            &[("archive", Some("m.zip"), &multi)]
-        )
-        .await
-        .0,
-        StatusCode::CREATED
-    );
-    let single_body = "---\nname: multi\ndescription: Overwrite.\n---\nOnly skill.\n";
-    assert_eq!(
-        preview_skill(&h.state, &alice, "garden", "multi", single_body, "private")
-            .await
-            .expect_err("would remove file")
-            .status,
-        409
-    );
-    assert_eq!(
-        publish_skill(&h.state, &alice, "garden", "multi", single_body, "private")
-            .await
-            .expect_err("would remove file")
-            .status,
-        409
-    );
 
     // Concurrent race with different bytes for version 1.0.0: one wins, one gets 409, winning blob intact!
     let race_a = make_skill_package("garden", "race", "Winner A.", None);

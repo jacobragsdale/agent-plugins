@@ -714,13 +714,9 @@ impl ClientEvent {
     }
 }
 
-/// The Agent Plugins program sending events: the desktop window or the CLI.
+/// The Agent Plugins program sending events.
 pub fn calling_app() -> &'static str {
-    if crate::WINDOW_RUNNING.load(std::sync::atomic::Ordering::Relaxed) {
-        "desktop"
-    } else {
-        "cli"
-    }
+    "cli"
 }
 
 #[derive(Serialize)]
@@ -1151,10 +1147,6 @@ mod tests {
                 "The security certificate of localhost isn't trusted by this computer ("
             ),
             "{message}"
-        );
-        assert_eq!(
-            crate::ipc_error::IpcError::from(message).kind,
-            crate::ipc_error::IpcErrorKind::NeedsUser
         );
     }
 

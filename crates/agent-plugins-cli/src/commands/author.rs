@@ -1,12 +1,8 @@
-//! Authoring and CI: validate, publish, publish-repo, withdraw, deprecate,
-//! revoke, feedback.
+//! Authoring and CI: validate, publish, publish-repo.
 
 use super::discover::{compatibility, component_kind, scratch_dir};
-use super::{api, base_url, block_on, cached_state, paths, Target};
-use crate::cli::{
-    DeprecateArgs, FeedbackArgs, FeedbackKind, PublishArgs, PublishRepoArgs, RevokeArgs,
-    ValidateArgs, Visibility, WithdrawArgs,
-};
+use super::{api, base_url};
+use crate::cli::{PublishArgs, PublishRepoArgs, ValidateArgs, Visibility};
 use crate::error::CliError;
 use crate::output::{plain, Report, Text};
 use crate::terminal::Session;
@@ -21,8 +17,6 @@ use std::path::Path;
 
 /// The server's limit for one upload, zipped.
 const MAX_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
-/// The server's limit for feedback text.
-const MAX_FEEDBACK_CHARS: usize = 4000;
 
 /// What the desktop app would refuse to download, in its own limits.
 fn size_problems(files: usize, bytes: u64, archive_bytes: u64) -> Vec<String> {
@@ -920,195 +914,6 @@ fn repository_markdown(data: &Value) -> String {
         ));
     }
     text.into_string()
-}
-
-pub fn withdraw(args: &WithdrawArgs) -> Result<Report, CliError> {
-    let id = Target::parse(&args.target)?.plain("package")?.package_id();
-    let version = Target::parse(&format!("{id}@{}", args.version))?
-        .version
-        .unwrap_or_default();
-    let path = format!("packages/{id}/versions/{version}/yank");
-    if args.undo {
-        api(Method::DELETE, &path, None)?;
-        return Report::new(
-            json!({ "id": id, "version": version, "withdrawn": false }),
-            format!("restored {id} {version}\n"),
-        );
-    }
-    api(Method::PUT, &path, None)?;
-    Report::new(
-        json!({ "id": id, "version": version, "withdrawn": true }),
-        format!("withdrew {id} {version}: computers that have it move to the newest version left at their next sync\n"),
-    )
-}
-
-pub fn deprecate(args: &DeprecateArgs) -> Result<Report, CliError> {
-    let id = Target::parse(&args.target)?.plain("package")?.package_id();
-    let path = format!("packages/{id}/deprecation");
-    if args.undo {
-        api(Method::DELETE, &path, None)?;
-        return Report::new(
-            json!({ "id": id, "deprecated": null }),
-            format!("{id} is no longer deprecated\n"),
-        );
-    }
-    if let Some(replacement) = &args.replaced_by {
-        Target::parse(replacement)?.plain("replacement")?;
-    }
-    let body = json!({ "replacedBy": args.replaced_by, "message": args.message });
-    api(Method::PUT, &path, Some(&body))?;
-    let mut text = format!("deprecated {id}");
-    if let Some(replacement) = &args.replaced_by {
-        text.push_str(&format!("; people are pointed to {replacement}"));
-    }
-    text.push('\n');
-    Report::new(json!({ "id": id, "deprecated": body }), text)
-}
-
-pub fn revoke(args: &RevokeArgs, session: &Session) -> Result<Report, CliError> {
-    let id = Target::parse(&args.target)?.plain("package")?.package_id();
-    let path = format!("packages/{id}/revoke");
-    if args.undo {
-        api(Method::DELETE, &path, None)?;
-        return Report::new(
-            json!({ "id": id, "revoked": false }),
-            format!("restored {id}: it is offered again, but computers that removed it don't reinstall it on their own\n"),
-        );
-    }
-    if !args.yes {
-        session.confirm(
-            &format!("Remove {id} from every computer that has it?"),
-            || {
-                CliError::usage(format!(
-                    "Revoking removes {id} from every computer, so it needs a confirmation."
-                ))
-                .with_hint("Run again with --yes once the owners agree.")
-                .with_details(json!({ "flag": "--yes" }))
-            },
-        )?;
-    }
-    api(Method::PUT, &path, None)?;
-    Report::new(
-        json!({ "id": id, "revoked": true }),
-        format!("revoked {id}: every computer that has it removes it at its next sync\n"),
-    )
-}
-
-/// The AI app this command runs inside, from the variables it sets.
-fn calling_app() -> Option<&'static str> {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    if set("CLAUDECODE") {
-        Some("claude-code")
-    } else if set("CURSOR_TRACE_ID") || set("CURSOR_AGENT") {
-        Some("cursor")
-    } else if set("CODEX_HOME") || set("CODEX_SANDBOX") {
-        Some("codex")
-    } else {
-        None
-    }
-}
-
-pub fn feedback(args: &FeedbackArgs, session: &Session) -> Result<Report, CliError> {
-    let id = Target::parse(&args.target)?.plain("package")?.package_id();
-    let text = args.text.trim();
-    if text.is_empty() {
-        return Err(CliError::usage(
-            "Say what happened: the feedback text is empty.",
-        ));
-    }
-    if text.chars().count() > MAX_FEEDBACK_CHARS {
-        return Err(CliError::validation(format!(
-            "Feedback is at most {MAX_FEEDBACK_CHARS} characters; this has {}.",
-            text.chars().count()
-        )));
-    }
-    let item = cached_state()
-        .ok()
-        .and_then(|state| state.items.into_iter().find(|item| item.id == id));
-    let app = args
-        .app
-        .clone()
-        .or_else(|| calling_app().map(str::to_string));
-    let mut context = json!({
-        "version": item.as_ref().and_then(|item| item.installed_version.clone()),
-        "app": app,
-        "os": std::env::consts::OS,
-        "environment": agent_plugins_core::env::environment_kind(),
-        "clientVersion": marketplace::CLIENT_VERSION,
-    });
-    if args.include_mcp_test {
-        let installed = item
-            .as_ref()
-            .is_some_and(|item| super::discover::is_installed(item.status));
-        if !installed {
-            return Err(CliError::not_found(format!(
-                "{id} is not installed here, so its MCP server can't be tested."
-            ))
-            .with_hint("Send it without --include-mcp-test."));
-        }
-        let paths = paths()?;
-        let report = block_on(agent_plugins_core::mcp_bridge::test_installed(
-            &paths,
-            &id,
-            app.as_deref().unwrap_or("claude-desktop"),
-        ))?;
-        // Only what the contract allows: no message, URL, or variable.
-        context["mcpTest"] = json!({
-            "ok": report.ok,
-            "transport": report.transport,
-            "errorKind": report.error_kind,
-            "httpStatus": report.http_status,
-            "missingRuntime": report.missing_runtime,
-        });
-    }
-    let kind = match args.kind {
-        FeedbackKind::Bug => "bug",
-        FeedbackKind::Improvement => "improvement",
-    };
-    let body = json!({ "kind": kind, "text": text, "context": context });
-    let mut preview = Text::default();
-    preview.line(format!("to the owners of {id} ({kind}):"));
-    preview.line(format!("  {text}"));
-    preview.line(format!(
-        "  context: {}",
-        serde_json::to_string(&body["context"]).unwrap_or_default()
-    ));
-    let send = args.yes || {
-        if session.interactive {
-            eprint!("{}", preview.into_string());
-            session
-                .confirm("Send it?", || CliError::usage("Not sent."))
-                .is_ok()
-        } else {
-            false
-        }
-    };
-    if !send {
-        let mut text = Text::default();
-        text.line(format!(
-            "Not sent. This is what would go to the owners of {id}:"
-        ));
-        text.line(format!("  kind     {kind}"));
-        text.line(format!("  text     {}", args.text.trim()));
-        text.line(format!(
-            "  context  {}",
-            serde_json::to_string(&body["context"]).unwrap_or_default()
-        ));
-        text.line("Show it to the user; with their agreement run again with --yes.");
-        return Report::new(
-            json!({ "sent": false, "to": id, "feedback": body }),
-            text.into_string(),
-        );
-    }
-    let created = api(
-        Method::POST,
-        &format!("packages/{id}/feedback"),
-        Some(&body),
-    )?;
-    Report::new(
-        json!({ "sent": true, "to": id, "id": created["id"], "feedback": body }),
-        format!("Sent to the owners of {id}. They see it on the package page.\n"),
-    )
 }
 
 #[cfg(test)]

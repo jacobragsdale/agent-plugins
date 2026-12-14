@@ -1,9 +1,5 @@
 use crate::{access::View, blocking, AppState, Error, Identity, Result};
-use agent_plugins_package::{
-    archive,
-    cowork::{self, CoworkPlugin},
-    hash::sha256_hex,
-};
+use agent_plugins_package::hash::sha256_hex;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, Method, StatusCode},
@@ -11,7 +7,6 @@ use axum::{
     routing::get,
     Extension, Json, Router,
 };
-use chrono::Datelike;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{Cursor, Read};
@@ -35,11 +30,6 @@ pub fn routes() -> Router<AppState> {
             "/packages/{ns}/{packageId}/versions/{version}/file",
             get(portal_file),
         )
-        .route(
-            "/packages/{ns}/{packageId}/export/cowork",
-            get(export_package),
-        )
-        .route("/bundles/{ns}/{id}/export/cowork", get(export_bundle))
 }
 
 async fn manifest(State(s): State<AppState>) -> Json<Value> {
@@ -260,102 +250,6 @@ fn read(bytes: Vec<u8>, path: &str, portal: bool) -> Result<Response> {
             header::CONTENT_DISPOSITION,
             attachment(path.rsplit('/').next().unwrap_or_default()),
         )],
-        data,
-    )
-        .into_response())
-}
-async fn export_package(
-    State(s): State<AppState>,
-    Extension(u): Extension<Identity>,
-    Path((ns, id)): Path<(String, String)>,
-) -> Result<Response> {
-    export(&s, &u, &ns, &id, false).await
-}
-async fn export_bundle(
-    State(s): State<AppState>,
-    Extension(u): Extension<Identity>,
-    Path((ns, id)): Path<(String, String)>,
-) -> Result<Response> {
-    export(&s, &u, &ns, &id, true).await
-}
-async fn export(s: &AppState, u: &Identity, ns: &str, id: &str, bundle: bool) -> Result<Response> {
-    let view = View::load(s, u).await?;
-    let catalog = view.catalog().await?;
-    let target = format!("{ns}/{id}");
-    let (version, description, members) = if bundle {
-        let b = catalog
-            .bundles
-            .iter()
-            .find(|b| b.id == target)
-            .ok_or_else(|| Error::not_found(&target))?;
-        let date = b
-            .updated_at
-            .as_ref()
-            .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
-            .ok_or_else(|| Error::internal("Missing bundle date"))?;
-        (
-            format!("{}.{}.{}", date.year(), date.month(), date.day()),
-            if b.description.is_empty() {
-                b.name.clone()
-            } else {
-                b.description.clone()
-            },
-            b.members.clone(),
-        )
-    } else {
-        let p = catalog
-            .package(&target)
-            .ok_or_else(|| Error::not_found(&target))?;
-        (
-            p.version.clone(),
-            p.description.clone(),
-            vec![target.clone()],
-        )
-    };
-    let author =
-        sqlx::query_scalar(r#"SELECT "DisplayName" FROM "Publishers" WHERE "Namespace"=$1"#)
-            .bind(ns)
-            .fetch_optional(&s.db)
-            .await?;
-    let plugin = CoworkPlugin {
-        name: format!("{ns}-{id}"),
-        version,
-        description,
-        author,
-    };
-    let dir = tempfile::tempdir()?;
-    let mut roots = vec![];
-    for p in members.iter().filter_map(|id| catalog.package(id)) {
-        let (path, digest) = view
-            .readable(&p.namespace, &p.package_id, &p.version)
-            .await?;
-        let bytes = verified(s, &path, &digest).await?;
-        let root = dir.path().join(roots.len().to_string());
-        roots.push(
-            blocking(move || {
-                archive::extract(&bytes, &root).map_err(Error::invalid)?;
-                Ok(root)
-            })
-            .await?,
-        );
-    }
-    if roots.is_empty() {
-        return Err(Error::not_found(&target));
-    }
-    let data = blocking(move || {
-        let out = dir.path().join("export.zip");
-        cowork::export(&plugin, &roots, &out).map_err(Error::invalid)?;
-        Ok(std::fs::read(out)?)
-    })
-    .await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/zip".to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                attachment(&format!("{ns}-{id}-cowork.zip")),
-            ),
-        ],
         data,
     )
         .into_response())

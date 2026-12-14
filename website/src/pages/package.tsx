@@ -1,266 +1,431 @@
-/* Package detail page (/p/$ns/$pkg): header-slotted line tabs, read-only FileViewer, MCP facts, and sidebar. */
-
 import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
   Badge,
-  ErrorAlert,
+  Button,
+  ButtonLink,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CheckIcon,
+  CopyButton,
+  DateTime,
+  ExternalLinkIcon,
   Page,
-  QueryState,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TypedConfirmDialog,
+  Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  toast,
 } from "@basis/ui";
-import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { CodeEditor } from "@basis/ui/editor";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import type { ReactElement } from "react";
 
 import {
-  getPackageQueryKey,
   useDeletePackage,
-  useDetachGit,
   useMe,
   usePackage,
-  useRevoke,
-  useUnrevoke,
+  useRevokePackage,
+  useYankVersion,
 } from "#api/client.ts";
-import type { PackageDetail } from "#api/client.ts";
-import { AccessBadge } from "#components/badges.tsx";
-import { FileViewer } from "#components/file-viewer.tsx";
-import { McpServerFactsView } from "#components/mcp-server-facts.tsx";
-import { ShareDialog } from "#components/share-dialog.tsx";
-import { runAsync } from "#domain/async.ts";
-import { isTransport, kindLabel } from "#domain/catalog.ts";
-import type { Transport } from "#domain/catalog.ts";
+import { InstallAction, SetupDialog, hasApps, formatAgentName } from "#components/setup-banner.tsx";
+import { PluginIcon } from "#components/package-card.tsx";
+import { AccessPanel } from "#components/access-panel.tsx";
+import { SkillFileExplorer } from "#components/skill-file-explorer.tsx";
 
-import { PackageBanners, PackageOwnerActions } from "./package-header.tsx";
-import { PackageSidebar } from "./package-sidebar.tsx";
-import { FeedbackTab, ReportsTab, UsageTab } from "./package-tabs.tsx";
-import { VersionsTab } from "./package-versions-tab.tsx";
+const AUTH_LABELS: Readonly<Record<string, string>> = {
+  entra: "your Microsoft work account",
+  negotiate: "your Windows sign-in",
+};
 
-type PackageTab = "overview" | "versions" | "feedback" | "reports" | "usage";
-
-function laneTitle(detail: PackageDetail): string {
-  if (detail.lane === "official") {
-    return "Official";
-  }
-  return detail.lane === "team" ? (detail.teamName ?? detail.namespace) : "Personal";
+function notifyError(err: unknown, fallback: string): void {
+  toast.add({
+    title: err instanceof Error ? err.message : fallback,
+    type: "destructive",
+  });
 }
 
-function detailTransports(detail: PackageDetail): Transport[] {
-  const raw = [
-    ...detail.mcpServers.map((server) => server.transport),
-    ...detail.components.flatMap((comp) => (comp.transport === null ? [] : [comp.transport])),
-  ];
-  return [...new Set(raw.filter((item) => isTransport(item)))];
-}
-
-function usePackageMutations(detail: PackageDetail, onError: (error: unknown) => void) {
-  const queryClient = useQueryClient();
+export function PackagePage({
+  ns,
+  pkg,
+}: {
+  readonly ns: string;
+  readonly pkg: string;
+}): ReactElement {
+  const { data: me } = useMe();
+  const { data: detail, isLoading, error } = usePackage(ns, pkg);
+  const yank = useYankVersion(ns, pkg);
+  const revoke = useRevokePackage(ns, pkg);
+  const del = useDeletePackage(ns, pkg);
   const navigate = useNavigate();
-  const detachGit = useDetachGit();
-  const revoke = useRevoke();
-  const unrevoke = useUnrevoke();
-  const removePackage = useDeletePackage();
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
 
-  const runAndRefresh = async (task: () => Promise<unknown>): Promise<void> => {
-    onError(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+
+  if (isLoading) {
+    return (
+      <Page title={`${ns}/${pkg}`}>
+        <div className="space-y-4">
+          <Skeleton className="h-24 rounded-md" />
+          <Skeleton className="h-[520px] rounded-md" />
+        </div>
+      </Page>
+    );
+  }
+
+  if (error || !detail) {
+    return (
+      <Page title={`${ns}/${pkg}`}>
+        <Alert variant="destructive">
+          <AlertTitle>Package unavailable</AlertTitle>
+          <AlertDescription>
+            {error instanceof Error
+              ? error.message
+              : "This package does not exist or your role does not grant access to it."}
+          </AlertDescription>
+        </Alert>
+      </Page>
+    );
+  }
+
+  const installed = (me?.app?.installed ?? []).includes(detail.id);
+  const isMcp = detail.kind === "mcp" || detail.mcpServers.length > 0;
+  const activeVersion = selectedVersion ?? detail.version ?? detail.versions[0]?.version ?? null;
+  const canEdit = detail.owned || Boolean(me?.admin);
+  const agentPrompt = installed
+    ? `Help me get started with ${detail.name}. What can I ask you to do, and what do you need from me?`
+    : `Find ${detail.name} in the company marketplace and show me an example of how I could use it.`;
+  const apps = me?.app?.agents?.map(formatAgentName).join(", ");
+
+  const requirements = detail.mcpServers.flatMap((server) => server.env);
+  const signIns = [
+    ...new Set(detail.mcpServers.map((server) => AUTH_LABELS[server.auth ?? ""]).filter(Boolean)),
+  ];
+  const mcpPreviewJson = showSettings
+    ? JSON.stringify(
+        {
+          mcpServers: Object.fromEntries(
+            detail.mcpServers.map((s) => [
+              s.name,
+              {
+                auth: s.auth ?? undefined,
+                type: s.transport,
+                url: s.url ?? undefined,
+              },
+            ]),
+          ),
+        },
+        null,
+        2,
+      )
+    : null;
+
+  const handleYank = async (version: string, currentlyYanked: boolean) => {
+    const doneMessage = currentlyYanked ? `Restored v${version}.` : `Yanked v${version}.`;
     try {
-      await task();
-      await queryClient.invalidateQueries({
-        queryKey: getPackageQueryKey(detail.namespace, detail.packageId),
-      });
-    } catch (error) {
-      onError(error);
+      await yank.mutateAsync({ version, yank: !currentlyYanked });
+      toast.add({ title: doneMessage, type: "success" });
+    } catch (err) {
+      notifyError(err, "Could not update version.");
     }
   };
 
-  return {
-    handleDetach: (): void => {
-      runAsync(async () =>
-        runAndRefresh(async () =>
-          detachGit.mutateAsync({ ns: detail.namespace, packageId: detail.packageId }),
-        ),
-      );
-    },
-    handleRemove: (): void => {
-      runAsync(async () => {
-        onError(null);
-        try {
-          await removePackage.mutateAsync({ ns: detail.namespace, packageId: detail.packageId });
-          await navigate({ to: "/library" });
-        } catch (error) {
-          onError(error);
-        }
-      });
-    },
-    handleToggleRevoke: (): void => {
-      runAsync(async () =>
-        runAndRefresh(async () => {
-          const mutation = detail.revoked ? unrevoke : revoke;
-          await mutation.mutateAsync({ ns: detail.namespace, packageId: detail.packageId });
-        }),
-      );
-    },
+  const handleRevoke = async () => {
+    const nextRevoked = !detail.revoked;
+    const doneMessage = detail.revoked ? "Package restored." : "Package revoked.";
+    try {
+      await revoke.mutateAsync(nextRevoked);
+      toast.add({ title: doneMessage, type: "success" });
+    } catch (err) {
+      notifyError(err, "Could not update revocation.");
+    }
   };
-}
 
-function PackageTabPanel({
-  activeTab,
-  activeVersion,
-  detail,
-  isAdmin,
-}: {
-  readonly activeTab: PackageTab;
-  readonly activeVersion: string | null;
-  readonly detail: PackageDetail;
-  readonly isAdmin: boolean;
-}): ReactElement {
-  if (activeTab === "versions") {
-    return <VersionsTab detail={detail} isAdmin={isAdmin} />;
-  }
-  if (activeTab === "feedback") {
-    return <FeedbackTab detail={detail} />;
-  }
-  if (activeTab === "reports" && (detail.owned || isAdmin)) {
-    return <ReportsTab detail={detail} />;
-  }
-  if (activeTab === "usage") {
-    return <UsageTab detail={detail} />;
-  }
+  const handleDelete = async () => {
+    if (!window.confirm(`Permanently delete ${detail.id} and all its versions?`)) return;
+    try {
+      await del.mutateAsync();
+      toast.add({ title: `Deleted ${detail.id}.`, type: "success" });
+      void navigate({ to: "/" });
+    } catch (err) {
+      notifyError(err, "Could not delete package.");
+    }
+  };
+
   return (
-    <div className="space-y-4">
-      <McpServerFactsView servers={detail.mcpServers} trustTier={detail.trustTier} />
-      {activeVersion !== null && (
-        <FileViewer ns={detail.namespace} packageId={detail.packageId} version={activeVersion} />
-      )}
+    <div className="space-y-7">
+      <div className="flex flex-wrap items-center gap-5">
+        <PluginIcon pkg={detail} />
+        <div className="min-w-[200px] flex-1">
+          <h1 className="text-2xl font-bold tracking-heading wrap-anywhere">{detail.name}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isMcp ? "MCP server" : "Skill"} ·{" "}
+            {detail.teamName ?? detail.publisher?.displayName ?? detail.namespace}{" "}
+            {detail.restricted && "· Limited access"}
+          </p>
+        </div>
+        {installed ? (
+          <div className="flex items-center gap-3">
+            <span className="flex items-center gap-1 text-sm text-success">
+              <CheckIcon aria-hidden="true" className="size-5" />
+              Installed
+            </span>
+            <ButtonLink
+              variant="outline"
+              render={<a href={`agent-plugins://uninstall/${detail.id}`} />}
+            >
+              Uninstall
+            </ButtonLink>
+          </div>
+        ) : (
+          !detail.revoked && detail.version && <InstallAction id={detail.id} name={detail.name} />
+        )}
+      </div>
+      <p className="max-w-3xl text-base leading-relaxed text-muted-foreground">
+        {detail.description}
+      </p>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-6">
+          {detail.revoked && (
+            <Alert variant="destructive">
+              <AlertTitle>Revoked</AlertTitle>
+              <AlertDescription>
+                This package has been revoked and will be removed on the next sync.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {!detail.revoked && detail.version && (
+            <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6">
+              <h2 className="font-semibold">
+                {installed ? "Try it in a new chat" : "How to use this plugin"}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {installed
+                  ? "Restart your AI app after installing."
+                  : "Select Install and confirm the details on your computer. Then restart your AI app."}{" "}
+                {isMcp
+                  ? "Ask your assistant to use this tool."
+                  : "Describe your task and ask your assistant to use this skill."}
+              </p>
+              {hasApps(me) && (
+                <div className="flex items-start gap-3 rounded-xl bg-primary/5 p-4 text-sm wrap-anywhere">
+                  <span>“{agentPrompt}”</span>
+                  <CopyButton value={agentPrompt} label="Copy prompt" />
+                </div>
+              )}
+            </section>
+          )}
+          {(signIns.length > 0 || requirements.length > 0) && (
+            <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
+              <h2 className="text-base font-semibold">What you’ll need</h2>
+              {signIns.map((signIn) => (
+                <p key={signIn}>This plugin uses {signIn}.</p>
+              ))}
+              {requirements.map((field, index) => (
+                <p key={index} className="wrap-anywhere">
+                  {field.description || field.name}
+                  {!field.required && " (optional)"}
+                  {field.helpUrl && (
+                    <a
+                      href={field.helpUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ml-2 inline-flex items-center gap-1 text-primary underline"
+                    >
+                      Get key <ExternalLinkIcon className="size-3" />
+                    </a>
+                  )}
+                </p>
+              ))}
+              {installed && requirements.some((field) => field.required) && (
+                <ButtonLink
+                  variant="outline"
+                  render={<a href={`agent-plugins://configure/${detail.id}`} />}
+                >
+                  Finish setup
+                </ButtonLink>
+              )}
+            </section>
+          )}
+
+          {detail.mcpServers.length > 0 && (
+            <details
+              className="space-y-4"
+              onToggle={(event) => setShowSettings(event.currentTarget.open)}
+            >
+              <summary className="cursor-pointer font-semibold">Preview server settings</summary>
+              {mcpPreviewJson && (
+                <CodeEditor
+                  value={mcpPreviewJson}
+                  language="json"
+                  readOnly
+                  height={220}
+                  label="mcp.json"
+                  showCopy
+                />
+              )}
+            </details>
+          )}
+
+          {activeVersion && (
+            <details
+              className="space-y-4"
+              open={showFiles}
+              onToggle={(event) => setShowFiles(event.currentTarget.open)}
+            >
+              <summary className="cursor-pointer text-base font-semibold">
+                Preview files · {activeVersion}
+              </summary>
+              {showFiles && (
+                <SkillFileExplorer key={activeVersion} ns={ns} pkg={pkg} version={activeVersion} />
+              )}
+            </details>
+          )}
+
+          {/* Version History */}
+          {detail.versions.length > 0 && (
+            <details>
+              <summary className="mb-3 cursor-pointer font-semibold">Version history</summary>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Version</TableHead>
+                    <TableHead>Published</TableHead>
+                    <TableHead>Changelog</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {detail.versions.map((v) => (
+                    <TableRow key={v.version}>
+                      <TableCell className="font-mono text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedVersion(v.version);
+                            setShowFiles(true);
+                          }}
+                          className={`hover:underline ${activeVersion === v.version ? "font-bold text-primary" : ""}`}
+                        >
+                          v{v.version}
+                        </button>
+                        {v.yanked && (
+                          <Badge variant="warning" className="ml-2">
+                            Yanked
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        <DateTime value={v.publishedAt} />
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {v.changelog ?? "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {canEdit && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleYank(v.version, v.yanked)}
+                          >
+                            {v.yanked ? "Restore" : "Yank"}
+                          </Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </details>
+          )}
+        </div>
+        <div className="min-w-0 space-y-4">
+          <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
+            <h2 className="font-semibold">Your AI apps</h2>
+            <p className="text-sm text-muted-foreground">
+              {apps
+                ? `Last connected to ${apps}.`
+                : "Connect an app like Copilot or Cursor before your first install."}
+            </p>
+            <SetupDialog
+              trigger={
+                <Button variant="outline">
+                  {apps ? "Set up another computer" : "Connect my apps"}
+                </Button>
+              }
+            />
+          </section>
+          <details className="space-y-4">
+            <summary className="cursor-pointer text-sm font-medium">About this plugin</summary>
+            <AccessPanel ns={ns} pkg={pkg} canEdit={canEdit} restricted={detail.restricted} />
+
+            {/* Metadata & Owner Actions */}
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold">Details</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Package ID</span>
+                  <span className="font-mono">{detail.id}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Publisher</span>
+                  <span>
+                    {detail.teamName ?? detail.publisher?.displayName ?? detail.namespace}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Active Users</span>
+                  <span>{detail.activeUsers}</span>
+                </div>
+                {detail.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {detail.tags.map((t) => (
+                      <Badge key={t} variant="ghost">
+                        #{t}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                {canEdit && (
+                  <div className="flex flex-col gap-1.5 border-t border-border/60 pt-3">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleRevoke}
+                      disabled={revoke.isPending}
+                    >
+                      {detail.revoked ? "Restore Package" : "Revoke Package"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      onClick={handleDelete}
+                      disabled={del.isPending}
+                    >
+                      Delete Package
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </details>
+        </div>
+      </div>
     </div>
   );
 }
-
-function PackageContent({
-  detail,
-  isAdmin,
-}: {
-  readonly detail: PackageDetail;
-  readonly isAdmin: boolean;
-}): ReactElement {
-  const [activeTab, setActiveTab] = useState<PackageTab>("overview");
-  const [dialog, setDialog] = useState<"none" | "share" | "delete">("none");
-  const [actionError, setActionError] = useState<unknown>(null);
-  const actions = usePackageMutations(detail, setActionError);
-  const activeVersion = detail.version ?? detail.versions[0]?.version ?? null;
-  const hasMeta = detail.restricted || detail.deprecated !== null || detail.revoked;
-
-  return (
-    <Page
-      eyebrow={`${kindLabel(detail)} · ${laneTitle(detail)}`}
-      title={detail.name}
-      breadcrumb={detail.name}
-      description={detail.description}
-      meta={
-        hasMeta ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <AccessBadge restricted={detail.restricted} sharedWithYou={detail.sharedWithYou} />
-            {detail.deprecated !== null && <Badge variant="warning">Deprecated</Badge>}
-            {detail.revoked && <Badge variant="destructive">Revoked</Badge>}
-          </div>
-        ) : undefined
-      }
-      tabs={
-        <Tabs
-          value={activeTab}
-          onValueChange={(next) => {
-            if (
-              next === "overview" ||
-              next === "versions" ||
-              next === "feedback" ||
-              next === "reports" ||
-              next === "usage"
-            ) {
-              setActiveTab(next);
-            }
-          }}
-        >
-          <TabsList variant="line" aria-label="Package sections">
-            <TabsTrigger value="overview">What it does</TabsTrigger>
-            <TabsTrigger value="versions">Versions ({String(detail.versions.length)})</TabsTrigger>
-            <TabsTrigger value="feedback">Feedback ({String(detail.feedback.open)})</TabsTrigger>
-            {(detail.owned || isAdmin) && <TabsTrigger value="reports">Reports</TabsTrigger>}
-            <TabsTrigger value="usage">Usage</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      }
-      actions={
-        <PackageOwnerActions
-          detail={detail}
-          onShare={() => {
-            setDialog("share");
-          }}
-          onDetachGit={actions.handleDetach}
-          onToggleRevoke={actions.handleToggleRevoke}
-          onDelete={() => {
-            setDialog("delete");
-          }}
-        />
-      }
-    >
-      <div className="space-y-4">
-        {actionError !== null && <ErrorAlert error={actionError} />}
-        <PackageBanners detail={detail} />
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div className="lg:col-span-2">
-            <PackageTabPanel
-              activeTab={activeTab}
-              activeVersion={activeVersion}
-              detail={detail}
-              isAdmin={isAdmin}
-            />
-          </div>
-          <PackageSidebar detail={detail} transports={detailTransports(detail)} />
-        </div>
-      </div>
-
-      <ShareDialog
-        open={dialog === "share"}
-        onOpenChange={(open) => {
-          setDialog(open ? "share" : "none");
-        }}
-        ns={detail.namespace}
-        itemId={detail.packageId}
-        title={detail.name}
-      />
-      <TypedConfirmDialog
-        open={dialog === "delete"}
-        onOpenChange={(open) => {
-          setDialog(open ? "delete" : "none");
-        }}
-        title={`Delete ${detail.id}?`}
-        description="This permanently deletes the package and its metadata. This cannot be undone."
-        confirmText={detail.id}
-        actionLabel="Delete package"
-        onConfirm={actions.handleRemove}
-      />
-    </Page>
-  );
-}
-
-function PackagePage(): ReactElement {
-  const { ns, pkg } = useParams({ strict: false });
-  const namespace = typeof ns === "string" ? ns : "";
-  const packageId = typeof pkg === "string" ? pkg : "";
-  const packageQuery = usePackage(namespace, packageId, {
-    query: { enabled: namespace !== "" && packageId !== "" },
-  });
-  const meQuery = useMe();
-
-  return (
-    <QueryState query={packageQuery} isEmpty={() => false}>
-      {(result) => (
-        <PackageContent detail={result.data} isAdmin={meQuery.data?.data.admin ?? false} />
-      )}
-    </QueryState>
-  );
-}
-
-export { PackagePage };

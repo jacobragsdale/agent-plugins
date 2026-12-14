@@ -2,10 +2,11 @@
 
 mod author;
 mod discover;
-mod govern;
-pub(crate) mod guidance;
+mod handle_link;
 mod install;
 mod mcp;
+pub(crate) mod mcp_marketplace;
+mod setup;
 
 use crate::cli::Command;
 use crate::error::CliError;
@@ -20,38 +21,10 @@ use serde_json::Value;
 
 pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError> {
     match command {
+        Command::Setup(args) => setup::run(&args),
+        Command::HandleLink(args) => handle_link::run(&args),
+        Command::McpMarketplace => Err(CliError::internal("mcp-marketplace runs on its own.")),
         Command::Whoami => discover::whoami(),
-        Command::Onboard => guidance::onboard(),
-        Command::Preferences { command } => guidance::preferences(command),
-        Command::Discover { query } => {
-            guidance::call("discover", serde_json::json!({"query":query.join(" ")}))
-        }
-        Command::Explain { id } => guidance::call("get_preferences", serde_json::json!({"id":id})),
-        Command::Use {
-            id,
-            selection,
-            reference,
-            offset,
-        } => guidance::call(
-            if reference.is_some() {
-                "read_reference"
-            } else {
-                "read_skill"
-            },
-            serde_json::json!({ "id":id, "selection":selection, "reference":reference, "offset":offset }),
-        ),
-        Command::Endorse { team, id, remove } => guidance::call(
-            "endorse",
-            serde_json::json!({"team":team, "id":id, "remove":remove}),
-        ),
-        Command::Inbox {
-            team,
-            before,
-            status,
-        } => guidance::inbox(&team, before, &status),
-        Command::Resolve { id, reopen } => guidance::resolve(id, reopen),
-        Command::SetupDiscovery { app, remove, apply } => guidance::setup(&app, remove, apply),
-        Command::DiscoveryBridge => Err(CliError::internal("discovery-bridge runs on its own.")),
         Command::Search(args) => discover::search(&args),
         Command::Show(args) => discover::show(&args),
         Command::List(args) => discover::list(&args),
@@ -69,13 +42,6 @@ pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError>
         Command::Validate(args) => author::validate(&args, session),
         Command::Publish(args) => author::publish(&args, session),
         Command::PublishRepo(args) => author::publish_repo(&args, session),
-        Command::Withdraw(args) => author::withdraw(&args),
-        Command::Deprecate(args) => author::deprecate(&args),
-        Command::Revoke(args) => author::revoke(&args, session),
-        Command::Feedback(args) => author::feedback(&args, session),
-        Command::Team(args) => govern::team(args.command, session),
-        Command::Bundle(args) => govern::bundle(args.command, session),
-        Command::Share(args) => govern::share(&args),
         Command::RemoveFromPath => remove_from_path(),
     }
 }
@@ -134,11 +100,6 @@ pub(crate) fn api(method: Method, path: &str, body: Option<&Value>) -> Result<Va
             "The marketplace answered {path} with something Agent Plugins can't read: {error}"
         ))
     })
-}
-
-/// `value` percent-encoded for a query string or one path segment.
-pub(crate) fn encode(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 /// A package, one of its components, or a bundle, as named on the command
