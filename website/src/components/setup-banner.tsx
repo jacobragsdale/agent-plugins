@@ -11,6 +11,7 @@ import {
   DialogTrigger,
   DownloadIcon,
   PlusIcon,
+  SparklesIcon,
   readPreferences,
   themeChangeEvent,
   toast,
@@ -613,19 +614,17 @@ export function SetupGuide({ upgrade = false }: { readonly upgrade?: boolean }):
   return (
     <div className="space-y-4 text-sm">
       {step === "start" ? (
-        <p>
-          {upgrade ? (
-            "Open the download and follow the prompts. Your installed plugins will stay in place."
-          ) : (
-            <>
-              Open the installer and connect your AI agent. If it finds more than one, choose which
-              to connect. This page will update automatically.
-            </>
-          )}
+        <p className="text-muted-foreground">
+          {upgrade
+            ? "Run the update to keep your existing plugins in place."
+            : "Open the installer and connect your AI agent. This page updates automatically."}
         </p>
       ) : (
-        <div role="status" className="space-y-2 rounded-lg bg-muted p-4">
-          <p className="flex items-center gap-2 font-semibold">
+        <div
+          role="status"
+          className="space-y-1.5 rounded-xl border border-primary/25 bg-primary/5 p-4"
+        >
+          <p className="flex items-center gap-2 font-semibold text-foreground">
             <span
               aria-hidden="true"
               className="size-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent motion-reduce:animate-none"
@@ -634,11 +633,10 @@ export function SetupGuide({ upgrade = false }: { readonly upgrade?: boolean }):
               ? "Waiting for Agent Plugins to connect…"
               : "Still waiting for Agent Plugins to connect…"}
           </p>
-          <p>
-            Open <strong>{setupFilename}</strong>
-            {upgrade ? " and follow the update prompts." : " and confirm which agents to connect."}
+          <p className="pl-6 text-muted-foreground">
+            Open <strong className="font-medium text-foreground">{setupFilename}</strong> from your
+            downloads{upgrade ? " to finish updating." : " and sign in with your work account."}
           </p>
-          <p>Check your browser’s downloads and use the same account you’re signed in with here.</p>
         </div>
       )}
       <ButtonLink
@@ -666,28 +664,55 @@ export function HowItWorks({ agents = "" }: { readonly agents?: string }): React
       </DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>What can plugins do?</DialogTitle>
+          <DialogTitle>How plugins work</DialogTitle>
           <DialogDescription>
-            Plugins give {agents || "your AI agent"} new ways to help.
+            Extend {agents || "your AI agent"} with team workflows and tools.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 text-sm leading-relaxed">
-          <p>
-            <strong>Skills</strong> teach your assistant a process, like reviewing a change against
-            your team’s checklist.
-          </p>
-          <p>
-            <strong>MCP servers</strong> connect your assistant to tools. For example, a Jira
-            connection can help it find tickets and summarize a sprint.
-          </p>
-          <p>
+        <div className="space-y-4 text-sm">
+          <div className="flex items-start gap-3">
+            <span
+              aria-hidden="true"
+              className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#eeedfb] text-[#5752a4] dark:bg-primary/15 dark:text-primary"
+            >
+              <SparklesIcon className="size-4" />
+            </span>
+            <div className="space-y-0.5">
+              <p className="font-medium text-foreground">Skills</p>
+              <p className="text-muted-foreground">
+                Repeatable processes like a team review checklist. Run them with their{" "}
+                <code className="font-mono text-xs text-foreground">/command</code> in chat.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <span
+              aria-hidden="true"
+              className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#e6f0fa] text-[#295d87] dark:bg-primary/15 dark:text-primary"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                className="size-4"
+              >
+                <path d="M9 3v5m6-5v5M4 8h16M6 8v4a6 6 0 0 0 12 0V8m-6 10v4" />
+              </svg>
+            </span>
+            <div className="space-y-0.5">
+              <p className="font-medium text-foreground">MCP servers</p>
+              <p className="text-muted-foreground">
+                Live connections to tools like Jira or your warehouse. Their tools appear
+                automatically in chat.
+              </p>
+            </div>
+          </div>
+          <p className="border-t border-border/60 pt-3 text-xs text-muted-foreground">
             {agents
-              ? "Choose a plugin, review the changes and confirm the installation."
-              : "When you install your first plugin, Agent Plugins will help you connect an AI agent before you review the installation."}
-          </p>
-          <p>
-            Run installed skills with their <code>/slash</code> command in chat
-            {agents ? " in " + agents : ""}. MCP server tools connect automatically.
+              ? `Pick any plugin to review its changes and install into ${agents}.`
+              : "Installing your first plugin will guide you through connecting an AI agent."}
           </p>
         </div>
       </DialogContent>
@@ -742,9 +767,8 @@ function RecoveryCallout({
           <span className="font-medium text-foreground">{missingNames.join(", ")}</span>.
         </p>
       )}
-      <p className="text-muted-foreground">
-        If you already confirmed, refresh the status. If nothing opened, try again and allow the
-        browser to open Agent Plugins.
+      <p className="text-xs text-muted-foreground">
+        Already confirmed? Refresh status. Nothing opened? Try again and allow the browser prompt.
       </p>
       <div className="flex flex-wrap gap-2 pt-1">
         <RefreshButton

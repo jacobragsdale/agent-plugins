@@ -153,11 +153,6 @@ function PluginDetails({
         connectorActive={connectorTargets.length > 0}
         surface="installed"
       />
-      <TextLink
-        render={<Link to="/p/$ns/$pkg" params={{ ns: pkg.namespace, pkg: pkg.packageId }} />}
-      >
-        View plugin
-      </TextLink>
     </div>
   );
 }
@@ -291,13 +286,27 @@ function InstalledPlugins({
                 />
               </button>
               {open && (
-                <div className="space-y-3 pb-5 sm:pl-16">
+                <div className="space-y-3 pb-4 sm:pl-15">
                   {pkg && <PluginDetails pkg={pkg} device={device} manage={manage} />}
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3">
+                    {pkg ? (
+                      <TextLink
+                        render={
+                          <Link
+                            to="/p/$ns/$pkg"
+                            params={{ ns: pkg.namespace, pkg: pkg.packageId }}
+                          />
+                        }
+                      >
+                        View plugin
+                      </TextLink>
+                    ) : (
+                      <span />
+                    )}
                     {!delayed ? (
                       <UninstallAction id={id} name={pkg?.name ?? id} device={device.device} />
                     ) : (
-                      <p className="text-sm text-muted-foreground">Reconnect to uninstall.</p>
+                      <p className="text-xs text-muted-foreground">Reconnect to uninstall.</p>
                     )}
                   </div>
                 </div>
@@ -376,23 +385,25 @@ function ConnectedSetup({
         </div>
         {details && (
           <div className={panel}>
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               <p className="font-medium">
-                {device.device.split(":")[0]} · {device.os} · Agent Plugins {device.version}
+                {device.device.split(":")[0]} · {device.os} · v{device.version}
               </p>
-              <p className="text-muted-foreground">
-                Sync runs every 15 minutes.{" "}
+              <p className="text-xs text-muted-foreground">
+                Syncs every 15 min
                 {device.lastSeenAt && status !== "Unknown" && (
                   <>
-                    Last report <DateTime value={device.lastSeenAt} />
+                    {" "}
+                    · Last report <DateTime value={device.lastSeenAt} />
                   </>
                 )}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <CopyButton label="Copy for support" value={report} />
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyButton label="Copy diagnostics" text="Copy diagnostics" size="sm" value={report} />
               {modern && (
                 <Button
+                  size="sm"
                   variant="destructive"
                   disabled={!!pending}
                   onClick={() => manage("remove", "agent-plugins", "Agent Plugins")}
@@ -405,11 +416,10 @@ function ConnectedSetup({
         )}
         {delayed && modern && (
           <div className={cn(panel, "border-destructive/30")}>
-            <p>
-              <strong>Sync is overdue.</strong> These are your last known settings. Reconnect to
-              make changes.
+            <p className="text-sm">
+              <strong>Sync overdue</strong> — showing last known settings.
             </p>
-            <Button onClick={() => manage("reconnect", "agent-plugins", "Agent Plugins")}>
+            <Button size="sm" onClick={() => manage("reconnect", "agent-plugins", "Agent Plugins")}>
               Reconnect
             </Button>
           </div>
@@ -503,13 +513,13 @@ function ConnectedSetup({
             </div>
           )}
           {shared.length > 0 && (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {shared.length > 1
                 ? new Intl.ListFormat("en", { type: "conjunction" }).format(
                     shared.map(formatAgentName),
                   ) + " share a skills folder."
                 : agentList(shared) +
-                  " uses the shared skills folder. Other agents can also find skills there."}
+                  " uses the shared skills folder. Other compatible agents can also see skills there."}
               {shared.length > 1 && " Turning off a connection won’t hide shared skills."}
             </p>
           )}

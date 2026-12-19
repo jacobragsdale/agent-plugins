@@ -1,6 +1,8 @@
 import {
+  AlertTriangleIcon,
   Button,
   CheckCircle2Icon,
+  CheckIcon,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -8,6 +10,7 @@ import {
   DialogTitle,
   Input,
   Label,
+  MinusIcon,
   Skeleton,
   toast,
 } from "@basis/ui";
@@ -570,7 +573,7 @@ export function DeviceReviewProvider({
           <DialogContent className="flex max-h-dvh flex-col overflow-y-auto sm:max-w-lg">
             <DialogHeader className="shrink-0 wrap-anywhere">
               <DialogTitle>{title}</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="font-mono text-xs">
                 {setup
                   ? target.device.split(":")[0]
                   : target.id + " · " + target.device.split(":")[0]}
@@ -593,36 +596,52 @@ export function DeviceReviewProvider({
                       screen.review.draft.pendingSettings?.length,
                     )
                   }
-                  className="-mx-1 min-h-16 space-y-4 overflow-y-auto px-1 text-sm wrap-anywhere"
+                  className="-mx-1 min-h-12 space-y-4 overflow-y-auto px-1 text-sm wrap-anywhere"
                 >
-                  <div className="rounded-lg bg-muted p-4 text-sm">
-                    {setup ? (
-                      <SetupDescription action={target.action} preview={preview} apps={apps} />
-                    ) : removing ? (
-                      <>Uninstall {name} from this computer?</>
-                    ) : (
-                      <>
-                        Install {name} on this computer
+                  {setup ? (
+                    <SetupDescription action={target.action} preview={preview} apps={apps} />
+                  ) : removing ? (
+                    <p className="text-muted-foreground">
+                      Removes <strong className="font-medium text-foreground">{name}</strong>
+                      {apps ? (
+                        <>
+                          {" "}
+                          from <strong className="font-medium text-foreground">{apps}</strong>
+                        </>
+                      ) : (
+                        " from this computer"
+                      )}
+                      .
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <p className="text-muted-foreground">
+                        Installs <strong className="font-medium text-foreground">{name}</strong>
                         {apps && (
                           <>
                             {" "}
-                            for <strong>{apps}</strong>
+                            for <strong className="font-medium text-foreground">{apps}</strong>
                           </>
                         )}
                         .
-                        {preview.sharedSkills === true && (
-                          <p className="mt-2">
-                            Other agents can also find skills in the shared folder.
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {Array.from(new Set(preview.risks)).map((risk) => (
-                    <p key={risk} className="text-sm whitespace-pre-line wrap-anywhere">
-                      {risk}
-                    </p>
-                  ))}
+                      </p>
+                      {preview.sharedSkills === true && (
+                        <p className="text-xs text-muted-foreground">
+                          Uses the shared folder, so other compatible agents can see skills here
+                          too.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {preview.risks && preview.risks.length > 0 && (
+                    <ul className="space-y-1.5 rounded-lg border border-edge/80 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                      {Array.from(new Set(preview.risks)).map((risk) => (
+                        <li key={risk} className="whitespace-pre-line wrap-anywhere">
+                          {risk}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {preview === screen.review.draft && (
                     <ReviewPlaceholders draft={screen.review.draft} />
                   )}
@@ -872,7 +891,7 @@ function setupSuccess(target: Target) {
     case "reconnect":
       return "This computer has checked in.";
     case "allow":
-      return "Try " + target.name + " in a new chat.";
+      return target.name + " tools are now active in chat.";
     default:
       return target.name + " no longer has connector access. The plugin stays installed.";
   }
@@ -890,47 +909,129 @@ function SetupDescription({
   const agent = formatAgentName(preview.id.split("@").at(-1) ?? "");
   switch (action) {
     case "scan":
-      return <p>Look for supported agents on this computer.</p>;
+      return <p className="text-muted-foreground">Scans this computer for supported AI agents.</p>;
     case "enable":
-      return <p>Connect {agent} to the marketplace on this computer.</p>;
-    case "remove":
       return (
-        <div className="space-y-2">
-          <p>
-            This removes Agent Plugins, its automatic sync task, local settings and{" "}
-            {preview.count ?? "all"} managed {preview.count === 1 ? "plugin" : "plugins"} from this
-            computer.
-          </p>
-          <p>
-            It disconnects {apps || "your AI agents"}. Your agents, personal files, saved
-            environment variables and marketplace account stay in place.
-          </p>
-          <p>
-            Close {apps || "your AI agents"} before continuing. To reconnect later, reinstall Agent
-            Plugins.
-          </p>
+        <p className="text-muted-foreground">
+          Connects <strong className="font-medium text-foreground">{agent}</strong> to the
+          marketplace.
+        </p>
+      );
+    case "remove": {
+      const targetApps = apps || "your AI agents";
+      const pluginCount = preview.count;
+      return (
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Removes
+            </p>
+            <ul className="space-y-1.5 text-sm">
+              <li className="flex items-start gap-2">
+                <MinusIcon
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-destructive"
+                />
+                <span>Agent Plugins helper, background sync, and local settings</span>
+              </li>
+              {pluginCount !== 0 && (
+                <li className="flex items-start gap-2">
+                  <MinusIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-destructive"
+                  />
+                  <span>
+                    {pluginCount === undefined
+                      ? "All managed plugins"
+                      : `${String(pluginCount)} managed ${pluginCount === 1 ? "plugin" : "plugins"}`}
+                  </span>
+                </li>
+              )}
+              <li className="flex items-start gap-2">
+                <MinusIcon
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-destructive"
+                />
+                <span>
+                  Marketplace connection from{" "}
+                  <strong className="font-medium text-foreground">{targetApps}</strong>
+                </span>
+              </li>
+            </ul>
+          </div>
+
+          <div className="space-y-2 border-t border-border/60 pt-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Stays untouched
+            </p>
+            <ul className="space-y-1.5 text-sm text-muted-foreground">
+              <li className="flex items-start gap-2">
+                <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success" />
+                <span>{targetApps}, personal files, environment variables, and your account</span>
+              </li>
+            </ul>
+          </div>
+
+          <div className="flex items-center gap-2 rounded-lg border border-warning/35 bg-warning/8 px-3 py-2 text-xs text-foreground">
+            <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0 text-warning" />
+            <span>Close {targetApps} before continuing. You can reinstall anytime.</span>
+          </div>
         </div>
       );
+    }
     case "disable":
     case "switch":
       return (
-        <p>
-          {action === "switch" ? "This replaces " + apps + ". " : ""}Managed connections will be
-          removed from the agent you turn off. Skills in shared folders may still appear there.
-        </p>
+        <div className="space-y-1.5">
+          <p className="text-muted-foreground">
+            {action === "switch" ? (
+              <>
+                Replaces <strong className="font-medium text-foreground">{apps}</strong> with{" "}
+                <strong className="font-medium text-foreground">{agent}</strong>.
+              </>
+            ) : (
+              <>
+                Disconnects <strong className="font-medium text-foreground">{agent}</strong> from
+                the marketplace.
+              </>
+            )}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Managed connections are removed from the disconnected agent. Shared skills may still
+            appear there.
+          </p>
+        </div>
       );
     case "allow":
       return (
-        <p>
-          Allow {agent} to use the plugin’s connectors with your account. Review the connection
-          details below.
+        <p className="text-muted-foreground">
+          Allows <strong className="font-medium text-foreground">{agent}</strong> to use these
+          connectors with your account.
         </p>
       );
     case "revoke":
-      return <p>Remove this plugin’s connectors from {agent}. The plugin stays installed.</p>;
+      return (
+        <div className="space-y-1.5">
+          <p className="text-muted-foreground">
+            Removes connector access from{" "}
+            <strong className="font-medium text-foreground">{agent}</strong>.
+          </p>
+          <p className="text-xs text-muted-foreground">The plugin stays installed.</p>
+        </div>
+      );
     case "repair":
-      return <p>Restore the marketplace connection in {agent} and refresh plugin settings.</p>;
+      return (
+        <p className="text-muted-foreground">
+          Restores marketplace settings for{" "}
+          <strong className="font-medium text-foreground">{agent}</strong>.
+        </p>
+      );
     default:
-      return <p>Restore automatic sync and reconnect {apps} on this computer.</p>;
+      return (
+        <p className="text-muted-foreground">
+          Restores automatic sync and reconnects{" "}
+          <strong className="font-medium text-foreground">{apps || "this computer"}</strong>.
+        </p>
+      );
   }
 }

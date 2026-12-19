@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 import { keys } from "#api/client.ts";
 import type { Me } from "#api/client.ts";
-import { DeviceReviewProvider } from "#components/device-review.tsx";
+import { DeviceReviewProvider, useReview } from "#components/device-review.tsx";
 import { QualityTierBadge } from "#components/package-card.tsx";
 import {
   InstallAction,
@@ -647,6 +647,50 @@ describe("external action tracker & bundle installs", () => {
     expect(readPendingTarget()?.id).toBe("official/sql");
     unmount();
     expect(readPendingTarget()).toBeNull();
+  });
+
+  it("renders a structured Removes / Stays untouched layout for Uninstall Agent Plugins", () => {
+    const device = {
+      device: "DESKTOP-QD3AGCK:windows",
+      version: "2.3.6",
+      agents: ["cursor"],
+      installed: ["official/sql-migration-review"],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    function Trigger() {
+      const review = useReview(device);
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            review?.({
+              action: "remove",
+              kind: "setup",
+              id: "agent-plugins",
+              name: "Agent Plugins",
+            })
+          }
+        >
+          Uninstall Agent Plugins
+        </button>
+      );
+    }
+    renderWithMe(
+      { ...makeMe(["official/sql-migration-review"]), app: device, devices: [device] },
+      <DeviceReviewProvider path="/installed">
+        <Trigger />
+      </DeviceReviewProvider>,
+    );
+    act(() => screen.getByRole("button", { name: "Uninstall Agent Plugins" }).click());
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Removes");
+    expect(dialog.textContent).toContain("1 managed plugin");
+    expect(dialog.textContent).toContain("Stays untouched");
+    expect(dialog.textContent).toContain("Close Cursor before continuing");
+    act(() => within(dialog).getByRole("button", { name: "Cancel" }).click());
   });
 
   it("dispatches Cmd+K on Apple platforms and Ctrl+K elsewhere for Quick search", () => {
