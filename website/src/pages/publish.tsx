@@ -1,6 +1,8 @@
 import { connectedAgents, agentList } from "#agent-choices.ts";
 import {
   Button,
+  CheckIcon,
+  CopyButton,
   fieldErrors,
   isApiError,
   Card,
@@ -33,6 +35,7 @@ import {
 import type { Visibility, Me } from "#api/client.ts";
 import { primaryDevice } from "#components/setup-banner.tsx";
 import { RefreshButton } from "#components/feedback.tsx";
+import { SlashCommandPill } from "#components/plugin-usage.tsx";
 
 function publishError(error: unknown): string {
   if (isApiError(error)) {
@@ -46,58 +49,66 @@ function publishError(error: unknown): string {
 
 function AgentDraft({ me }: { readonly me: Me }): ReactElement {
   const apps = connectedAgents(primaryDevice(me));
-  const app = agentList(apps, "disjunction") || "your AI agent";
+  const app = agentList(apps, "disjunction");
   const prompt =
     "Help me turn the workflow we just finished into a reusable skill with agent-plugins. Check for existing plugins first. Draft and validate it locally, remove sensitive details, and show me the files and who would have access. Ask before uploading a preview and get my approval before publishing. If the team manages it in Git, prepare a pull request instead.";
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-    } catch {
-      toast.add({
-        title: "Clipboard unavailable. Select the prompt and copy it manually.",
-        type: "warning",
-      });
-    }
-  }
+
   return (
     <div className="space-y-5">
       <Card>
         <CardContent>
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold">Turn a conversation into a skill</h2>
-            <p className="text-sm text-muted-foreground">
-              Paste this into the conversation in {app} where you worked through the task.
-            </p>
-            <blockquote className="rounded-lg border-l-2 border-primary bg-primary/5 p-4 text-sm leading-relaxed">
-              {prompt}
-            </blockquote>
-            <div className="flex flex-wrap items-center gap-3">
-              <Button onClick={() => void copy()}>
-                {copied
-                  ? "Copy again"
-                  : apps.length === 1
-                    ? "Copy prompt for " + app
-                    : "Copy prompt"}
-              </Button>
-              <output className="text-sm text-success">
-                {copied ? `Copied. Paste into your conversation in ${app}.` : ""}
-              </output>
-              {!apps.length && (
-                <TextLink render={<Link to="/installed" />}>Connect an agent</TextLink>
-              )}
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold">Turn a conversation into a skill</h2>
+              <p className="text-sm text-muted-foreground">
+                {app
+                  ? `In the ${app} chat where you worked through the task, run:`
+                  : "Connect an AI agent to get the built-in /publish command."}
+              </p>
             </div>
+
+            {app ? (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <SlashCommandPill command="/publish" />
+                <span className="text-xs text-muted-foreground">Bundled with Agent Plugins</span>
+              </div>
+            ) : (
+              <div>
+                <TextLink render={<Link to="/installed" />}>Connect an agent in My setup</TextLink>
+              </div>
+            )}
+
+            <ul className="space-y-1.5 border-t border-border/60 pt-3 text-sm text-muted-foreground">
+              <li className="flex items-start gap-2">
+                <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Drafts and validates the skill locally while scrubbing sensitive details</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Previews the files and who will have access before uploading</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Asks for your approval to publish, or prepares a PR for Git-managed teams</span>
+              </li>
+            </ul>
+
+            <details className="border-t border-border/60 pt-3 text-sm">
+              <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
+                Prefer a standalone prompt instead of /publish?
+              </summary>
+              <div className="mt-2.5 flex items-start justify-between gap-3 text-xs leading-relaxed text-muted-foreground">
+                <p className="min-w-0 flex-1">{prompt}</p>
+                <CopyButton value={prompt} label="Copy standalone prompt" size="sm" />
+              </div>
+            </details>
           </div>
         </CardContent>
       </Card>
-      <section className="space-y-2 px-1 text-sm text-muted-foreground">
-        <h2 className="font-semibold text-foreground">Publishing from Git?</h2>
-        <p>
-          Update the source in a pull request. Team owners can connect a repository in Git &amp; CI.{" "}
-          <TextLink render={<Link to="/teams" />}>Manage teams</TextLink>
-        </p>
-      </section>
+      <p className="px-1 text-sm text-muted-foreground">
+        Publishing from Git? Open a pull request in your team’s repo, or connect a repository under{" "}
+        <TextLink render={<Link to="/teams" />}>Teams → Git &amp; CI</TextLink>.
+      </p>
     </div>
   );
 }

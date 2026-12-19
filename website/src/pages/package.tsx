@@ -11,7 +11,6 @@ import {
   CardHeader,
   CardTitle,
   CheckIcon,
-  CopyButton,
   DateTime,
   ExternalLinkIcon,
   Page,
@@ -45,7 +44,7 @@ import type { Provenance } from "#api/client.ts";
 import { hasSkill, isMcpServer, isMixedPackage, qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
 import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
-import { PluginUsage } from "#components/plugin-usage.tsx";
+import { PluginUsage, SlashCommandPill } from "#components/plugin-usage.tsx";
 import {
   allInstalledIds,
   deviceDisplayLabel,
@@ -183,9 +182,6 @@ export function PackagePage({
     null;
   const canPublish = detail.owned || Boolean(me?.admin);
   const canManage = detail.canManage ?? canManageNamespace(me, ns);
-  const editPrompt = detail.managedByGit
-    ? `Open ${detail.id} from ${detail.provenance?.sourceRepoUrl ?? "its Git repository"} (branch ${detail.provenance?.sourceBranch ?? "main"}), review its source and listing, validate locally with \`agent-plugins validate --audience shared --json\`, and prepare a PR.`
-    : `Use the publish skill to inspect or update ${detail.id} (${detail.name}). Validate locally with \`agent-plugins validate --audience shared --json\` before requesting any preview.`;
   const gitCommitUrl = detail.managedByGit ? buildGitBrowseUrl(detail.provenance, "commit") : null;
   const gitBranchUrl = detail.managedByGit ? buildGitBrowseUrl(detail.provenance, "branch") : null;
   const sideEffects = detail.listing?.sideEffects ?? detail.sideEffects ?? [];
@@ -426,11 +422,21 @@ export function PackagePage({
               <div className="space-y-3 text-sm leading-relaxed text-muted-foreground">
                 <p>{detail.description}</p>
                 {detail.components.length > 0 && (
-                  <ul className="list-disc space-y-1.5 pl-5">
+                  <ul className="space-y-1.5">
                     {detail.components.map((component) => (
-                      <li key={`${component.kind}:${component.name}`}>
-                        <span className="font-medium text-foreground">{component.name}</span>
-                        {component.description && ` — ${component.description}`}
+                      <li
+                        key={`${component.kind}:${component.name}`}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <Badge variant="secondary" className="text-[11px]">
+                          {component.kind === "skill" ? "Skill" : "MCP server"}
+                        </Badge>
+                        <span className="font-mono text-xs font-medium text-foreground">
+                          {component.name}
+                        </span>
+                        {component.description && (
+                          <span className="text-muted-foreground">— {component.description}</span>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -577,34 +583,45 @@ export function PackagePage({
           {(signIns.length > 0 || requirements.length > 0) && (
             <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
               <h2 className="text-base font-semibold">What you’ll need</h2>
-              {signIns.map((signIn) => (
-                <p key={signIn}>This plugin uses {signIn}.</p>
-              ))}
-              {requirements.map((field, index) => (
-                <p key={index} className="wrap-anywhere">
-                  {field.description || field.name}
-                  {!field.required && " (optional)"}
-                  {field.helpUrl && (
-                    <a
-                      href={field.helpUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="ml-2 inline-flex items-center gap-1 text-primary underline"
-                    >
-                      Get key <ExternalLinkIcon className="size-3" />
-                    </a>
-                  )}
-                </p>
-              ))}
+              <ul className="space-y-2 text-muted-foreground">
+                {signIns.map((signIn) => (
+                  <li key={signIn} className="flex items-start gap-2">
+                    <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                    <span>Sign-in with {signIn}</span>
+                  </li>
+                ))}
+                {requirements.map((field, index) => (
+                  <li key={index} className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
+                    <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+                    <span>
+                      {field.description || field.name}
+                      {!field.required && " (optional)"}
+                    </span>
+                    {field.helpUrl && (
+                      <a
+                        href={field.helpUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                      >
+                        Get key <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ul>
               {installed && !upgrade && requirements.some((field) => field.required) && (
-                <ButtonLink
-                  variant="outline"
-                  render={
-                    <a onClick={openingHelper} href={`agent-plugins://configure/${detail.id}`} />
-                  }
-                >
-                  Check local settings
-                </ButtonLink>
+                <div className="pt-1">
+                  <ButtonLink
+                    size="sm"
+                    variant="outline"
+                    render={
+                      <a onClick={openingHelper} href={`agent-plugins://configure/${detail.id}`} />
+                    }
+                  >
+                    Check local settings
+                  </ButtonLink>
+                </div>
               )}
             </section>
           )}
@@ -792,11 +809,11 @@ export function PackagePage({
                 )}
 
                 {(canPublish || canManage) && (
-                  <div className="flex flex-col gap-1.5 border-t border-border/60 pt-3">
+                  <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
                     {canPublish && (
-                      <div className="flex items-center justify-between gap-2 text-sm">
-                        Update with your assistant
-                        <CopyButton value={editPrompt} label="Copy update prompt" />
+                      <div className="space-y-1.5">
+                        <span className="block text-muted-foreground">Update in chat</span>
+                        <SlashCommandPill command={`/publish update ${detail.id}`} />
                       </div>
                     )}
                     {canManage && detail.managedByGit && (

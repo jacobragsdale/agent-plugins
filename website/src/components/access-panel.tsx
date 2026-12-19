@@ -139,8 +139,8 @@ export function AccessPanel({
             </div>
             <p className="text-xs text-muted-foreground">
               {restricted
-                ? "Only members of the allowed AD/Entra security groups, teams, or people below can see and install this package."
-                : "Anyone signed in at the company can discover and install this package."}
+                ? "Limited to allowed groups, teams, and people."
+                : "Visible to everyone at the company."}
             </p>
             {rule && (rule.groups.length > 0 || rule.teams.length > 0 || rule.users.length > 0) && (
               <div className="space-y-2 border-t border-border/60 pt-2 text-xs">
