@@ -1,12 +1,12 @@
 # Agent Plugins
 
-Agent Plugins is an internal marketplace for the AI apps people use at work. Skills teach an assistant a process. MCP servers connect it to tools and data.
+Agent Plugins is an internal marketplace for the AI agents people use at work. Skills teach an assistant a process. MCP servers connect it to tools and data.
 
 ## Get started
 
 1. Search **Discover** by task, tool, or team. Open a plugin to see what it does and what access it needs.
-2. Select **Install**. On first use, download Agent Plugins, open it, choose your AI apps, and select **Connect apps**. On Linux, extract the archive before opening the app.
-3. Return to the marketplace, review the installation on your computer, and confirm it. Restart your AI app and try the suggested prompt in a new chat.
+2. Select **Install**. On first use, download Agent Plugins, open it, choose your AI agents, and select **Connect Cursor** if Cursor is your only selection. With multiple selections, the button shows the number of agents.
+3. Review and confirm the installation in Agent Plugins. The marketplace updates automatically. Try the suggested prompt in a new chat in a connected agent.
 
 **My setup** shows all connected devices and environments (such as Windows VDI and WSL) reported for your account in the last 30 days. Setup also schedules periodic background sync every 15 minutes so installed skills stay current automatically. If you’re using a different workstation, select **Set up another computer**.
 
@@ -25,14 +25,14 @@ A package is the atomic, versioned unit: usually one skill or one MCP server, or
 | Problem                                         | Without a marketplace                                                                                                                                                | With Agent Plugins                                                                                                                                                                                   |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Good skills stay with the person who wrote them | They live in one home folder, a wiki page, or a chat thread, and the copies drift apart.                                                                             | A skill is published once, found by ranked search (with stemming, typo tolerance, and quality tiers) in the portal, CLI, and `mcp-marketplace`, and kept identical on every machine that installed it. |
-| Every AI app stores them differently            | Nine apps read skills from two folders and MCP servers from eight settings files in JSON, JSONC, and TOML, each with its own spelling. Many users aren't developers. | The helper and CLI write each AI app's own format in one transaction and record what they own.                                                                                                          |
+| Every AI agent stores them differently            | Nine agents read skills from two folders and MCP servers from eight settings files in JSON, JSONC, and TOML, each with its own spelling. Many users aren't developers. | The helper and CLI write each AI agent's own format in one transaction and record what they own.                                                                                                          |
 | MCP servers run code with employees' access     | Nobody knows who runs what, and a bad one can't be recalled.                                                                                                         | Each MCP server version is placed in a trust tier, an admin approves the riskier ones before they reach everyone, each person approves what installs, and an owner can remove it from every machine. |
 | API keys end up in config files                 | Keys get pasted into settings files that are then shared.                                                                                                            | Publishing refuses anything that looks like a credential, locally and again on the server. Internal remote servers sign in with the user's Windows or Entra identity, so there is no key.            |
-| Nobody can see adoption                         | License counts show who has a seat, not who uses AI or which help is worth having.                                                                                   | Active users, installs per package and AI app, and real MCP tool-call counts, error rates, and latency.                                                                                              |
+| Nobody can see adoption                         | License counts show who has a seat, not who uses AI or which help is worth having.                                                                                   | Active users, installs per package and AI agent, and real MCP tool-call counts, error rates, and latency.                                                                                              |
 
-## Supported AI apps
+## Supported AI agents
 
-| Tier      | App                              | Skills                                                                                                      | MCP servers                                                                                                    |
+| Tier      | Agent                              | Skills                                                                                                      | MCP servers                                                                                                    |
 | --------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | 1         | Claude Desktop and Claude Cowork | Exported as a Cowork plugin `.zip` (`.claude-plugin/plugin.json` + `skills/`), through the CLI | `claude_desktop_config.json` (via `agent-plugins mcp-bridge`)                                                  |
 | 1         | Cursor                           | `~/.agents/skills`                                                                                          | `~/.cursor/mcp.json` (via `agent-plugins mcp-bridge`)                                                          |
@@ -43,7 +43,11 @@ A package is the atomic, versioned unit: usually one skill or one MCP server, or
 | Long tail | pi                               | `~/.agents/skills`                                                                                          | None: pi doesn't use MCP servers                                                                               |
 | Long tail | Codex, and ChatGPT's Codex mode  | `~/.agents/skills`                                                                                          | `~/.codex/config.toml` (via `agent-plugins mcp-bridge`)                                                        |
 
-Tier 1 apps lead every list and compatibility matrix and are verified before each release. Long-tail apps keep working through the same adapters on a best-effort basis.
+Setup lists only detected agents. If both Cursor and Grok Build are detected, setup offers one connection and prefers an existing selection. The table lists their separate configuration paths.
+
+Skills installed in `~/.agents/skills` are shared. Other agents that read that folder can discover a skill even when their marketplace connection is off. Connector permissions are managed separately.
+
+Tier 1 agents lead every list and compatibility matrix and are verified before each release. Long-tail agents keep working through the same adapters on a best-effort basis.
 
 ## How it works
 
@@ -55,7 +59,7 @@ config:
 ---
 flowchart TB
   accTitle: Agent Plugins components
-  accDescr: The company runs one marketplace server container, which keeps its index in PostgreSQL, stores every published version in Artifact Keeper, and accepts Windows sign-in through Active Directory, Entra ID tokens from pipelines, and scoped team tokens. Workstations use the local helper, which install skills and MCP settings into the AI apps there. Containers, sandbox VMs, and CI runners download the static Linux CLI from the server and sign in with a token. Dashed borders mark what a company usually runs already.
+  accDescr: The company runs one marketplace server container, which keeps its index in PostgreSQL, stores every published version in Artifact Keeper, and accepts Windows sign-in through Active Directory, Entra ID tokens from pipelines, and scoped team tokens. Workstations use the local helper, which install skills and MCP settings into the AI agents there. Containers, sandbox VMs, and CI runners download the static Linux CLI from the server and sign in with a token. Dashed borders mark what a company usually runs already.
 
   subgraph infra["Company infrastructure"]
     db[("PostgreSQL<br/>index, teams, usage")]
@@ -67,7 +71,7 @@ flowchart TB
   subgraph pc["Each employee's Windows PC"]
     browser["Web portal"]
     app["Agent Plugins helper"]
-    ai["AI apps: Claude Desktop and Cowork,<br/>Cursor, Grok Build, GitHub Copilot, …"]
+    ai["AI agents: Claude Desktop and Cowork,<br/>Cursor, Grok Build, GitHub Copilot, …"]
   end
 
   subgraph linux["Containers, sandbox VMs, CI, WSL"]
@@ -96,7 +100,7 @@ A client downloads a package only to install or update it: `GET /api/v2/packages
 
 An installed skill is desired state. When someone edits a file inside a managed skill folder, the next sync puts the published version back, after copying the edited folder to `~/.agents/.agent-plugins-backups`. To change a skill, its owners publish a new version. A folder Agent Plugins did not install is never overwritten silently: installing over it needs an explicit replace, which backs it up first.
 
-Installs are transactional. The helper and CLI plan a package against every detected AI app, stage every file and settings change, write a recovery journal, and then apply them together; an error rolls the whole change back. Settings files are edited through their syntax tree, so other entries keep their order, formatting, and comments.
+Installs are transactional. The helper and CLI plan a package against every detected AI agent, stage every file and settings change, write a recovery journal, and then apply them together; an error rolls the whole change back. Settings files are edited through their syntax tree, so other entries keep their order, formatting, and comments.
 
 ### MCP trust tiers
 
@@ -133,14 +137,14 @@ RUN --mount=type=secret,id=agent_plugins_token \
 | Credential scan           | The CLI and the server refuse credential files, private keys, token-shaped strings, and literal secrets in an MCP server's settings.                                                                                         |
 | One validator             | The CLI and the server check packages with the same Rust code; the server runs it once per upload.                                                                                                                           |
 | MCP review                | Trust tiers and per-version approval, above.                                                                                                                                                                                 |
-| Corporate sign-in for MCP | `mcp-bridge` attaches Windows Kerberos or an Entra token only to HTTPS hosts in the IT allowlist (`HKLM\Software\Policies\AgentPlugins\AllowedAuthDomains`), and never writes a secret into an AI app's config.              |
+| Corporate sign-in for MCP | `mcp-bridge` attaches Windows Kerberos or an Entra token only to HTTPS hosts in the IT allowlist (`HKLM\Software\Policies\AgentPlugins\AllowedAuthDomains`), and never writes a secret into an AI agent's config.              |
 | Kill switch               | **Revoke** removes a package from every machine at its next sync. **Yank** withdraws one version. **Deprecate** hides a package from search and points to its replacement without breaking anyone.                           |
 | Git ownership             | A package published from Git refuses edits from the portal (`409`) until an owner detaches it, so CI never overwrites a portal edit by surprise.                                                                             |
-| No package code runs      | Agent Plugins writes files and settings; it never runs package content. The AI app runs a skill's scripts or starts an MCP server. `mcp-bridge` is Agent Plugins' own signed binary forwarding JSON-RPC.                     |
+| No package code runs      | Agent Plugins writes files and settings; it never runs package content. The AI agent runs a skill's scripts or starts an MCP server. `mcp-bridge` is Agent Plugins' own signed binary forwarding JSON-RPC.                     |
 
 ## Telemetry
 
-Clients report install, update, and uninstall events and a heartbeat with the AI apps present and the environment (`windows-vdi`, `wsl`, `linux-container`, plain `windows` or `linux`). `mcp-bridge` adds daily `mcp_usage` rollups per server, tool name, and calling AI app: call counts, error classes (`auth_401`, `forbidden_403`, `timeout`, `http_5xx`, `rpc_error`, `proxy_error`), and latency percentiles. Nothing captures prompts, tool arguments, tool output, code, or file paths.
+Clients report install, update, and uninstall events and a heartbeat with the AI agents present and the environment (`windows-vdi`, `wsl`, `linux-container`, plain `windows` or `linux`). `mcp-bridge` adds daily `mcp_usage` rollups per server, tool name, and calling AI agent: call counts, error classes (`auth_401`, `forbidden_403`, `timeout`, `http_5xx`, `rpc_error`, `proxy_error`), and latency percentiles. Nothing captures prompts, tool arguments, tool output, code, or file paths.
 
 
 ## What a rollout takes

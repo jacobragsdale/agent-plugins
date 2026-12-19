@@ -14,7 +14,16 @@ export interface TeamMembership {
   readonly owner: boolean;
 }
 
+export interface SetupReport {
+  readonly detected: readonly string[];
+  readonly repair: readonly string[];
+  readonly packages: Readonly<
+    Record<string, { readonly apps: readonly string[]; readonly connectors: readonly string[] }>
+  >;
+}
+
 export interface ConnectedApp {
+  readonly setup?: SetupReport | null;
   readonly os?: string | null;
   readonly version?: string | null;
   readonly environment?: string | null;
@@ -47,10 +56,54 @@ export interface Publisher {
 }
 
 export interface ComponentFact {
+  readonly id?: string | null;
   readonly kind: string;
   readonly name: string;
   readonly description?: string | null;
   readonly transport?: string | null;
+  readonly summary?: string | null;
+  readonly category?: string | null;
+  readonly capabilities?: readonly string[];
+  readonly systems?: readonly string[];
+  readonly roles?: readonly string[];
+  readonly aliases?: readonly string[];
+  readonly sideEffects?: readonly string[];
+  readonly invocation?: string | null;
+  readonly prerequisites?: readonly string[];
+  readonly dependencies?: readonly string[];
+}
+
+export interface Provenance {
+  readonly sourceRepoUrl?: string | null;
+  readonly sourceBranch?: string | null;
+  readonly sourcePath?: string | null;
+  readonly sourceCommit?: string | null;
+  readonly sourceRoot?: string | null;
+  readonly runUrl?: string | null;
+  readonly provenanceMode?: string | null;
+  readonly managedByGit?: boolean;
+}
+
+export interface MatchedTerm {
+  readonly field: string;
+  readonly term: string;
+}
+
+export interface AlternativeMatch {
+  readonly id: string;
+  readonly score: number;
+}
+
+export interface ApprovalRecord {
+  readonly id: number;
+  readonly version: string;
+  readonly listingRevision: number;
+  readonly scope: string;
+  readonly decision: string;
+  readonly reviewer: string;
+  readonly evidence?: string | null;
+  readonly createdAt: string;
+  readonly expiresAt?: string | null;
 }
 
 export interface EnvFact {
@@ -99,7 +152,23 @@ export interface CatalogPackage {
   readonly qualityTier?: QualityTier;
   readonly officialOverride?: boolean;
   readonly teamVerified?: boolean;
+  readonly directoryLinked?: boolean;
   readonly peerUsersInDepartment?: number | null;
+  readonly provenance?: Provenance | null;
+  readonly summary?: string | null;
+  readonly category?: string | null;
+  readonly capabilities?: readonly string[];
+  readonly systems?: readonly string[];
+  readonly roles?: readonly string[];
+  readonly aliases?: readonly string[];
+  readonly sideEffects?: readonly string[];
+  readonly listingRevision?: number;
+  readonly contentDigest?: string | null;
+  readonly listingDigest?: string | null;
+  readonly deprecated?: {
+    readonly replacedBy?: string | null;
+    readonly message?: string | null;
+  } | null;
 }
 
 export interface CatalogBundle {
@@ -134,6 +203,10 @@ export interface SearchResultItem {
   readonly package: CatalogPackage;
   readonly score: number;
   readonly reason: string;
+  readonly winningComponent?: string | null;
+  readonly matchedTerms?: readonly MatchedTerm[];
+  readonly closestAlternative?: AlternativeMatch | null;
+  readonly abstain?: boolean;
 }
 
 export interface SearchCountsByKind {
@@ -266,6 +339,8 @@ export interface PublicReview {
   readonly trustTier?: string | null;
   readonly audience: string;
   readonly installedBase: number;
+  readonly sideEffects?: readonly string[];
+  readonly contradictions?: readonly string[];
 }
 
 export interface ReviewRequest {
@@ -285,6 +360,8 @@ export interface VersionInfo {
   readonly changelog?: string | null;
   readonly trustTier?: string | null;
   readonly purged: boolean;
+  readonly listingRevision?: number;
+  readonly provenance?: Provenance | null;
 }
 
 export interface PackageDetail extends Omit<
@@ -298,17 +375,32 @@ export interface PackageDetail extends Omit<
   readonly readme?: string | null;
   readonly lane: string;
   readonly owned: boolean;
+  readonly canManage?: boolean;
   readonly managedByGit: boolean;
   readonly visibility: Visibility;
   readonly effective: Visibility;
   readonly revoked: boolean;
   readonly createdAt: string;
+  readonly listing?:
+    | (Pick<CatalogPackage, "summary" | "capabilities" | "systems" | "roles" | "sideEffects"> & {
+        readonly examples?: readonly string[];
+      })
+    | null;
+  readonly approvalRecords?: readonly ApprovalRecord[];
 }
 
 export interface ArchiveFileEntry {
   readonly path: string;
   readonly size: number;
 }
+
+export interface PackageBinaryFile {
+  readonly kind: "image" | "binary";
+  readonly blob: Blob;
+  readonly contentType: string;
+}
+
+export type PackageFileContent = string | PackageBinaryFile;
 
 export interface PersonRef {
   readonly account: string;
@@ -335,6 +427,8 @@ export interface TeamSummary {
   readonly visibility: Visibility;
   readonly role: string;
   readonly memberCount: number;
+  readonly directoryLinked?: boolean;
+  readonly verified?: boolean;
 }
 
 export interface TeamMember {
@@ -356,8 +450,62 @@ export interface TeamDetail {
   readonly displayName: string;
   readonly visibility: Visibility;
   readonly role: string;
+  readonly directoryLinked?: boolean;
+  readonly verified?: boolean;
+  readonly verifiedBy?: string | null;
+  readonly verifiedAt?: string | null;
+  readonly verificationNote?: string | null;
   readonly members: readonly TeamMember[];
   readonly groups: readonly TeamGroupBinding[];
+}
+
+export interface RepoBinding {
+  readonly id: number;
+  readonly namespace: string;
+  readonly repoUrl: string;
+  readonly protectedRef: string;
+  readonly sourceRoot: string;
+  readonly pipelineSubject?: string | null;
+  readonly defaultVisibility: string;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly revokedAt?: string | null;
+}
+
+export interface AdminTeamRow {
+  readonly namespace: string;
+  readonly displayName: string;
+  readonly directoryLinked: boolean;
+  readonly verified: boolean;
+  readonly verifiedBy?: string | null;
+  readonly verifiedAt?: string | null;
+  readonly verificationNote?: string | null;
+  readonly verificationExpiresAt?: string | null;
+}
+
+export interface AdminTaxonomySystem {
+  readonly id: string;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly owningTeam?: string | null;
+  readonly approvedGroups: readonly string[];
+  readonly updatedBy: string;
+  readonly updatedAt: string;
+}
+
+export interface AdminTaxonomyView {
+  readonly revision: string;
+  readonly categories: readonly string[];
+  readonly capabilities: readonly string[];
+  readonly roles: readonly string[];
+  readonly systems: readonly AdminTaxonomySystem[];
+}
+
+export interface DiscoveryPreferences {
+  readonly automatic: boolean;
+  readonly officialOnly: boolean;
+  readonly exclusions: readonly string[];
+  readonly revision: string;
 }
 
 export interface Directory {
@@ -371,6 +519,7 @@ export interface ApiTokenInfo {
   readonly prefix: string;
   readonly scope: string;
   readonly namespace: string;
+  readonly bindingId?: number | null;
   readonly createdBy?: string | null;
   readonly createdAt?: string | null;
   readonly expiresAt?: string | null;
@@ -399,14 +548,36 @@ export interface DownloadsManifest {
 
 const enc = encodeURIComponent;
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await apiFetch<ApiResponse<T>>(path);
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await apiFetch<ApiResponse<T>>(path, signal ? { signal } : undefined);
   return res.data;
 }
 
-async function getText(path: string): Promise<string> {
-  const res = await apiFetch<ApiResponse<string | undefined>>(path);
-  return typeof res.data === "string" ? res.data : "";
+export async function fetchPackageFile(
+  path: string,
+  signal?: AbortSignal,
+): Promise<PackageFileContent> {
+  const res = await apiFetch<ApiResponse<unknown>>(path, {
+    headers: { Accept: "application/octet-stream" },
+    ...(signal ? { signal } : {}),
+  });
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+  const disposition = (res.headers.get("content-disposition") ?? "").toLowerCase();
+  if (res.data instanceof Blob) {
+    if (contentType.startsWith("image/") && !disposition.includes("attachment")) {
+      return { kind: "image", blob: res.data, contentType };
+    }
+    if (
+      disposition.includes("attachment") ||
+      contentType.startsWith("application/octet-stream")
+    ) {
+      return { kind: "binary", blob: res.data, contentType };
+    }
+    return res.data.text();
+  }
+  if (typeof res.data === "string") return res.data;
+  if (res.data === undefined || res.data === null) return "";
+  return JSON.stringify(res.data, null, 2);
 }
 
 async function sendJson<T>(
@@ -429,6 +600,10 @@ async function sendJson<T>(
   return res.data;
 }
 
+export function deviceReview<T = unknown>(body: unknown): Promise<T> {
+  return sendJson<T>("/v2/device-review", "POST", body);
+}
+
 export const keys = {
   access: (ns: string, pkg?: string): readonly string[] =>
     pkg ? ["access", ns, pkg] : ["access", ns],
@@ -437,6 +612,9 @@ export const keys = {
   adminOverview: ["admin", "overview"] as const,
   adminPackages: (q: string) => ["admin", "packages", q] as const,
   adminReviews: ["admin", "reviews"] as const,
+  adminTaxonomy: ["admin", "taxonomy"] as const,
+  adminTeams: ["admin", "teams"] as const,
+  bindings: (ns: string) => ["bindings", ns] as const,
   bundle: (ns: string, bundleId: string) => ["bundle", ns, bundleId] as const,
   catalog: ["catalog"] as const,
   directory: ["directory"] as const,
@@ -446,6 +624,7 @@ export const keys = {
   files: (ns: string, pkg: string, ver: string) => ["files", ns, pkg, ver] as const,
   me: ["me"] as const,
   pkg: (ns: string, pkg: string) => ["package", ns, pkg] as const,
+  preferences: ["preferences"] as const,
   recommendations: ["recommendations"] as const,
   search: (params: SearchQueryParams) =>
     [
@@ -507,6 +686,15 @@ export async function loadSearchPages(
   return { ...first, results, nextOffset: null };
 }
 
+export function canManageNamespace(
+  me: Pick<Me, "admin" | "namespace" | "teams"> | undefined,
+  ns: string,
+): boolean {
+  if (!me) return false;
+  if (me.admin || ns === me.namespace) return true;
+  return me.teams.some((t) => t.namespace === ns && t.owner);
+}
+
 export function useSearch(params: SearchQueryParams, enabled = true) {
   const trimmed = params.q.trim();
   const normalized: SearchQueryParams = { ...params, q: trimmed };
@@ -522,7 +710,7 @@ export function useSearch(params: SearchQueryParams, enabled = true) {
       if (normalized.limit !== undefined) qs.set("limit", String(normalized.limit));
       return loadSearchPages((offset) => {
         qs.set("offset", String(offset));
-        return getJson<SearchResponse>(`/v2/search?${qs.toString()}`);
+        return getJson<SearchResponse>(`/v2/search?${qs.toString()}`, signal);
       }, signal);
     },
     queryKey: keys.search(normalized),
@@ -599,9 +787,10 @@ export function usePackageFile(
 ) {
   return useQuery({
     enabled: Boolean(version) && Boolean(filePath),
-    queryFn: () =>
-      getText(
+    queryFn: ({ signal }) =>
+      fetchPackageFile(
         `/v2/packages/${enc(ns)}/${enc(pkg)}/versions/${enc(version ?? "")}/file?path=${enc(filePath ?? "")}`,
+        signal,
       ),
     queryKey: keys.file(ns, pkg, version ?? "", filePath ?? ""),
   });
@@ -669,9 +858,20 @@ export function useSaveAccess(ns: string, pkg?: string) {
         qc.invalidateQueries({ queryKey: keys.catalog }),
         pkg ? qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }) : Promise.resolve(),
         qc.invalidateQueries({ queryKey: keys.team(ns) }),
+        qc.invalidateQueries({ queryKey: keys.teams }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
       ]);
     },
   });
+}
+
+interface PublishedVersion {
+  readonly version: string;
+  readonly approval: string;
+  readonly waitingForPublicReview: boolean;
+  readonly warnings?: readonly string[];
 }
 
 export async function publishPackageFiles(input: {
@@ -680,6 +880,7 @@ export async function publishPackageFiles(input: {
   readonly name?: string | undefined;
   readonly description?: string | undefined;
   readonly visibility?: Visibility | undefined;
+  readonly groups?: readonly string[] | undefined;
   readonly tags?: string | undefined;
   readonly version?: string | undefined;
   readonly changelog?: string | undefined;
@@ -687,7 +888,7 @@ export async function publishPackageFiles(input: {
   readonly files?:
     | readonly { readonly path: string; readonly content: Blob | string }[]
     | undefined;
-}): Promise<{ readonly version?: string }> {
+}): Promise<PublishedVersion> {
   const form = new FormData();
   if (input.archive) {
     form.append("archive", input.archive, input.archive.name);
@@ -704,10 +905,11 @@ export async function publishPackageFiles(input: {
   if (input.name) form.append("name", input.name);
   if (input.description) form.append("description", input.description);
   if (input.visibility) form.append("visibility", input.visibility);
+  if (input.groups?.length) form.append("groups", input.groups.join(","));
   if (input.tags) form.append("tags", input.tags);
   if (input.version) form.append("version", input.version);
   if (input.changelog) form.append("changelog", input.changelog);
-  const res = await apiFetch<ApiResponse<{ readonly version?: string }>>(
+  const res = await apiFetch<ApiResponse<PublishedVersion>>(
     `/v2/packages/${enc(input.ns)}/${enc(input.packageId)}/versions`,
     { body: form, method: "POST" },
   );
@@ -726,6 +928,9 @@ export function useYankVersion(ns: string, pkg: string) {
       await Promise.all([
         qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }),
         qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
       ]);
     },
   });
@@ -740,6 +945,9 @@ export function useRevokePackage(ns: string, pkg: string) {
       await Promise.all([
         qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }),
         qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
       ]);
     },
   });
@@ -750,7 +958,16 @@ export function useDeletePackage(ns: string, pkg: string) {
   return useMutation({
     mutationFn: () => sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}`, "DELETE"),
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: keys.catalog });
+      qc.removeQueries({ queryKey: keys.pkg(ns, pkg) });
+      qc.removeQueries({ queryKey: ["files", ns, pkg] });
+      qc.removeQueries({ queryKey: ["file", ns, pkg] });
+      qc.removeQueries({ queryKey: keys.access(ns, pkg) });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
+      ]);
     },
   });
 }
@@ -771,7 +988,18 @@ export function useCreateTeam() {
 
 export function useTeamMemberMutations(ns: string) {
   const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.team(ns) });
+  const refresh = () =>
+    Promise.all(
+      [
+        keys.team(ns),
+        keys.teams,
+        keys.me,
+        keys.catalog,
+        keys.recommendations,
+        ["search"],
+        keys.admin,
+      ].map((queryKey) => qc.invalidateQueries({ queryKey })),
+    );
   return {
     addOrUpdate: useMutation({
       mutationFn: (body: { account: string; role: string }) =>
@@ -788,7 +1016,18 @@ export function useTeamMemberMutations(ns: string) {
 
 export function useTeamGroupMutations(ns: string) {
   const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.team(ns) });
+  const refresh = () =>
+    Promise.all(
+      [
+        keys.team(ns),
+        keys.teams,
+        keys.me,
+        keys.catalog,
+        keys.recommendations,
+        ["search"],
+        keys.admin,
+      ].map((queryKey) => qc.invalidateQueries({ queryKey })),
+    );
   return {
     addOrUpdate: useMutation({
       mutationFn: (body: { group: string; role: string }) =>
@@ -808,8 +1047,11 @@ export function useTokenMutations(ns: string) {
   const refresh = () => qc.invalidateQueries({ queryKey: keys.tokens(ns) });
   return {
     create: useMutation({
-      mutationFn: (body: { name: string; scope: "publish" | "read" }) =>
-        sendJson<CreatedApiToken>("/v2/tokens", "POST", { ...body, namespace: ns }),
+      mutationFn: (body: {
+        name: string;
+        scope: "publish" | "read";
+        bindingId?: number | undefined;
+      }) => sendJson<CreatedApiToken>("/v2/tokens", "POST", { ...body, namespace: ns }),
       onSuccess: refresh,
     }),
     revoke: useMutation({
@@ -817,6 +1059,176 @@ export function useTokenMutations(ns: string) {
       onSuccess: refresh,
     }),
   };
+}
+
+export function useDetachGit(ns: string, pkg: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}/detach-git`, "POST"),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
+      ]);
+    },
+  });
+}
+
+export function useTeamBindings(ns: string, enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<readonly RepoBinding[]>(`/v2/teams/${enc(ns)}/bindings`),
+    queryKey: keys.bindings(ns),
+  });
+}
+
+export function useTeamBindingMutations(ns: string) {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: keys.bindings(ns) });
+  return {
+    create: useMutation({
+      mutationFn: (body: {
+        repoUrl: string;
+        protectedRef: string;
+        sourceRoot?: string | undefined;
+        pipelineSubject?: string | undefined;
+        defaultVisibility?: Visibility | undefined;
+      }) => sendJson<RepoBinding>(`/v2/teams/${enc(ns)}/bindings`, "POST", body),
+      onSuccess: refresh,
+    }),
+    revoke: useMutation({
+      mutationFn: (id: number) => sendJson(`/v2/teams/${enc(ns)}/bindings/${String(id)}`, "DELETE"),
+      onSuccess: refresh,
+    }),
+  };
+}
+
+export function useAdminTeams(enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<readonly AdminTeamRow[]>("/v2/admin/teams"),
+    queryKey: keys.adminTeams,
+  });
+}
+
+export function useVerifyTeam() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      ns,
+      verified,
+      note,
+    }: {
+      ns: string;
+      verified: boolean;
+      note?: string | undefined;
+    }) =>
+      verified
+        ? sendJson(`/v2/admin/teams/${enc(ns)}/verify`, "PUT", { note })
+        : sendJson(`/v2/admin/teams/${enc(ns)}/verify`, "DELETE"),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.admin }),
+        qc.invalidateQueries({ queryKey: keys.team(vars.ns) }),
+        qc.invalidateQueries({ queryKey: keys.teams }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+      ]);
+    },
+  });
+}
+
+export function useAdminTaxonomy(enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<AdminTaxonomyView>("/v2/admin/taxonomy"),
+    queryKey: keys.adminTaxonomy,
+  });
+}
+
+export function useUpsertTaxonomySystem() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      id: string;
+      name: string;
+      aliases: readonly string[];
+      owningTeam?: string | undefined;
+      approvedGroups: readonly string[];
+    }) =>
+      sendJson<AdminTaxonomyView>(`/v2/admin/taxonomy/systems/${enc(body.id)}`, "PUT", {
+        name: body.name,
+        aliases: body.aliases,
+        owningTeam: body.owningTeam || undefined,
+        approvedGroups: body.approvedGroups,
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.adminTaxonomy }),
+        qc.invalidateQueries({ queryKey: ["admin", "audit"] }),
+      ]);
+    },
+  });
+}
+
+export function useDeleteTaxonomySystem() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => sendJson(`/v2/admin/taxonomy/systems/${enc(id)}`, "DELETE"),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.adminTaxonomy }),
+        qc.invalidateQueries({ queryKey: ["admin", "audit"] }),
+      ]);
+    },
+  });
+}
+
+export function usePreferences() {
+  return useQuery({
+    queryFn: () => getJson<DiscoveryPreferences>("/v2/preferences"),
+    queryKey: keys.preferences,
+  });
+}
+
+export function useDeclinePackage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (packageId: string) =>
+      sendJson<DiscoveryPreferences>("/v2/preferences/decline", "POST", { packageId }),
+    onSuccess: async (data) => {
+      qc.setQueryData(keys.preferences, data);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.preferences }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+      ]);
+    },
+  });
+}
+
+export function useRestorePackage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (packageId: string) => {
+      const [ns, pkg] = packageId.split("/");
+      return sendJson<DiscoveryPreferences>(
+        `/v2/preferences/decline/${enc(ns ?? "")}/${enc(pkg ?? "")}`,
+        "DELETE",
+      );
+    },
+    onSuccess: async (data) => {
+      qc.setQueryData(keys.preferences, data);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.preferences }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+      ]);
+    },
+  });
 }
 
 export function usePromoteOfficial() {
@@ -829,6 +1241,7 @@ export function usePromoteOfficial() {
         qc.invalidateQueries({ queryKey: keys.admin }),
         qc.invalidateQueries({ queryKey: keys.catalog }),
         qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
         qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
       ]);
     },
@@ -845,6 +1258,7 @@ export function useAdminRevokePackage() {
         qc.invalidateQueries({ queryKey: keys.admin }),
         qc.invalidateQueries({ queryKey: keys.catalog }),
         qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
         qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
       ]);
     },
@@ -861,6 +1275,7 @@ export function useDecideReview() {
         qc.invalidateQueries({ queryKey: keys.admin }),
         qc.invalidateQueries({ queryKey: keys.catalog }),
         qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
         qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
       ]);
     },

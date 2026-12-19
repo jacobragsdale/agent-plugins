@@ -1,6 +1,8 @@
 //! Application service: the marketplace sync and every change a person asks for.
 
 mod items;
+mod setup;
+pub use setup::{apply_app_choices, connector_preview, set_connector_access, setup_report};
 mod packages;
 mod project;
 mod reconcile;

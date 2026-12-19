@@ -150,7 +150,7 @@ fn plan_portable(
         .collect::<Vec<_>>();
     if enabled.is_empty() {
         return Err(format!(
-            "No supported AI app was detected. {}",
+            "No supported AI agent was detected. {}",
             crate::agent_profiles::INSTALL_AN_APP
         ));
     }
@@ -175,7 +175,7 @@ fn plan_portable(
     for profile in enabled {
         let target_adapter = adapter(profile.target_id);
         for component in &components {
-            // The person kept this component out of this app.
+            // The person kept this component out of this agent.
             if choices.is_excluded(&item.id, &component.id, profile.target_id.as_str()) {
                 continue;
             }
@@ -609,7 +609,7 @@ mod tests {
         let snapshot = review_snapshot(root.path());
         assert!(plan_portable(&paths(root.path()), &snapshot, &[], None)
             .expect_err("no agents")
-            .contains("No supported AI app was detected"));
+            .contains("No supported AI agent was detected"));
     }
 
     #[test]

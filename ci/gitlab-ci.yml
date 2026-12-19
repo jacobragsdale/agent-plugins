@@ -1,29 +1,59 @@
-# Agent Plugins for a skills repository on GitLab CI. Include or copy this
-# into .gitlab-ci.yml and set NAMESPACE. Store a scoped team publish token
-# (created by a team Owner on the team's CI settings page) as the masked,
-# protected CI/CD variable AGENT_PLUGINS_TOKEN. Merge requests validate with
-# no credentials.
+# Agent Plugins for a team plugins repository on GitLab CI.
+# Merge requests run without credentials. Protected `main` builds validate again,
+# generate a server-bound preview planId, and release with `--if-plan` using the
+# masked, protected, binding-pinned variable AGENT_PLUGINS_TOKEN.
 variables:
   NAMESPACE: my-team
+  PLUGINS_ROOT: plugins
+  CLI_VERSION: '2.1.0'
+  CLI_SHA256: ''
   AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
 
 .agent-plugins:
   image: debian:bookworm-slim
   before_script:
-    - apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
-    - curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates jq > /dev/null
+    - >
+      curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/releases/$CLI_VERSION/linux-x64/agent-plugins"
+      || curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+    - |
+      if [ -n "$CLI_SHA256" ]; then
+        echo "$CLI_SHA256  /usr/local/bin/agent-plugins" | sha256sum -c -
+      fi
     - chmod +x /usr/local/bin/agent-plugins
+    - agent-plugins --version
 
 agent-plugins:validate:
   extends: .agent-plugins
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
-    - agent-plugins validate --repo .
+    - agent-plugins validate --repo "$PLUGINS_ROOT" --namespace "$NAMESPACE" --audience shared --output validation-report.json --json
+  artifacts:
+    when: always
+    paths:
+      - validation-report.json
 
 agent-plugins:publish:
   extends: .agent-plugins
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
   script:
-    - agent-plugins publish-repo . --namespace "$NAMESPACE"
+    - set -euo pipefail
+    - agent-plugins validate --repo "$PLUGINS_ROOT" --namespace "$NAMESPACE" --audience shared --json >/dev/null
+    - |
+      PLAN_ID=$(agent-plugins publish-repo "$PLUGINS_ROOT" \
+        --namespace "$NAMESPACE" \
+        --source-root "$PLUGINS_ROOT" \
+        --dry-run \
+        --json | jq -r '.data.planId')
+      test -n "$PLAN_ID" && test "$PLAN_ID" != "null"
+      agent-plugins publish-repo "$PLUGINS_ROOT" \
+        --namespace "$NAMESPACE" \
+        --source-root "$PLUGINS_ROOT" \
+        --if-plan "$PLAN_ID" \
+        --output release-report.json --json
+  artifacts:
+    when: always
+    paths:
+      - release-report.json

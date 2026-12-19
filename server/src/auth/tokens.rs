@@ -25,11 +25,12 @@ struct Active {
     scope: String,
     namespace: String,
     bundle: Option<String>,
+    binding_id: Option<i32>,
     display: String,
 }
 pub(super) async fn resolve(s: &AppState, secret: &str) -> Result<Identity> {
     let row:Active=sqlx::query_as(r#"SELECT t."Id" id,t."Name" name,t."Prefix" prefix,t."Scope" scope,t."Namespace" namespace,
-        t."BundleNamespace"||'/'||t."BundleId" bundle,p."DisplayName" display FROM "ApiTokens" t JOIN "Publishers" p USING("Namespace")
+        t."BundleNamespace"||'/'||t."BundleId" bundle,t."RepoBindingId" binding_id,p."DisplayName" display FROM "ApiTokens" t JOIN "Publishers" p USING("Namespace")
         WHERE "Hash"=$1 AND "RevokedAt" IS NULL AND ("ExpiresAt" IS NULL OR "ExpiresAt">now())"#)
         .bind(sha256_hex(secret.as_bytes())).fetch_optional(&s.db).await?.ok_or_else(||invalid().detail("Unknown, expired or revoked marketplace token."))?;
     sqlx::query(r#"UPDATE "ApiTokens" SET "LastUsedAt"=now() WHERE "Id"=$1 AND ("LastUsedAt" IS NULL OR "LastUsedAt"<now()-interval '1 hour')"#).bind(row.id).execute(&s.db).await?;
@@ -57,6 +58,7 @@ pub(super) async fn resolve(s: &AppState, secret: &str) -> Result<Identity> {
             scope: row.scope,
             namespace: row.namespace,
             bundle: row.bundle,
+            binding_id: row.binding_id,
         }),
         ..Default::default()
     })
@@ -100,7 +102,7 @@ async fn list(
             .collect()
     };
     Ok(Json(sqlx::query_scalar(r#"SELECT jsonb_build_object('id',t."Id",'name',t."Name",'prefix',t."Prefix",'scope',lower(t."Scope"),
-        'namespace',t."Namespace",'bundle',t."BundleNamespace"||'/'||t."BundleId",'createdBy',u."Account",'createdAt',t."CreatedAt",
+        'namespace',t."Namespace",'bundle',t."BundleNamespace"||'/'||t."BundleId",'bindingId',t."RepoBindingId",'createdBy',u."Account",'createdAt',t."CreatedAt",
         'expiresAt',t."ExpiresAt",'revokedAt',t."RevokedAt",'lastUsedAt',t."LastUsedAt")
         FROM "ApiTokens" t JOIN "Users" u ON u."Id"=t."CreatedByUserId" WHERE t."Namespace"=ANY($1)
         ORDER BY t."Namespace",t."CreatedAt" DESC"#).bind(namespaces).fetch_all(&s.db).await?))
@@ -113,6 +115,7 @@ struct Create {
     scope: String,
     name: String,
     bundle: Option<String>,
+    binding_id: Option<i32>,
     expires_at: Option<DateTime<Utc>>,
 }
 async fn create(
@@ -158,14 +161,36 @@ async fn create(
     } else {
         None
     };
+    let binding_id = if let Some(bid) = req.binding_id {
+        if scope != "Publish" {
+            return Err(Error::invalid(
+                "Only a publish token can be restricted to a repository binding.",
+            ));
+        }
+        let valid_binding: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM "RepoBindings" WHERE "Id"=$1 AND "Namespace"=$2 AND "RevokedAt" IS NULL)"#,
+        )
+        .bind(bid)
+        .bind(ns)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !valid_binding {
+            return Err(Error::invalid(format!(
+                "{ns} has no active repository binding {bid}."
+            )));
+        }
+        Some(bid)
+    } else {
+        None
+    };
     let secret = format!(
         "{kind}{}",
         URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
     );
     let prefix = &secret[..kind.len() + 4];
-    let id:i32=sqlx::query_scalar(r#"INSERT INTO "ApiTokens" ("Name","Prefix","Hash","Scope","Namespace","BundleNamespace","BundleId","CreatedByUserId","CreatedAt","ExpiresAt")
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9) RETURNING "Id""#).bind(name).bind(prefix).bind(sha256_hex(secret.as_bytes())).bind(scope).bind(ns)
-        .bind(bundle.map(|_|ns)).bind(bundle).bind(u.person()?).bind(req.expires_at).fetch_one(&mut *tx).await?;
+    let id:i32=sqlx::query_scalar(r#"INSERT INTO "ApiTokens" ("Name","Prefix","Hash","Scope","Namespace","BundleNamespace","BundleId","RepoBindingId","CreatedByUserId","CreatedAt","ExpiresAt")
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10) RETURNING "Id""#).bind(name).bind(prefix).bind(sha256_hex(secret.as_bytes())).bind(scope).bind(ns)
+        .bind(bundle.map(|_|ns)).bind(bundle).bind(binding_id).bind(u.person()?).bind(req.expires_at).fetch_one(&mut *tx).await?;
     let scope = scope.to_lowercase();
     db::audit(
         &mut tx,
@@ -179,7 +204,7 @@ async fn create(
     Ok((
         StatusCode::CREATED,
         Json(
-            json!({"id":id,"token":secret,"name":name,"prefix":prefix,"scope":scope,"namespace":ns,"bundle":bundle.map(|b|format!("{ns}/{b}")),"expiresAt":req.expires_at}),
+            json!({"id":id,"token":secret,"name":name,"prefix":prefix,"scope":scope,"namespace":ns,"bundle":bundle.map(|b|format!("{ns}/{b}")),"bindingId":binding_id,"expiresAt":req.expires_at}),
         ),
     ))
 }

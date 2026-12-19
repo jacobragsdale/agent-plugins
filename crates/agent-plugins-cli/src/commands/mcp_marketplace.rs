@@ -78,7 +78,7 @@ fn handle(id: Value, method: &str, params: &Value) -> Value {
                     "name": "agent-plugins-marketplace",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
-                "instructions": "Use search_marketplace to look up company skills and MCP servers the user has access to. Use mode 'explicit' when the user asks to search and mode 'nudge' for optional contextual suggestions (limited to official and verified team packages). Always include the returned marketplaceUrl as a Markdown link so the user can review details. Users always review and confirm installations in the marketplace themselves; install_skill returns a review link and does not install files automatically."
+                "instructions": "Use search_marketplace to look up company skills and MCP servers the user has access to. Use mode 'explicit' when the user asks to search; mode 'nudge' is gated off until the user explicitly opts in via `agent-plugins config suggestions --on` and is limited to official and admin-verified team packages. Always include the returned marketplaceUrl as a Markdown link so the user can review details. Only call read_skill with userRequested=true after the user explicitly asks to inspect or apply that skill. Users always review and confirm installations in the marketplace themselves; install_skill returns a review link and does not install files automatically."
             }
         }),
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
@@ -142,13 +142,14 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "read_skill",
-            "description": "Read a skill's SKILL.md (or an exact relative file inside the skill package) directly into context, along with its file list, qualityTier, and marketplaceUrl link.",
+            "description": "Read a skill's SKILL.md (or an exact relative file inside the skill package, excluding discovery.yaml) directly into context, along with its file list, qualityTier, and marketplaceUrl link. Requires an explicit user request (userRequested: true).",
             "inputSchema": {
                 "type": "object",
-                "required": ["id"],
+                "required": ["id", "userRequested"],
                 "properties": {
                     "id": { "type": "string", "description": "Package id as namespace/package (e.g. official/sql-migration-review)." },
-                    "file": { "type": "string", "description": "Optional exact relative file path inside the skill package (defaults to SKILL.md)." }
+                    "file": { "type": "string", "description": "Optional exact relative file path inside the skill package (defaults to SKILL.md)." },
+                    "userRequested": { "type": "boolean", "description": "Must be true, confirming the user explicitly asked to read or use this skill." }
                 }
             }
         },
@@ -213,12 +214,14 @@ fn parse_search_mode(args: &Value) -> Result<SearchMode, String> {
     }
 }
 
-fn search_catalog(
+fn search_catalog_with_prefs(
     catalog: &Catalog,
     installed_ids: &HashSet<String>,
     caller_teams: &[String],
     base: &str,
     args: &Value,
+    proactive_enabled: bool,
+    declined_ids: &[String],
 ) -> Result<Value, String> {
     let mode = parse_search_mode(args)?;
     let query = args
@@ -234,49 +237,6 @@ fn search_catalog(
 
     let kind = kind_filter.map(str::to_ascii_lowercase);
     let kind_filter = kind.as_deref();
-    let limit = match mode {
-        SearchMode::Nudge => NUDGE_MAX_RESULTS,
-        SearchMode::Explicit => 10,
-    };
-
-    let hits = rank_packages(
-        &catalog.packages,
-        &SearchOptions {
-            query,
-            kind: kind_filter,
-            tier: None,
-            team: None,
-            mode,
-            caller_teams,
-            limit,
-        },
-    );
-
-    let results: Vec<Value> = hits
-        .into_iter()
-        .map(|hit| {
-            let pkg = hit.package;
-            let peer_users = pkg
-                .peer_users_in_department
-                .filter(|&count| count >= PEER_PRIVACY_FLOOR);
-            json!({
-                "id": pkg.id,
-                "name": pkg.name,
-                "kind": pkg.kind,
-                "version": pkg.version,
-                "description": pkg.description,
-                "tags": pkg.tags,
-                "restricted": pkg.restricted,
-                "qualityTier": pkg.effective_quality_tier(),
-                "teamVerified": pkg.team_verified,
-                "peerUsersInDepartment": peer_users,
-                "reason": hit.reason,
-                "installed": installed_ids.contains(&pkg.id),
-                "marketplaceUrl": portal_url(base, &format!("p/{}", pkg.id)),
-            })
-        })
-        .collect();
-
     let route = match kind_filter {
         Some("mcp") => "mcp",
         Some("skill") => "skills",
@@ -294,6 +254,69 @@ fn search_catalog(
         )
     };
 
+    if mode == SearchMode::Nudge && !proactive_enabled {
+        return Ok(json!({
+            "mode": "nudge",
+            "proactiveEnabled": false,
+            "abstain": true,
+            "marketplaceBrowseUrl": browse_url,
+            "count": 0,
+            "results": [],
+            "message": "Proactive suggestions are turned off. Use explicit search when the user asks, or let them opt in with `agent-plugins config suggestions --on`.",
+        }));
+    }
+
+    let limit = match mode {
+        SearchMode::Nudge => NUDGE_MAX_RESULTS,
+        SearchMode::Explicit => 10,
+    };
+
+    let hits = rank_packages(
+        &catalog.packages,
+        &SearchOptions {
+            query,
+            kind: kind_filter,
+            tier: None,
+            team: None,
+            mode,
+            caller_teams,
+            limit,
+            directory_ranking: false,
+            excluded_ids: declined_ids,
+        },
+    );
+
+    let results: Vec<Value> = hits
+        .into_iter()
+        .map(|hit| {
+            let pkg = hit.package;
+            let peer_users = pkg
+                .peer_users_in_department
+                .filter(|&count| count >= PEER_PRIVACY_FLOOR);
+            json!({
+                "id": pkg.id,
+                "name": pkg.name,
+                "kind": pkg.kind,
+                "version": pkg.version,
+                "description": pkg.description,
+                "summary": pkg.summary,
+                "tags": pkg.tags,
+                "restricted": pkg.restricted,
+                "qualityTier": pkg.effective_quality_tier(),
+                "teamVerified": pkg.team_verified,
+                "directoryLinked": pkg.directory_linked,
+                "peerUsersInDepartment": peer_users,
+                "reason": hit.reason,
+                "winningComponent": hit.winning_component,
+                "matchedTerms": hit.matched_terms,
+                "closestAlternative": hit.closest_alternative,
+                "abstain": hit.abstain,
+                "installed": installed_ids.contains(&pkg.id),
+                "marketplaceUrl": portal_url(base, &format!("p/{}", pkg.id)),
+            })
+        })
+        .collect();
+
     Ok(json!({
         "mode": match mode {
             SearchMode::Explicit => "explicit",
@@ -305,6 +328,17 @@ fn search_catalog(
     }))
 }
 
+#[cfg(test)]
+fn search_catalog(
+    catalog: &Catalog,
+    installed_ids: &HashSet<String>,
+    caller_teams: &[String],
+    base: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    search_catalog_with_prefs(catalog, installed_ids, caller_teams, base, args, true, &[])
+}
+
 fn caller_teams() -> Vec<String> {
     use agent_plugins_core::marketplace;
     marketplace::optional_metadata::<marketplace::Me>("me")
@@ -314,12 +348,22 @@ fn caller_teams() -> Vec<String> {
 
 fn tool_search(args: &Value) -> Result<String, String> {
     let paths = SystemPaths::from_system()?;
+    let prefs = agent_plugins_core::preferences::read_or_default(&paths);
+    let declined = prefs.declined_list();
     let base = locator::marketplace_base_url().unwrap_or(DEFAULT_PORTAL_BASE);
     let (catalog, online) = fetch_catalog_or_offline_cache(&paths, base)?;
     let ledger = agent_plugins_core::executor::read_ledger(&paths).unwrap_or_default();
     let installed_ids: HashSet<String> = ledger.items.keys().cloned().collect();
     let teams = if online { caller_teams() } else { Vec::new() };
-    let payload = search_catalog(&catalog, &installed_ids, &teams, base, args)?;
+    let payload = search_catalog_with_prefs(
+        &catalog,
+        &installed_ids,
+        &teams,
+        base,
+        args,
+        prefs.proactive_suggestions,
+        &declined,
+    )?;
     serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
 }
 
@@ -420,6 +464,12 @@ fn read_verified_file(root: &Path, relative: &str) -> Result<String, String> {
 }
 
 fn tool_read_skill(args: &Value) -> Result<String, String> {
+    if args.get("userRequested").and_then(Value::as_bool) != Some(true) {
+        return Err(
+            "read_skill requires an explicit user request (pass userRequested: true only after the user asks to inspect or apply this skill)."
+                .to_string(),
+        );
+    }
     let id = args
         .get("id")
         .and_then(Value::as_str)
@@ -519,7 +569,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                if s != "agent-plugins.json" {
+                if s != "agent-plugins.json" && !agent_plugins_core::listing::is_listing_path(&s) {
                     out.push(s);
                 }
             }
@@ -678,7 +728,11 @@ mod tests {
                     format!("{base}/{route}{suffix}")
                 );
                 if kind.is_none() {
-                    assert_eq!(data["results"][0]["reason"], "Verified for your team");
+                    let reason = data["results"][0]["reason"].as_str().unwrap_or_default();
+                    assert!(
+                        reason.starts_with("Verified for your team"),
+                        "unexpected reason: {reason}"
+                    );
                 }
             }
         }
@@ -804,5 +858,71 @@ mod tests {
         assert!(should_fallback_to_cache(
             "https://marketplace.contoso.internal/api/v2/catalog timed out."
         ));
+    }
+
+    #[test]
+    fn proactive_nudge_is_gated_off_by_default_and_declines_exclude_results() {
+        let pkg = sample_package(
+            "official/sql-migration-review",
+            "SQL Migration Review",
+            "Review PostgreSQL migrations.",
+            &["sql", "migration"],
+            "official",
+            true,
+        );
+        let catalog = Catalog {
+            packages: vec![pkg],
+            ..Catalog::default()
+        };
+
+        // Proactive suggestions off -> nudge abstains with 0 results.
+        let gated = search_catalog_with_prefs(
+            &catalog,
+            &HashSet::new(),
+            &[],
+            "https://marketplace.contoso.internal",
+            &json!({ "query": "sql migration", "mode": "nudge" }),
+            false,
+            &[],
+        )
+        .expect("gated nudge");
+        assert_eq!(gated["proactiveEnabled"], false);
+        assert_eq!(gated["abstain"], true);
+        assert_eq!(gated["count"], 0);
+
+        // Declined package is excluded even in explicit search.
+        let declined = search_catalog_with_prefs(
+            &catalog,
+            &HashSet::new(),
+            &[],
+            "https://marketplace.contoso.internal",
+            &json!({ "query": "sql migration", "mode": "explicit" }),
+            true,
+            &["official/sql-migration-review".to_string()],
+        )
+        .expect("declined search");
+        assert_eq!(declined["count"], 0);
+    }
+
+    #[test]
+    fn read_skill_requires_explicit_user_request_and_excludes_discovery_yaml() {
+        let err = tool_read_skill(&json!({ "id": "official/sql-migration-review" }))
+            .expect_err("must require userRequested");
+        assert!(err.contains("userRequested: true"), "{err}");
+
+        let err_false = tool_read_skill(&json!({
+            "id": "official/sql-migration-review",
+            "userRequested": false
+        }))
+        .expect_err("must reject userRequested: false");
+        assert!(err_false.contains("userRequested: true"), "{err_false}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("SKILL.md"), "# skill").unwrap();
+        std::fs::write(dir.path().join("discovery.yaml"), "version: 1\n").unwrap();
+        std::fs::write(dir.path().join("agent-plugins.json"), "{}").unwrap();
+        let mut files = Vec::new();
+        collect_files(dir.path(), dir.path(), &mut files);
+        assert_eq!(files, vec!["SKILL.md"]);
     }
 }

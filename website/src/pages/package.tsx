@@ -1,3 +1,4 @@
+import { agentList, connectedAgents, pluginAgents } from "#agent-choices.ts";
 import {
   Alert,
   AlertDescription,
@@ -16,6 +17,7 @@ import {
   Page,
   Skeleton,
   Table,
+  TextLink,
   TableBody,
   TableCell,
   TableHead,
@@ -26,25 +28,29 @@ import {
 } from "@basis/ui";
 import { CodeEditor } from "@basis/ui/editor";
 import { Markdown, splitFrontmatter } from "@basis/ui/markdown";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState, useRef } from "react";
 import type { ReactElement } from "react";
 
 import {
+  canManageNamespace,
   useDeletePackage,
+  useDetachGit,
   useMe,
   usePackage,
   useRevokePackage,
   useYankVersion,
 } from "#api/client.ts";
-import { qualityTierOf } from "#catalog.ts";
+import type { Provenance } from "#api/client.ts";
+import { hasSkill, isMcpServer, isMixedPackage, qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
 import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
 import {
   allInstalledIds,
   deviceDisplayLabel,
   devicesWithPackage,
-  formatAgentName,
+  appNames,
+  openingHelper,
   hasApps,
   InstallAction,
   needsUpgrade,
@@ -66,6 +72,36 @@ function notifyError(err: unknown, fallback: string): void {
   });
 }
 
+function buildGitBrowseUrl(
+  provenance: Provenance | null | undefined,
+  refKind: "commit" | "branch",
+): string | null {
+  const repo = provenance?.sourceRepoUrl
+    ?.trim()
+    .replace(/\/+$/u, "")
+    .replace(/\.git$/u, "");
+  if (!repo || !/^https?:\/\//iu.test(repo)) return null;
+  const gitRef =
+    refKind === "commit"
+      ? provenance?.sourceCommit?.trim()
+      : provenance?.sourceBranch?.trim() || "main";
+  if (!gitRef) return null;
+  const parts = [provenance?.sourceRoot, provenance?.sourcePath]
+    .map((p) => p?.trim().replace(/^\/+|\/+$/gu, ""))
+    .filter((p): p is string => Boolean(p && p !== "."));
+  const relPath = parts.join("/");
+
+  // Azure DevOps (_git) URL format vs GitHub / GitLab tree format.
+  if (repo.includes("/_git/")) {
+    const qs = new URLSearchParams();
+    qs.set("version", refKind === "commit" ? `GC${gitRef}` : `GB${gitRef}`);
+    if (relPath) qs.set("path", `/${relPath}`);
+    return `${repo}?${qs.toString()}`;
+  }
+  const encodedPath = relPath ? `/${relPath.split("/").map(encodeURIComponent).join("/")}` : "";
+  return `${repo}/tree/${encodeURIComponent(gitRef)}${encodedPath}`;
+}
+
 export function PackagePage({
   ns,
   pkg,
@@ -73,18 +109,29 @@ export function PackagePage({
   readonly ns: string;
   readonly pkg: string;
 }): ReactElement {
-  const { data: me } = useMe();
+  const { data: me, isLoading: setupLoading } = useMe();
   const { data: detail, isLoading, error } = usePackage(ns, pkg);
   const yank = useYankVersion(ns, pkg);
   const revoke = useRevokePackage(ns, pkg);
+  const detachGit = useDetachGit(ns, pkg);
   const del = useDeletePackage(ns, pkg);
   const navigate = useNavigate();
+  const [connecting, setConnecting] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
+  const preview = useRef<HTMLDetailsElement>(null);
+  const hash = useLocation({ select: (loc) => loc.hash });
+  const access = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!setupLoading && hash === "access" && detail?.id && access.current) {
+      access.current.open = true;
+      access.current.scrollIntoView({ block: "center" });
+    }
+  }, [hash, detail?.id, setupLoading]);
 
-  if (isLoading) {
+  if (isLoading || setupLoading) {
     return (
       <Page title={`${ns}/${pkg}`}>
         <title>{`${ns}/${pkg} · Agent Plugins`}</title>
@@ -119,29 +166,46 @@ export function PackagePage({
   const installedDevices = devicesWithPackage(me, detail.id);
   const otherDevices = primary ? installedDevices.filter((d) => d.device !== primary.device) : [];
   const installed = installedHere;
-  const isMcp = detail.kind === "mcp" || detail.mcpServers.length > 0;
+  const isMcp = isMcpServer(detail);
+  const pkgHasSkill = hasSkill(detail);
+  const isMixed = isMixedPackage(detail);
   const tier = qualityTierOf(detail);
   const publisherName = detail.teamName ?? detail.publisher?.displayName ?? detail.namespace;
   const peerCount =
     detail.peerUsersInDepartment != null && detail.peerUsersInDepartment >= 5
       ? detail.peerUsersInDepartment
       : null;
-  const activeVersion = selectedVersion ?? detail.version ?? detail.versions[0]?.version ?? null;
-  const canEdit = detail.owned || Boolean(me?.admin);
-  const agentPrompt = installed
-    ? `Help me get started with ${detail.name}. What can I ask you to do, and what do you need from me?`
-    : `Find ${detail.name} in the company marketplace and show me an example of how I could use it.`;
+  const activeVersion =
+    selectedVersion ??
+    detail.version ??
+    detail.versions.find((v) => !v.purged)?.version ??
+    null;
+  const canPublish = detail.owned || Boolean(me?.admin);
+  const canManage = detail.canManage ?? canManageNamespace(me, ns);
+  const agentPrompt =
+    detail.listing?.examples?.[0] ||
+    (isMcp
+      ? `Use ${detail.name} to show me what I can access. Ask before changing anything.`
+      : `Use the ${detail.components.find((c) => c.kind === "skill")?.name || detail.name} skill for my current task. Ask me for the inputs you need.`);
+  const editPrompt = detail.managedByGit
+    ? `Open ${detail.id} from ${detail.provenance?.sourceRepoUrl ?? "its Git repository"} (branch ${detail.provenance?.sourceBranch ?? "main"}), review its source and listing, validate locally with \`agent-plugins validate --audience shared --json\`, and prepare a PR.`
+    : `Use the publish skill to inspect or update ${detail.id} (${detail.name}). Validate locally with \`agent-plugins validate --audience shared --json\` before requesting any preview.`;
+  const gitCommitUrl = detail.managedByGit ? buildGitBrowseUrl(detail.provenance, "commit") : null;
+  const gitBranchUrl = detail.managedByGit ? buildGitBrowseUrl(detail.provenance, "branch") : null;
+  const sideEffects = detail.listing?.sideEffects ?? detail.sideEffects ?? [];
+  const capabilities = detail.listing?.capabilities ?? detail.capabilities ?? [];
+  const systems = detail.listing?.systems ?? detail.systems ?? [];
+  const roles = detail.listing?.roles ?? detail.roles ?? [];
+  const summary = detail.listing?.summary ?? detail.summary;
+  const approvalRecords = detail.approvalRecords ?? [];
   const upgrade = needsUpgrade(me);
-  const connectedAgents = [
-    ...new Set([
-      ...(me?.app?.agents ?? []),
-      ...(me?.devices ?? []).flatMap((device) => device.agents ?? []),
-    ]),
-  ];
-  const apps =
-    hasApps(me) && connectedAgents.length > 0
-      ? connectedAgents.map(formatAgentName).join(", ")
-      : undefined;
+  const connected = hasApps(me) ? connectedAgents(primary) : [];
+  const single = connected.length === 1 ? agentList(connected) : "";
+  const targets =
+    installed && !upgrade ? pluginAgents(primary, detail.id, isMcp, pkgHasSkill) : connected;
+  const apps = agentList(targets, "disjunction");
+  const needsAccess =
+    installed && connected.length > 0 && isMcp && primary?.setup?.packages[detail.id] && !apps;
 
   const readmeBody = detail.readme ? splitFrontmatter(detail.readme).body.trim() : "";
 
@@ -169,7 +233,12 @@ export function PackagePage({
     : null;
 
   const handleYank = async (version: string, currentlyYanked: boolean) => {
-    const doneMessage = currentlyYanked ? `Restored v${version}.` : `Yanked v${version}.`;
+    if (
+      !currentlyYanked &&
+      !window.confirm(`Withdraw v${version} of ${detail.name} from installation?`)
+    )
+      return;
+    const doneMessage = currentlyYanked ? `Restored v${version}.` : `Withdrew v${version}.`;
     try {
       await yank.mutateAsync({ version, yank: !currentlyYanked });
       toast.add({ title: doneMessage, type: "success" });
@@ -180,6 +249,13 @@ export function PackagePage({
 
   const handleRevoke = async () => {
     const nextRevoked = !detail.revoked;
+    if (
+      nextRevoked &&
+      !window.confirm(
+        `Revoke ${detail.name}? This removes it from users’ agents on their next sync.`,
+      )
+    )
+      return;
     const doneMessage = detail.revoked ? "Package restored." : "Package revoked.";
     try {
       await revoke.mutateAsync(nextRevoked);
@@ -200,6 +276,25 @@ export function PackagePage({
     }
   };
 
+  const handleDetachGit = async () => {
+    if (
+      !window.confirm(
+        `Detach ${detail.id} from Git? Outstanding CI preview plans will be invalidated and the pipeline will not be able to reclaim it without owner re-adoption.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await detachGit.mutateAsync();
+      toast.add({
+        title: `Detached ${detail.id} from Git. Direct publishing is enabled again.`,
+        type: "success",
+      });
+    } catch (err) {
+      notifyError(err, "Could not detach package from Git.");
+    }
+  };
+
   return (
     <div className="space-y-7">
       <title>{`${detail.name} · Agent Plugins`}</title>
@@ -208,12 +303,20 @@ export function PackagePage({
         <div className="min-w-[200px] flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-heading wrap-anywhere">{detail.name}</h1>
-            <QualityTierBadge tier={tier} teamVerified={detail.teamVerified} verbose />
+            <QualityTierBadge
+              tier={tier}
+              teamVerified={detail.teamVerified}
+              directoryLinked={detail.directoryLinked}
+              verbose
+            />
+            {detail.managedByGit && <Badge variant="outline">Git-managed</Badge>}
           </div>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <span>{isMcp ? "MCP server" : "Skill"}</span>
+            <span>{isMixed ? "Skill + MCP" : isMcp ? "MCP server" : "Skill"}</span>
             <span aria-hidden="true">·</span>
-            <span>{publisherName}</span>
+            <TextLink render={<Link to="/explore" search={{ team: detail.namespace }} />}>
+              {publisherName}
+            </TextLink>
             {detail.restricted && (
               <>
                 <span aria-hidden="true">·</span>
@@ -236,7 +339,11 @@ export function PackagePage({
             <div className="flex flex-col items-end gap-0.5">
               <span className="flex items-center gap-1 text-sm text-success">
                 <CheckIcon aria-hidden="true" className="size-5" />
-                {multiDevice ? "Installed on this computer" : "Installed"}
+                {multiDevice && primary
+                  ? `Installed on ${deviceDisplayLabel(primary)}`
+                  : apps && single
+                    ? "Installed for " + single
+                    : "Installed"}
               </span>
               {otherDevices.length > 0 && (
                 <span className="text-xs text-muted-foreground">
@@ -258,7 +365,11 @@ export function PackagePage({
               </span>
             )}
             {!detail.revoked && detail.version && (
-              <InstallAction id={detail.id} name={detail.name} />
+              <InstallAction
+                id={detail.id}
+                name={detail.name}
+                label={single ? "Install for " + single : "Install"}
+              />
             )}
           </div>
         )}
@@ -275,6 +386,31 @@ export function PackagePage({
               <AlertTitle>Revoked</AlertTitle>
               <AlertDescription>
                 This package has been revoked and will be removed on the next sync.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {detail.deprecated && (
+            <Alert>
+              <AlertTitle>Deprecated</AlertTitle>
+              <AlertDescription>
+                {detail.deprecated.message || "This plugin is deprecated and hidden from discovery."}
+                {detail.deprecated.replacedBy &&
+                  (() => {
+                    const [repNs, repPkg] = detail.deprecated.replacedBy.split("/");
+                    return repNs && repPkg ? (
+                      <>
+                        {" "}
+                        Use{" "}
+                        <TextLink
+                          render={<Link to="/p/$ns/$pkg" params={{ ns: repNs, pkg: repPkg }} />}
+                        >
+                          {detail.deprecated.replacedBy}
+                        </TextLink>{" "}
+                        instead.
+                      </>
+                    ) : null;
+                  })()}
               </AlertDescription>
             </Alert>
           )}
@@ -307,22 +443,159 @@ export function PackagePage({
             )}
 
             {!detail.revoked && detail.version && (
-              <div className="space-y-2.5 border-t border-border/60 pt-4">
+              <div className="space-y-3 border-t border-border/60 pt-4">
                 <h3 className="text-sm font-semibold">
-                  {installed ? "Try it in a new chat" : "Example prompt"}
+                  {installed && apps ? "Try it in " + apps : "Example prompt"}
                 </h3>
                 <p className="text-sm text-muted-foreground">
-                  {installed
-                    ? "Restart your AI app after installing, then try asking:"
-                    : "Select Install and confirm on your computer. After restarting your AI app, try asking:"}
+                  {needsAccess ? (
+                    <TextLink render={<Link to="/installed" />}>
+                      Allow connector access{single ? " for " + single : ""} in My setup before
+                      trying this prompt.
+                    </TextLink>
+                  ) : installed && apps ? (
+                    "Paste this prompt into a new chat."
+                  ) : installed ? (
+                    "Check which agents can use " + detail.name + " in My setup."
+                  ) : !apps ? (
+                    "Connect an agent and install " + detail.name + " to try this prompt."
+                  ) : (
+                    "After installation, try this prompt in " + apps + "."
+                  )}
                 </p>
-                <div className="flex items-start justify-between gap-3 rounded-xl bg-primary/5 p-4 text-sm wrap-anywhere">
+                <div className="flex flex-col items-start justify-between gap-3 rounded-xl bg-primary/5 sm:flex-row p-4 text-sm wrap-anywhere">
                   <span>“{agentPrompt}”</span>
-                  <CopyButton value={agentPrompt} label="Copy prompt" />
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <CopyButton
+                      value={agentPrompt}
+                      label={installed && targets.length === 1 ? "Copy for " + apps : "Copy prompt"}
+                    />
+                  </div>
                 </div>
+                {detail.managedByGit && (gitBranchUrl || gitCommitUrl) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    {gitBranchUrl && (
+                      <ButtonLink
+                        size="sm"
+                        variant="outline"
+                        render={<a href={gitBranchUrl} target="_blank" rel="noreferrer" />}
+                      >
+                        Edit in Git ({detail.provenance?.sourceBranch ?? "main"})
+                        <ExternalLinkIcon className="ml-1.5 size-3" aria-hidden="true" />
+                      </ButtonLink>
+                    )}
+                    {gitCommitUrl && (
+                      <ButtonLink
+                        size="sm"
+                        variant="ghost"
+                        render={<a href={gitCommitUrl} target="_blank" rel="noreferrer" />}
+                      >
+                        View exact revision ({detail.provenance?.sourceCommit?.slice(0, 8)})
+                        <ExternalLinkIcon className="ml-1.5 size-3" aria-hidden="true" />
+                      </ButtonLink>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
+
+          {(sideEffects.length > 0 ||
+            capabilities.length > 0 ||
+            systems.length > 0 ||
+            roles.length > 0 ||
+            approvalRecords.length > 0) && (
+            <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">Listing &amp; review facts</h2>
+                {detail.listingRevision != null && (
+                  <Badge variant="outline" className="font-mono">
+                    listing rev {detail.listingRevision}
+                  </Badge>
+                )}
+              </div>
+              {summary && <p className="text-muted-foreground">{summary}</p>}
+              <div className="grid gap-3 sm:grid-cols-2">
+                {sideEffects.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Declared side effects
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sideEffects.map((effect) => (
+                        <Badge
+                          key={effect}
+                          variant={
+                            effect === "delete" || effect === "execute"
+                              ? "destructive"
+                              : effect === "write" || effect === "unknown"
+                                ? "warning"
+                                : "secondary"
+                          }
+                        >
+                          {effect}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {systems.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">Systems</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {systems.map((sys) => (
+                        <Badge key={sys} variant="outline" className="font-mono">
+                          {sys}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {capabilities.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">Capabilities</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {capabilities.map((cap) => (
+                        <Badge key={cap} variant="secondary" className="font-mono">
+                          {cap}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {roles.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">Audience roles</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {roles.map((role) => (
+                        <Badge key={role} variant="ghost">
+                          {role}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {approvalRecords.length > 0 && (
+                <div className="space-y-1.5 border-t border-border/60 pt-3">
+                  <div className="text-xs font-medium text-muted-foreground">Review records</div>
+                  <ul className="space-y-1 text-xs text-muted-foreground">
+                    {approvalRecords.slice(0, 5).map((rec) => (
+                      <li key={rec.id} className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={rec.decision === "approved" ? "info" : "warning"}>
+                          {rec.scope}: {rec.decision}
+                        </Badge>
+                        <span>
+                          v{rec.version} (rev {rec.listingRevision}) by {rec.reviewer}
+                        </span>
+                        {rec.evidence && <span>· {rec.evidence}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
 
           {(signIns.length > 0 || requirements.length > 0) && (
             <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
@@ -349,9 +622,11 @@ export function PackagePage({
               {installed && !upgrade && requirements.some((field) => field.required) && (
                 <ButtonLink
                   variant="outline"
-                  render={<a href={`agent-plugins://configure/${detail.id}`} />}
+                  render={
+                    <a onClick={openingHelper} href={`agent-plugins://configure/${detail.id}`} />
+                  }
                 >
-                  Finish setup
+                  Check local settings
                 </ButtonLink>
               )}
             </section>
@@ -379,6 +654,7 @@ export function PackagePage({
           {activeVersion && (
             <details
               className="space-y-4"
+              ref={preview}
               open={showFiles}
               onToggle={(event) => setShowFiles(event.currentTarget.open)}
             >
@@ -401,26 +677,38 @@ export function PackagePage({
                     <TableHead>Version</TableHead>
                     <TableHead>Published</TableHead>
                     <TableHead>Changelog</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    {canPublish && <TableHead className="text-right">Actions</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {detail.versions.map((v) => (
                     <TableRow key={v.version}>
                       <TableCell className="font-mono text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedVersion(v.version);
-                            setShowFiles(true);
-                          }}
-                          className={`hover:underline ${activeVersion === v.version ? "font-bold text-primary" : ""}`}
-                        >
-                          v{v.version}
-                        </button>
+                        {v.purged ? (
+                          <span className="text-muted-foreground">v{v.version}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedVersion(v.version);
+                              setShowFiles(true);
+                              requestAnimationFrame(() =>
+                                preview.current?.scrollIntoView({ block: "start" }),
+                              );
+                            }}
+                            className={`hover:underline ${activeVersion === v.version ? "font-bold text-primary" : ""}`}
+                          >
+                            v{v.version}
+                          </button>
+                        )}
+                        {v.purged && (
+                          <Badge variant="destructive" className="ml-2">
+                            Purged
+                          </Badge>
+                        )}
                         {v.yanked && (
                           <Badge variant="warning" className="ml-2">
-                            Yanked
+                            Withdrawn
                           </Badge>
                         )}
                       </TableCell>
@@ -430,18 +718,20 @@ export function PackagePage({
                       <TableCell className="text-xs text-muted-foreground">
                         {v.changelog ?? "—"}
                       </TableCell>
-                      <TableCell className="text-right">
-                        {canEdit && (
+                      {canPublish && (
+                        <TableCell className="text-right">
                           <Button
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={v.purged || yank.isPending}
+                            title={v.purged ? "Purged versions cannot be restored" : undefined}
                             onClick={() => handleYank(v.version, v.yanked)}
                           >
-                            {v.yanked ? "Restore" : "Yank"}
+                            {v.yanked ? "Restore" : "Withdraw"}
                           </Button>
-                        )}
-                      </TableCell>
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -452,32 +742,43 @@ export function PackagePage({
 
         <div className="min-w-0 space-y-4">
           <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
-            <h2 className="font-semibold">Your AI apps</h2>
+            <h2 className="font-semibold">{single ? "Your AI agent" : "Your AI agents"}</h2>
             <p className="text-sm text-muted-foreground">
               {upgrade
                 ? "Update Agent Plugins to manage your skills here."
-                : apps
-                  ? `Configured for ${apps}.`
-                  : "Connect an app like Copilot or Cursor before your first install."}
+                : connected.length
+                  ? `Connected to ${appNames(primary, "conjunction")}.`
+                  : primary?.setup
+                    ? "Scan for AI agents in My setup."
+                    : "Connect an AI agent like GitHub Copilot or Cursor before your first install."}
             </p>
-            <SetupDialog
-              id={!installed && !detail.revoked && detail.version ? detail.id : undefined}
-              name={!installed && !detail.revoked && detail.version ? detail.name : undefined}
-              trigger={
-                <Button variant="outline">
-                  {upgrade
-                    ? "Update Agent Plugins"
-                    : apps
-                      ? "Set up another computer"
-                      : "Connect my apps"}
-                </Button>
-              }
-            />
+            {(connected.length > 0 || primary?.setup) && !connecting ? (
+              <ButtonLink variant="outline" render={<Link to="/installed" />}>
+                {single ? "Manage " + single : "Manage my AI agents"}
+              </ButtonLink>
+            ) : (
+              <SetupDialog
+                onOpenChange={setConnecting}
+                id={!installed && !detail.revoked && detail.version ? detail.id : undefined}
+                name={detail.name}
+                trigger={
+                  <Button variant="outline">
+                    {upgrade ? "Update Agent Plugins" : "Connect my AI agents"}
+                  </Button>
+                }
+              />
+            )}
           </section>
 
-          <details className="space-y-4">
+          <details id="access" ref={access} className="space-y-4">
             <summary className="cursor-pointer text-sm font-medium">About this plugin</summary>
-            <AccessPanel ns={ns} pkg={pkg} canEdit={canEdit} restricted={detail.restricted} />
+            <AccessPanel
+              ns={ns}
+              pkg={pkg}
+              canEdit={canManage}
+              canRead={canPublish}
+              restricted={detail.restricted}
+            />
 
             {/* Metadata & Owner Actions */}
             <Card>
@@ -495,7 +796,9 @@ export function PackagePage({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Publisher</span>
-                  <span>{publisherName}</span>
+                  <TextLink render={<Link to="/explore" search={{ team: detail.namespace }} />}>
+                    {publisherName}
+                  </TextLink>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Active Users</span>
@@ -511,26 +814,47 @@ export function PackagePage({
                   </div>
                 )}
 
-                {canEdit && (
+                {(canPublish || canManage) && (
                   <div className="flex flex-col gap-1.5 border-t border-border/60 pt-3">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={handleRevoke}
-                      disabled={revoke.isPending}
-                    >
-                      {detail.revoked ? "Restore Package" : "Revoke Package"}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="destructive"
-                      onClick={handleDelete}
-                      disabled={del.isPending}
-                    >
-                      Delete Package
-                    </Button>
+                    {canPublish && (
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        Update with your assistant
+                        <CopyButton value={editPrompt} label="Copy update prompt" />
+                      </div>
+                    )}
+                    {canManage && detail.managedByGit && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleDetachGit()}
+                        disabled={detachGit.isPending}
+                      >
+                        Detach from Git
+                      </Button>
+                    )}
+                    {canManage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleRevoke}
+                        disabled={revoke.isPending}
+                      >
+                        {detail.revoked ? "Restore Package" : "Revoke Package"}
+                      </Button>
+                    )}
+                    {canManage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        onClick={handleDelete}
+                        disabled={del.isPending}
+                      >
+                        Delete Package
+                      </Button>
+                    )}
                   </div>
                 )}
               </CardContent>

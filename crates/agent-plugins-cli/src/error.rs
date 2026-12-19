@@ -177,11 +177,17 @@ impl CliError {
         }
     }
 
-    /// Classifies a failed marketplace call by its HTTP status.
+    /// Classifies a failed marketplace call by its HTTP status, preserving
+    /// structured server problem fields (`sourceRepoUrl`, `sourceBranch`,
+    /// `suggestedVersion`, `planDrift`, `adoptionRequired`, `errors`, etc.).
     pub fn from_api(error: ApiError) -> Self {
         let status = error.status();
+        let problem_json = match &error {
+            ApiError::Status { body, .. } => serde_json::from_str::<Value>(body).ok(),
+            ApiError::Transport(_) => None,
+        };
         let message = String::from(error);
-        let classified = match status {
+        let mut classified = match status {
             None if agent_plugins_core::artifact::is_unreachable(&message) => {
                 Self::offline(message).with_hint(OFFLINE_HINT)
             }
@@ -198,10 +204,60 @@ impl CliError {
             }
             Some(_) => Self::internal(message),
         };
-        match status {
-            Some(status) => classified.with_details(json!({ "status": status })),
-            None => classified,
+        if let Some(status) = status {
+            let mut details = serde_json::Map::new();
+            details.insert("status".to_string(), json!(status));
+            if let Some(Value::Object(ref obj)) = problem_json {
+                for key in [
+                    "suggestedVersion",
+                    "managedByGit",
+                    "sourceRepoUrl",
+                    "sourceBranch",
+                    "sourcePath",
+                    "sourceCommit",
+                    "planDrift",
+                    "adoptionRequired",
+                    "adoptEndpoint",
+                    "sourceCollision",
+                    "errors",
+                ] {
+                    if let Some(val) = obj.get(key) {
+                        details.insert(key.to_string(), val.clone());
+                    }
+                }
+                if obj.get("managedByGit") == Some(&Value::Bool(true)) {
+                    let repo = obj
+                        .get("sourceRepoUrl")
+                        .and_then(Value::as_str)
+                        .unwrap_or("its Git repository");
+                    let branch = obj
+                        .get("sourceBranch")
+                        .and_then(Value::as_str)
+                        .map(|b| format!(" (branch `{b}`)"))
+                        .unwrap_or_default();
+                    let path = obj
+                        .get("sourcePath")
+                        .and_then(Value::as_str)
+                        .map(|p| format!(" at `{p}`"))
+                        .unwrap_or_default();
+                    classified = classified.with_hint(format!(
+                        "Edit the package in {repo}{branch}{path} and open a pull request, or ask an owner to Detach from Git in the portal."
+                    ));
+                } else if obj.get("planDrift") == Some(&Value::Bool(true)) {
+                    classified = classified.with_hint(
+                        "The preview plan expired or drifted from live state. Run `--dry-run --json` again to get a fresh planId.",
+                    );
+                } else if obj.get("adoptionRequired") == Some(&Value::Bool(true)) {
+                    classified = classified.with_hint(
+                        "A team owner must approve Git adoption in the portal before CI can manage this package.",
+                    );
+                } else if let Some(ver) = obj.get("suggestedVersion").and_then(Value::as_str) {
+                    classified = classified.with_hint(format!("Publish {ver} or higher."));
+                }
+            }
+            classified = classified.with_details(Value::Object(details));
         }
+        classified
     }
 }
 

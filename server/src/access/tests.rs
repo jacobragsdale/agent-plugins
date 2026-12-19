@@ -165,7 +165,14 @@ fn semver_ordering_and_version_selection() {
         source_branch: None,
         source_path: None,
         source_commit: None,
+        source_root: None,
+        run_url: None,
+        provenance_mode: "direct".to_string(),
         managed_by_git: false,
+        content_digest: None,
+        listing_digest: None,
+        listing_json: None,
+        listing_revision: 1,
     };
 
     let pkg = PackageRow {
@@ -184,6 +191,10 @@ fn semver_ordering_and_version_selection() {
         deprecated_at: None,
         deprecated_replaced_by: None,
         deprecation_message: None,
+        listing_revision: 1,
+        listing_digest: None,
+        listing_json: None,
+        content_digest: None,
         versions: vec![
             mk_ver("1.0.0", false, "Approved"),
             mk_ver("1.2.0", false, "Pending"),
@@ -1345,6 +1356,7 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
             scope: "Read".to_string(),
             namespace: "alpha".to_string(),
             bundle: Some("alpha/kit".to_string()),
+            binding_id: None,
         }),
         ..Default::default()
     };

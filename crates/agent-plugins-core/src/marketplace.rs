@@ -524,10 +524,20 @@ pub fn request(
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<String, ApiError> {
+    request_with_timeout(method, path, body, REQUEST_TIMEOUT)
+}
+
+/// Calls `/api/v2/{path}` with an explicit request deadline.
+pub fn request_with_timeout(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<String, ApiError> {
     let url = api_url(path)?;
     let client = client().map_err(ApiError::Transport)?;
     let request = || {
-        let mut request = client.request(method.clone(), &url);
+        let mut request = client.request(method.clone(), &url).timeout(timeout);
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -588,10 +598,19 @@ pub fn upload(
     path: &str,
     form: reqwest::blocking::multipart::Form,
 ) -> Result<(u16, String), ApiError> {
+    upload_with_timeout(path, form, UPLOAD_TIMEOUT)
+}
+
+/// Posts a multipart upload to `/api/v2/{path}` with an explicit deadline.
+pub fn upload_with_timeout(
+    path: &str,
+    form: reqwest::blocking::multipart::Form,
+    timeout: Duration,
+) -> Result<(u16, String), ApiError> {
     let url = api_url(path)?;
     let client = Client::builder()
         .use_preconfigured_tls(tls().map_err(ApiError::Transport)?)
-        .timeout(UPLOAD_TIMEOUT)
+        .timeout(timeout)
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(format!("agent-plugins/{CLIENT_VERSION}"))
         .build()
@@ -656,6 +675,8 @@ pub struct ClientEvent {
     pub installed: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -692,6 +713,7 @@ impl ClientEvent {
             agents,
             installed: None,
             checks: None,
+            setup: None,
             package_id: None,
             version: None,
             from_version: None,
@@ -701,6 +723,19 @@ impl ClientEvent {
             environment,
             app: calling_app().to_string(),
         }
+    }
+
+    pub fn disconnect() -> Self {
+        Self::base("disconnect", Vec::new())
+    }
+
+    pub fn with_setup(
+        mut self,
+        paths: &crate::paths::SystemPaths,
+        ledger: &crate::ledger::InstallationLedger,
+    ) -> Self {
+        self.setup = crate::application::setup_report(paths, ledger);
+        self
     }
 
     pub fn heartbeat(
@@ -996,7 +1031,7 @@ fn format_device_name(host: &str, environment: &str) -> String {
 
 /// This computer's name, scoped by environment so Windows VDI and WSL on the
 /// same machine do not overwrite each other's heartbeats.
-fn device_name(environment: &str) -> Option<String> {
+pub fn device_name(environment: &str) -> Option<String> {
     let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()

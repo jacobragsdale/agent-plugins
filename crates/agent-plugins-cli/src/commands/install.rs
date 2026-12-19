@@ -30,7 +30,7 @@ const MCP_COMPONENT: &str = "mcpServer";
 
 fn approval_error(id: &str, servers: Value) -> CliError {
     CliError::approval(format!(
-        "{id} includes MCP servers: they connect your AI apps to a URL or run a program on this computer."
+        "{id} includes MCP servers: they connect your AI agents to a URL or run a program on this computer."
     ))
     .with_hint(format!(
         "Show the user what each server runs (the details list them{}) and, with their explicit yes, run again with {APPROVE_FLAG}.",
@@ -78,7 +78,7 @@ fn approve(session: &Session, id: &str, servers: Value) -> Result<(), CliError> 
     })
 }
 
-/// The apps whose MCP entries to leave out: every app but `--target`'s, plus
+/// The agents whose MCP entries to leave out: every app but `--target`'s, plus
 /// `--exclude-app`'s. `None` when neither was given.
 fn excluded_apps(
     paths: &SystemPaths,
@@ -104,7 +104,7 @@ fn excluded_apps(
                     "{} is not installed on this computer, so Agent Plugins can't configure it.",
                     target.display_name()
                 ))
-                .with_hint("`agent-plugins agents` lists the apps found here."));
+                .with_hint("`agent-plugins agents` lists the agents found here."));
             }
         }
         keep_out.extend(
@@ -125,7 +125,7 @@ pub(crate) fn app_id(name: &str) -> Result<TargetId, CliError> {
         .into_iter()
         .find(|target| target.as_str() == name)
         .ok_or_else(|| {
-            CliError::usage(format!("{name} is not an app Agent Plugins knows.")).with_hint(
+            CliError::usage(format!("{name} is not an agent Agent Plugins knows.")).with_hint(
                 format!(
                     "Use one of {}.",
                     TargetId::ALL.map(TargetId::as_str).join(", ")
@@ -142,7 +142,7 @@ fn require_an_app(paths: &SystemPaths) -> Result<(), CliError> {
         Ok(())
     } else {
         Err(
-            CliError::not_found("No supported AI app was found on this computer.")
+            CliError::not_found("No supported AI agent was found on this computer.")
                 .with_hint(agent_profiles::INSTALL_AN_APP),
         )
     }
@@ -392,8 +392,8 @@ fn install_package(
     for note in &notes {
         text.line(format!("note: {note}"));
     }
-    text.line(format!("  apps: {}", listed(&apps)));
-    text.line("  A running app may need a restart to pick it up.");
+    text.line(format!("  agents: {}", listed(&apps)));
+    text.line("  Start a new chat to try it. If it’s missing, reopen your agent.");
     Report::new(
         json!({
             "id": id,
@@ -1196,11 +1196,11 @@ pub fn sync() -> Result<Report, CliError> {
         }
     }
     for extended in &report.extended_items {
-        text.line(format!("added {extended} to newly found apps"));
+        text.line(format!("added {extended} to newly found agents"));
     }
     for released in &report.released_items {
         text.line(format!(
-            "removed {released} from apps no longer found or kept out"
+            "removed {released} from agents no longer found or kept out"
         ));
     }
     for stuck in &report.still_pulled {
@@ -1226,7 +1226,7 @@ fn text_is_empty(report: &agent_plugins_core::app_state::AutoUpdateReport) -> bo
         && report.still_pulled.is_empty()
 }
 
-pub fn config(command: ConfigCommand) -> Result<Report, CliError> {
+pub fn config(command: ConfigCommand, session: &Session) -> Result<Report, CliError> {
     let runtime = RuntimeState::new();
     match command {
         ConfigCommand::Invocation {
@@ -1258,7 +1258,7 @@ pub fn config(command: ConfigCommand) -> Result<Report, CliError> {
                 if manual {
                     "only when asked for by name"
                 } else {
-                    "whenever the app judges it useful"
+                    "whenever the agent judges it useful"
                 }
             ));
             outcome_lines(&mut text, &outcome);
@@ -1302,7 +1302,7 @@ pub fn config(command: ConfigCommand) -> Result<Report, CliError> {
                 .collect::<Vec<_>>();
             if servers.is_empty() {
                 return Err(CliError::not_found(format!(
-                    "{} has no MCP server: skills share one folder across apps, so only an MCP server can be kept out of some.",
+                    "{} has no MCP server: skills share one folder across agents, so only an MCP server can be kept out of some.",
                     args_name(&id, target.component.as_deref())
                 )));
             }
@@ -1346,6 +1346,84 @@ pub fn config(command: ConfigCommand) -> Result<Report, CliError> {
                 ));
             }
             Report::new(json!({ "id": id, "servers": changed }), text.into_string())
+        }
+        ConfigCommand::Suggestions { on, off: _ } => {
+            let paths = paths()?;
+            let mut prefs =
+                agent_plugins_core::preferences::read(&paths).map_err(CliError::from_core)?;
+            prefs.proactive_suggestions = on;
+            agent_plugins_core::preferences::write(&paths, &prefs).map_err(CliError::from_core)?;
+            let mut text = Text::default();
+            if on {
+                text.line("Proactive marketplace suggestions are now enabled (official and admin-verified team packages only).");
+            } else {
+                text.line("Proactive marketplace suggestions are now disabled (explicit search remains available).");
+            }
+            Report::new(
+                json!({
+                    "proactiveSuggestions": prefs.proactive_suggestions,
+                    "declinedPackages": prefs.declined_list(),
+                }),
+                text.into_string(),
+            )
+        }
+        ConfigCommand::Decline { target, undo } => {
+            let target = Target::parse(&target)?;
+            if target.component.is_some() || target.version.is_some() {
+                return Err(CliError::usage(
+                    "Name the package as <namespace>/<package> without a component or version.",
+                ));
+            }
+            let id = target.package_id();
+            let paths = paths()?;
+            let mut prefs =
+                agent_plugins_core::preferences::read(&paths).map_err(CliError::from_core)?;
+            if undo {
+                prefs.restore(&id);
+            } else {
+                prefs.decline(&id);
+            }
+            agent_plugins_core::preferences::write(&paths, &prefs).map_err(CliError::from_core)?;
+
+            // Best-effort sync with marketplace preferences when online.
+            let client = super::effects::WriteClient::new(session.timeout);
+            let synced = if undo {
+                client
+                    .request_json(
+                        reqwest::Method::DELETE,
+                        &format!("preferences/decline/{id}"),
+                        None,
+                    )
+                    .is_ok()
+            } else {
+                client
+                    .request_json(
+                        reqwest::Method::POST,
+                        "preferences/decline",
+                        Some(&json!({ "packageId": id })),
+                    )
+                    .is_ok()
+            };
+
+            let mut text = Text::default();
+            if undo {
+                text.line(format!(
+                    "Restored {id} to marketplace search and suggestions."
+                ));
+            } else {
+                text.line(format!(
+                    "Declined {id}; it will stay hidden from suggestions even after updates."
+                ));
+            }
+            Report::new(
+                json!({
+                    "id": id,
+                    "declined": !undo,
+                    "declinedPackages": prefs.declined_list(),
+                    "synced": synced,
+                }),
+                text.into_string(),
+            )
         }
     }
 }

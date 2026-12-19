@@ -1,7 +1,13 @@
 use super::{
     compute_listing, find_version, latest_version, load_package, load_package_with_versions,
 };
-use crate::publish::model::{blank, check_owner, is_valid_replacement, DeprecationRequest};
+use crate::publish::bindings::{
+    load_active_binding_by_id, normalize_ref, normalize_repo_url, normalize_source_root,
+};
+use crate::publish::model::{
+    blank, check_owner, is_valid_replacement, AdoptGitRequest, DeprecationRequest,
+};
+use crate::publish::plans;
 use crate::{AppState, Error, Identity, Result};
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
@@ -263,7 +269,99 @@ pub async fn set_deprecation(
     Ok(())
 }
 
-/// Takes a Git-managed package off Git so manual publishes work again and `publish-repo` stops pruning it.
+/// Owner-approved adoption: binds a direct or detached package to a Git repository/binding
+/// while preserving version history, access rules, and installs.
+pub async fn adopt_git(
+    state: &AppState,
+    user: &Identity,
+    ns: &str,
+    package_id: &str,
+    request: AdoptGitRequest,
+) -> Result<()> {
+    user.person()?;
+    check_manager(&state.db, user, ns).await?;
+    let (binding_id, repo_url, branch, source_root) = if let Some(bid) = request.binding_id {
+        let binding = load_active_binding_by_id(&state.db, bid)
+            .await?
+            .filter(|b| b.namespace == ns)
+            .ok_or_else(|| Error::not_found(&format!("Repository binding {bid} in {ns}")))?;
+        (
+            Some(binding.id),
+            normalize_repo_url(&binding.repo_url),
+            normalize_ref(&binding.protected_ref),
+            binding.source_root,
+        )
+    } else {
+        let raw_url = request
+            .source_repo_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Error::invalid("Provide either `bindingId` or `sourceRepoUrl` to adopt into Git.")
+            })?;
+        let repo_url = normalize_repo_url(raw_url);
+        let branch = request
+            .source_branch
+            .as_deref()
+            .map(normalize_ref)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "main".to_string());
+        let source_root = normalize_source_root(request.source_root.as_deref())?;
+        (None, repo_url, branch, source_root)
+    };
+
+    let mut tx = state.db.begin().await?;
+    crate::db::lock(&mut tx, ns).await?;
+    let (pkg, versions) = load_package_with_versions(&mut tx, ns, package_id)
+        .await?
+        .ok_or_else(|| Error::not_found(&format!("The package {ns}/{package_id}")))?;
+    let now = Utc::now();
+    sqlx::query(
+        r#"UPDATE "Packages"
+           SET "ManagedByGit" = true,
+               "SourceBindingId" = $1,
+               "DetachedAt" = NULL,
+               "DetachedFromRepoUrl" = NULL,
+               "UpdatedAt" = $2
+           WHERE "Id" = $3"#,
+    )
+    .bind(binding_id)
+    .bind(now)
+    .bind(pkg.id)
+    .execute(&mut *tx)
+    .await?;
+
+    // Record the adopted source on the newest version so provenance collision checks match immediately.
+    if let Some(live) = latest_version(&pkg, &versions) {
+        sqlx::query(
+            r#"UPDATE "PackageVersions"
+               SET "SourceRepoUrl" = $1, "SourceBranch" = $2, "SourceRoot" = $3, "ManagedByGit" = true
+               WHERE "Id" = $4"#,
+        )
+        .bind(&repo_url)
+        .bind(&branch)
+        .bind(&source_root)
+        .bind(live.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    plans::invalidate_for_package(&mut tx, ns, package_id).await?;
+    crate::db::audit(
+        &mut tx,
+        &user.account,
+        "git.adopt",
+        &format!("{ns}/{package_id}"),
+        Some(&format!("{repo_url} ({branch}:{source_root})")),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Takes a Git-managed package off Git so manual publishes work again, invalidates outstanding
+/// previews, and prevents the old pipeline from silently reclaiming it without fresh adoption.
 pub async fn detach_git(
     state: &AppState,
     user: &Identity,
@@ -273,24 +371,33 @@ pub async fn detach_git(
     check_manager(&state.db, user, ns).await?;
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let pkg = load_package(&mut tx, ns, package_id)
+    let (pkg, versions) = load_package_with_versions(&mut tx, ns, package_id)
         .await?
         .ok_or_else(|| Error::not_found(&format!("The package {ns}/{package_id}")))?;
     if pkg.managed_by_git {
         let now = Utc::now();
+        let prev_repo = latest_version(&pkg, &versions).and_then(|v| v.source_repo_url.clone());
         sqlx::query(
-            r#"UPDATE "Packages" SET "ManagedByGit" = false, "UpdatedAt" = $1 WHERE "Id" = $2"#,
+            r#"UPDATE "Packages"
+               SET "ManagedByGit" = false,
+                   "SourceBindingId" = NULL,
+                   "DetachedAt" = $1,
+                   "DetachedFromRepoUrl" = $2,
+                   "UpdatedAt" = $1
+               WHERE "Id" = $3"#,
         )
         .bind(now)
+        .bind(&prev_repo)
         .bind(pkg.id)
         .execute(&mut *tx)
         .await?;
+        plans::invalidate_for_package(&mut tx, ns, package_id).await?;
         crate::db::audit(
             &mut tx,
             &user.account,
             "git.detach",
             &format!("{ns}/{package_id}"),
-            None,
+            prev_repo.as_deref(),
         )
         .await?;
     }

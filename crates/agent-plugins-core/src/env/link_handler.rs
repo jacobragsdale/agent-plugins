@@ -24,6 +24,11 @@ fn command(exe: &Path) -> String {
 }
 
 #[cfg(windows)]
+pub fn unregister(exe: &Path) -> Result<(), String> {
+    live::unregister(exe)
+}
+
+#[cfg(windows)]
 mod live {
     use std::io;
     use std::path::Path;
@@ -41,6 +46,14 @@ mod live {
         }
     }
 
+    pub(super) fn unregister(exe: &Path) -> Result<(), String> {
+        if current()?.as_deref() == Some(super::command(exe).as_str()) {
+            super::super::windows::hkcu()
+                .delete_subkey_all(KEY)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
     pub(super) fn register(exe: &Path) -> Result<(), String> {
         let command = super::command(exe);
         if current()?.as_deref() == Some(command.as_str()) {

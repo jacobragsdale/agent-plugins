@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   ButtonLink,
+  TextLink,
   ChevronDownIcon,
   FilterIcon,
   Popover,
@@ -12,24 +13,40 @@ import {
   Skeleton,
   SparklesIcon,
   XIcon,
+  toast,
 } from "@basis/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import { useCatalog, useMe, useRecommendations, useSearch } from "#api/client.ts";
+import {
+  useCatalog,
+  useDeclinePackage,
+  useMe,
+  usePreferences,
+  useRecommendations,
+  useSearch,
+} from "#api/client.ts";
 import type { CatalogPackage, QualityTier, StarterBundleRecommendation } from "#api/client.ts";
 import {
   QUALITY_TIERS,
   categories,
   formatComposition,
+  hasSkill,
   isMcpServer,
   publisher,
   resolveCatalogResults,
 } from "#catalog.ts";
 import type { Kind, Search } from "#catalog.ts";
 import { PackageCard } from "#components/package-card.tsx";
-import { installedOnPrimaryDevice, InstallAction, SetupBanner } from "#components/setup-banner.tsx";
+import {
+  installedOnPrimaryDevice,
+  InstallAction,
+  SetupBanner,
+  appNames,
+  primaryDevice,
+  hasApps,
+} from "#components/setup-banner.tsx";
 import { DiscoverySearch } from "#pages/home.tsx";
 
 function StarterBundleCard({
@@ -38,13 +55,13 @@ function StarterBundleCard({
   readonly bundle: StarterBundleRecommendation;
 }): ReactElement {
   const mcpCount = bundle.members.filter(isMcpServer).length;
-  const skillCount = bundle.members.length - mcpCount;
+  const skillCount = bundle.members.filter(hasSkill).length;
   const visibleMemberIds = bundle.members.map((member) => member.id);
   const memberNames = Object.fromEntries(bundle.members.map((member) => [member.id, member.name]));
 
   return (
     <article className="relative flex flex-col gap-3 rounded-[12px] border border-edge/85 bg-card p-[22px] transition-shadow hover:border-primary/40 hover:shadow-[0_6px_22px_#1e396510]">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <span
             aria-hidden="true"
@@ -105,8 +122,12 @@ function CuratedSection({
   packages,
   installed,
   department,
+  onHide,
+  hidingIds,
 }: {
   readonly title: string;
+  readonly onHide: (pkg: CatalogPackage) => void;
+  readonly hidingIds: ReadonlySet<string>;
   readonly description?: string | undefined;
   readonly action?: ReactElement | undefined;
   readonly packages: readonly CatalogPackage[];
@@ -129,6 +150,8 @@ function CuratedSection({
             pkg={pkg}
             installed={installed.has(pkg.id)}
             department={department}
+            hiding={hidingIds.has(pkg.id)}
+            onDecline={() => onHide(pkg)}
           />
         ))}
       </div>
@@ -147,6 +170,9 @@ export function CatalogPage({
 }): ReactElement {
   const me = useMe();
   const catalog = useCatalog();
+  const agents = hasApps(me.data) ? appNames(primaryDevice(me.data), "conjunction") : "";
+  const preferences = usePreferences();
+  const declinePackage = useDeclinePackage();
   const navigate = useNavigate();
 
   const trimmedQuery = (search.q ?? "").trim();
@@ -183,6 +209,9 @@ export function CatalogPage({
     debouncedQuery.length > 0,
   );
 
+  const searching =
+    Boolean(trimmedQuery) && (trimmedQuery !== debouncedQuery || serverSearch.isLoading);
+  const loadingCards = catalog.isLoading || me.isLoading || preferences.isLoading;
   const currentPath =
     mode === "home" && kind === "all"
       ? "/"
@@ -197,19 +226,54 @@ export function CatalogPage({
     });
   }
 
-  const packages = catalog.data?.packages ?? [];
+  const [hidingIds, setHidingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const declinedSet = new Set(preferences.data?.exclusions ?? []);
+  const packages = (catalog.data?.packages ?? []).filter(
+    (p) => !p.deprecated && !declinedSet.has(p.id),
+  );
   const installed = installedOnPrimaryDevice(me.data);
   const department = recommendations.data?.department ?? me.data?.department ?? null;
 
-  const { results, tabCounts, reasonById } = resolveCatalogResults({
+  const { results, tabCounts, reasonById, matchedTermsById } = resolveCatalogResults({
     packages,
     search,
     kind,
     installed,
     serverData: serverSearch.data,
+    hidden: declinedSet,
   });
 
+  const handleDecline = (pkg: CatalogPackage) => {
+    if (hidingIds.has(pkg.id)) return;
+    setHidingIds((prev) => new Set(prev).add(pkg.id));
+    void declinePackage
+      .mutateAsync(pkg.id)
+      .then(() => {
+        toast.add({
+          title: `Hidden ${pkg.name}. Restore it anytime from My setup.`,
+          type: "success",
+        });
+      })
+      .catch((err) => {
+        toast.add({
+          title: err instanceof Error ? err.message : "Could not save preference.",
+          type: "destructive",
+        });
+      })
+      .finally(() => {
+        setHidingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(pkg.id);
+          return next;
+        });
+      });
+  };
+
   const teams = new Map(packages.map((pkg) => [pkg.namespace, publisher(pkg)]));
+  if (search.team && !teams.has(search.team)) {
+    const known = (catalog.data?.packages ?? []).find((p) => p.namespace === search.team);
+    teams.set(search.team, known ? publisher(known) : search.team);
+  }
   const tierLabel = QUALITY_TIERS.find((t) => t.id === search.tier)?.label;
   const filters = [
     {
@@ -230,7 +294,14 @@ export function CatalogPage({
     },
   ].filter((f) => f.label);
 
-  const recs = recommendations.data;
+  const suggestions = recommendations.data;
+  const shown = (pkg: CatalogPackage) => !declinedSet.has(pkg.id);
+  const recs = suggestions && {
+    ...suggestions,
+    forYourTeam: suggestions.forYourTeam.filter(shown),
+    companyEssentials: suggestions.companyEssentials.filter(shown),
+    popularWithPeers: suggestions.popularWithPeers.filter(shown),
+  };
   const hasCuratedContent = Boolean(
     recs &&
     (recs.starterBundles.length > 0 ||
@@ -238,11 +309,13 @@ export function CatalogPage({
       recs.companyEssentials.length > 0 ||
       recs.popularWithPeers.length > 0),
   );
-  const showCuratedHome = wantCurated && (recommendations.isLoading || hasCuratedContent);
+  const showCuratedHome =
+    wantCurated && (loadingCards || recommendations.isLoading || hasCuratedContent);
 
   return (
     <>
       <DiscoverySearch
+        agents={agents}
         kind={kind}
         query={search.q ?? ""}
         onChange={(q) => change({ q: q || undefined })}
@@ -251,7 +324,7 @@ export function CatalogPage({
         <SetupBanner />
 
         {showCuratedHome ? (
-          recommendations.isLoading && !recs ? (
+          loadingCards || (recommendations.isLoading && !recs) ? (
             <div className="space-y-8">
               <div className="grid gap-5 md:grid-cols-3">
                 {[1, 2, 3].map((n) => (
@@ -266,16 +339,33 @@ export function CatalogPage({
             </div>
           ) : (
             recs && (
-              <div className="space-y-12">
+              <div className="space-y-8">
+                <nav aria-label="Browse catalog" className="flex flex-wrap items-center gap-2">
+                  <ButtonLink render={<Link to="/explore" search={{}} />}>
+                    All plugins ({packages.length})
+                  </ButtonLink>
+                  <ButtonLink variant="outline" render={<Link to="/skills" search={{}} />}>
+                    Skills
+                  </ButtonLink>
+                  <ButtonLink variant="outline" render={<Link to="/mcp" search={{}} />}>
+                    MCP servers
+                  </ButtonLink>
+                </nav>
                 {recs.starterBundles.length > 0 && (
                   <section className="space-y-4">
                     <div>
                       <h2 className="text-xl font-semibold tracking-[-0.02em]">Starter bundles</h2>
                       <p className="mt-0.5 text-sm text-muted-foreground">
-                        Install a curated starter set with one review.
+                        Review the included plugins together before installing.
                       </p>
                     </div>
-                    <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                    <div
+                      className={
+                        recs.starterBundles.length === 2
+                          ? "grid gap-5 md:grid-cols-2"
+                          : "grid gap-5 md:grid-cols-2 lg:grid-cols-3"
+                      }
+                    >
                       {recs.starterBundles.map((bundle) => (
                         <StarterBundleCard key={bundle.id} bundle={bundle} />
                       ))}
@@ -285,6 +375,8 @@ export function CatalogPage({
 
                 {recs.forYourTeam.length > 0 && (
                   <CuratedSection
+                    onHide={handleDecline}
+                    hidingIds={hidingIds}
                     title="Recommended for your team"
                     description="Plugins maintained for the teams and groups you belong to."
                     packages={recs.forYourTeam}
@@ -295,6 +387,8 @@ export function CatalogPage({
 
                 {recs.companyEssentials.length > 0 && (
                   <CuratedSection
+                    onHide={handleDecline}
+                    hidingIds={hidingIds}
                     title="Company essentials"
                     description="Official, company-maintained plugins ready for everyone."
                     action={
@@ -315,6 +409,8 @@ export function CatalogPage({
 
                 {recs.popularWithPeers.length > 0 && (
                   <CuratedSection
+                    onHide={handleDecline}
+                    hidingIds={hidingIds}
                     title={department ? `Popular in ${department}` : "Popular with peers"}
                     description="Widely adopted plugins across your department."
                     packages={recs.popularWithPeers}
@@ -322,29 +418,6 @@ export function CatalogPage({
                     department={department}
                   />
                 )}
-
-                <section className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-edge bg-card p-6">
-                  <div className="space-y-1">
-                    <h2 className="text-lg font-semibold">Explore all plugins</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Browse the full catalog
-                      {packages.length > 0 ? ` (${String(packages.length)} plugins)` : ""} by type,
-                      team, or quality tier.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <ButtonLink render={<Link to="/explore" search={{}} />}>
-                      Browse all plugins
-                      <ArrowRightIcon data-icon="inline-end" aria-hidden="true" />
-                    </ButtonLink>
-                    <ButtonLink variant="outline" render={<Link to="/skills" search={{}} />}>
-                      Skills
-                    </ButtonLink>
-                    <ButtonLink variant="outline" render={<Link to="/mcp" search={{}} />}>
-                      MCP servers
-                    </ButtonLink>
-                  </div>
-                </section>
               </div>
             )
           )
@@ -365,7 +438,9 @@ export function CatalogPage({
                     className={`flex h-[40px] items-center gap-2 rounded-[8px] px-4 text-sm font-medium ${kind === id ? "bg-[#1e3557] text-[#fff] dark:bg-[#cbddfa] dark:text-[#142645]" : "text-muted-foreground hover:bg-muted"}`}
                   >
                     {label}
-                    {catalog.data && <span className="text-xs opacity-85">{tabCounts[id]}</span>}
+                    <span className="inline-block min-w-5 text-xs tabular-nums opacity-85">
+                      {loadingCards || searching ? "…" : tabCounts[id]}
+                    </span>
                   </Link>
                 ))}
               </nav>
@@ -377,6 +452,7 @@ export function CatalogPage({
                 >
                   <button
                     type="button"
+                    aria-pressed={!search.tier}
                     onClick={() => change({ tier: undefined })}
                     className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${!search.tier ? "bg-primary/12 text-primary" : "text-muted-foreground hover:text-foreground"}`}
                   >
@@ -386,6 +462,7 @@ export function CatalogPage({
                     <button
                       key={id}
                       type="button"
+                      aria-pressed={search.tier === id}
                       onClick={() => change({ tier: search.tier === id ? undefined : id })}
                       className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${search.tier === id ? "bg-primary/12 text-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
@@ -510,10 +587,27 @@ export function CatalogPage({
                 ))}
               </div>
             )}
+            {trimmedQuery && !searching && serverSearch.isError && (
+              <p role="alert" className="mb-3 text-sm">
+                Showing local matches. Ranked search is unavailable.{" "}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={serverSearch.isFetching}
+                  onClick={() => void serverSearch.refetch()}
+                >
+                  Try again
+                </Button>
+              </p>
+            )}
             <span className="sr-only" role="status">
-              {results.length === 1 ? "1 result" : `${String(results.length)} results`}
+              {searching || loadingCards
+                ? "Loading results"
+                : results.length === 1
+                  ? "1 result"
+                  : `${String(results.length)} results`}
             </span>
-            {catalog.isLoading || (search.installed && me.isLoading) ? (
+            {loadingCards || searching ? (
               <div className="grid gap-5 md:grid-cols-3">
                 {[1, 2, 3].map((n) => (
                   <Skeleton key={n} className="h-[220px] rounded-xl" />
@@ -522,15 +616,37 @@ export function CatalogPage({
             ) : catalog.isError ? (
               <div role="alert" className="space-y-3 py-12 text-center">
                 <p>We couldn’t load the catalog.</p>
-                <Button onClick={() => void catalog.refetch()}>Try again</Button>
+                <Button disabled={catalog.isFetching} onClick={() => void catalog.refetch()}>
+                  {catalog.isFetching ? "Loading…" : "Try again"}
+                </Button>
               </div>
             ) : results.length === 0 ? (
               <div className="space-y-3 py-12 text-center">
-                <p>
-                  {packages.length
-                    ? "No plugins match your search."
-                    : "No plugins are available yet."}
-                </p>
+                {search.installed && !installed.size ? (
+                  agents ? (
+                    <p>No plugins installed yet for {agents}.</p>
+                  ) : (
+                    <TextLink render={<Link to="/installed" />}>
+                      Connect your AI agent to install plugins
+                    </TextLink>
+                  )
+                ) : (
+                  <p>
+                    {!packages.length
+                      ? "No plugins are available yet."
+                      : trimmedQuery
+                        ? "No " +
+                          (kind === "skill"
+                            ? "skills"
+                            : kind === "mcp"
+                              ? "MCP servers"
+                              : "plugins") +
+                          " match “" +
+                          trimmedQuery +
+                          "”."
+                        : "No plugins match these filters."}
+                  </p>
+                )}
                 {packages.length > 0 && (
                   <Link to="/explore" search={{}} className="text-primary underline">
                     Show all plugins
@@ -546,6 +662,9 @@ export function CatalogPage({
                     installed={installed.has(pkg.id)}
                     department={department}
                     reason={reasonById.get(pkg.id)}
+                    matchedTerms={matchedTermsById.get(pkg.id)}
+                    hiding={hidingIds.has(pkg.id)}
+                    onDecline={trimmedQuery ? () => handleDecline(pkg) : undefined}
                   />
                 ))}
               </div>

@@ -213,6 +213,9 @@ fn enrich_with_marketplace(paths: &SystemPaths, mut state: AppState) -> AppState
         installed_versions,
         std::collections::BTreeMap::new(),
     )];
+    if let Some(ledger) = &ledger {
+        events[0].setup = super::setup_report(paths, ledger);
+    }
     for update in &state.auto_update_report.updated_items {
         let agents = ledger.as_ref().map_or_else(
             || agents.clone(),

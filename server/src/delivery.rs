@@ -225,17 +225,16 @@ fn read(bytes: Vec<u8>, path: &str, portal: bool) -> Result<Response> {
         return Err(Error::new(413, "File exceeds source size limit."));
     }
     if portal && data.len() <= 5 * 1024 * 1024 {
-        let mime = match path
-            .rsplit('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
+        let mime = match std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
         {
-            "png" => Some("image/png"),
-            "jpg" | "jpeg" => Some("image/jpeg"),
-            "gif" => Some("image/gif"),
-            "webp" => Some("image/webp"),
+            Some("png") => Some("image/png"),
+            Some("jpg" | "jpeg") => Some("image/jpeg"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
             _ => None,
         };
         if let Some(mime) = mime {
@@ -246,11 +245,78 @@ fn read(bytes: Vec<u8>, path: &str, portal: bool) -> Result<Response> {
         return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], data).into_response());
     }
     Ok((
-        [(
-            header::CONTENT_DISPOSITION,
-            attachment(path.rsplit('/').next().unwrap_or_default()),
-        )],
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                attachment(path.rsplit('/').next().unwrap_or_default()),
+            ),
+        ],
         data,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            for (name, bytes) in entries {
+                zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn extensionless_and_binary_files_use_safe_content_types() {
+        let big = vec![b'a'; 1024 * 1024 + 1];
+        let zip = make_zip(&[
+            ("png", b"not an image"),
+            (".png", b"dotfile"),
+            ("dir.png/plain", b"hello"),
+            ("assets/logo.png", b"\x89PNG\r\n\x1a\n"),
+            ("assets/app.wasm", b"\x00asm\x01\x00\x00\x00"),
+            ("large.json", &big),
+        ]);
+
+        for text_path in ["png", ".png", "dir.png/plain"] {
+            let res = read(zip.clone(), text_path, true).unwrap();
+            assert_eq!(
+                res.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/plain; charset=utf-8",
+                "expected text/plain for {text_path}"
+            );
+        }
+
+        let img = read(zip.clone(), "assets/logo.png", true).unwrap();
+        assert_eq!(
+            img.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
+
+        for attachment_path in ["assets/app.wasm", "large.json"] {
+            let res = read(zip.clone(), attachment_path, true).unwrap();
+            assert_eq!(
+                res.headers().get(header::CONTENT_TYPE).unwrap(),
+                "application/octet-stream",
+                "expected octet-stream for {attachment_path}"
+            );
+            assert!(res
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("attachment;"));
+        }
+    }
 }

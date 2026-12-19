@@ -17,7 +17,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 
 import { useBundle, useMe } from "#api/client.ts";
-import { formatComposition, isMcpServer } from "#catalog.ts";
+import { formatComposition, hasSkill, isMcpServer } from "#catalog.ts";
 import { PackageCard } from "#components/package-card.tsx";
 import { installedOnPrimaryDevice, InstallAction, SetupBanner } from "#components/setup-banner.tsx";
 
@@ -28,10 +28,10 @@ export function BundlePage({
   readonly ns: string;
   readonly bundleId: string;
 }): ReactElement {
-  const { data: me } = useMe();
+  const { data: me, isLoading: setupLoading } = useMe();
   const { data: detail, isLoading, error } = useBundle(ns, bundleId);
 
-  if (isLoading) {
+  if (isLoading || setupLoading) {
     return (
       <Page title={`${ns}/${bundleId}`}>
         <title>{`${ns}/${bundleId} · Agent Plugins`}</title>
@@ -67,7 +67,7 @@ export function BundlePage({
   const visibleMemberIds = detail.packages.map((p) => p.id);
   const memberNames = Object.fromEntries(detail.packages.map((p) => [p.id, p.name]));
   const mcpCount = detail.packages.filter(isMcpServer).length;
-  const skillCount = detail.packages.length - mcpCount;
+  const skillCount = detail.packages.filter(hasSkill).length;
   const publisherName =
     detail.publisher.displayName ?? detail.publisher.account ?? detail.namespace;
   const shareUrl =

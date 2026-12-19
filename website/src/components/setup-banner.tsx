@@ -1,3 +1,4 @@
+import { connectedAgents, agentList, connectionTitle } from "#agent-choices.ts";
 import {
   Button,
   ButtonLink,
@@ -10,7 +11,8 @@ import {
   DialogTrigger,
   DownloadIcon,
   PlusIcon,
-  Skeleton,
+  readPreferences,
+  themeChangeEvent,
   toast,
 } from "@basis/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -20,6 +22,9 @@ import type { ReactElement } from "react";
 
 import { useDownloadsManifest, useMe } from "#api/client.ts";
 import type { ConnectedDevice, DownloadsManifest, Me } from "#api/client.ts";
+
+import { useReview, useSetupProgress } from "./device-review.tsx";
+import { RefreshButton } from "./feedback.tsx";
 
 export type TargetKind = "package" | "bundle";
 export type TrackedActionKind = "install" | "uninstall";
@@ -47,21 +52,7 @@ export interface TrackedAction {
   readonly openingToastId: string | null;
 }
 
-const APP_LABELS: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  "claude-desktop": "Claude Desktop",
-  codex: "Codex",
-  cursor: "Cursor",
-  "github-copilot": "GitHub Copilot",
-  "grok-build": "Grok Build",
-  opencode: "OpenCode",
-  pi: "Pi",
-  chatgpt: "ChatGPT",
-};
-
-export function formatAgentName(id: string): string {
-  return APP_LABELS[id] ?? id;
-}
+export { formatAgentName } from "#agent-choices.ts";
 
 const ENVIRONMENT_LABELS: Readonly<Record<string, string>> = {
   "windows-vdi": "Windows VDI",
@@ -83,12 +74,6 @@ export function deviceDisplayLabel(
   device: Pick<ConnectedDevice, "device" | "environment">,
 ): string {
   return formatEnvironmentName(device.environment) ?? device.device;
-}
-
-export function setupDeepLink(installId?: string, kind: TargetKind = "package"): string {
-  return installId
-    ? `agent-plugins://setup?install=${encodeURIComponent(installId)}&kind=${kind}`
-    : "agent-plugins://setup";
 }
 
 // The retired desktop app also reported agents. Only the 2.1+ helper
@@ -158,17 +143,34 @@ export function primaryDevice(
   if (me?.devices && me.devices.length > 0) {
     const helperDevices = me.devices.filter((d) => isHelper(d.version));
     const pool = helperDevices.length > 0 ? helperDevices : me.devices;
+    const connectedPool = pool.filter((d) => Boolean(d.agents?.length));
+    const activePool = connectedPool.length > 0 ? connectedPool : pool;
     const hint = platformOverride === undefined ? browserPlatformHint() : platformOverride;
     if (hint) {
-      const matched = pool.find((d) => deviceMatchesPlatform(d, hint));
+      const matched = activePool.find((d) => deviceMatchesPlatform(d, hint));
       if (matched) return matched;
     }
-    return pool[0] ?? null;
+    return activePool[0] ?? null;
   }
   if (me?.app) {
     return { ...me.app, device: me.app.os ?? "This computer" };
   }
   return null;
+}
+
+export function appNames(
+  device?: ConnectedDevice | null,
+  type: "conjunction" | "disjunction" = "disjunction",
+): string {
+  return agentList(connectedAgents(device), type);
+}
+
+export function openingHelper(): void {
+  toast.add({
+    title: "Opening Agent Plugins",
+    description:
+      "Allow your browser to open the helper. If nothing appears, check your setup on this computer.",
+  });
 }
 
 export function installedOnPrimaryDevice(
@@ -359,8 +361,8 @@ export function startTrackedAction(input: {
       title: `Opening Agent Plugins for ${input.name}`,
       description:
         input.action === "uninstall"
-          ? "Confirm the removal in the tab that opens."
-          : "Confirm the installation in the tab that opens.",
+          ? "Confirm removal in Agent Plugins. This page updates automatically."
+          : "Review the installation in Agent Plugins. This page updates automatically.",
     });
   }
 
@@ -398,8 +400,7 @@ export function startTrackedAction(input: {
         current.action === "uninstall"
           ? `No removal confirmation received for ${current.name}`
           : `No confirmation received for ${current.name}`,
-      description:
-        "Make sure the Agent Plugins confirmation tab opened. If not, open setup or download the latest helper.",
+      description: "Still waiting for the helper. Finish your review or check your setup.",
       type: "warning",
     });
     emitActionsChange();
@@ -451,6 +452,7 @@ export function reconcileTrackedActions(me: Pick<Me, "app" | "devices"> | undefi
       }
       toast.add({
         title: `Installed ${entry.name}`,
+        description: `Try it in a new chat in ${appNames(me.devices?.find((d) => d.device === entry.device) ?? primaryDevice(me)) || "your connected agent"}.`,
         type: "success",
       });
     } else {
@@ -502,24 +504,35 @@ export function ActionTrackerObserver(): null {
 
   const hasWaiting = [...snapshot.values()].some((e) => e.phase === "waiting");
   const hasActive = snapshot.size > 0;
+  const { refetch } = me;
 
   useEffect(() => {
-    reconcileTrackedActions(me.data);
-  }, [me.data, snapshot.size]);
+    if (hasActive) reconcileTrackedActions(me.data);
+  }, [me.data, hasActive]);
 
   useEffect(() => {
-    if (!hasWaiting) return undefined;
-    const poll = window.setInterval(() => {
-      void me.refetch();
-    }, INSTALL_POLL_MS);
+    if (!hasActive) return undefined;
+    const poll = window.setInterval(
+      () => {
+        if (
+          !hasWaiting &&
+          [...snapshot.values()].every((entry) => Date.now() - entry.startedAt > 120000)
+        ) {
+          window.clearInterval(poll);
+          return;
+        }
+        if (document.visibilityState !== "hidden") void refetch({ cancelRefetch: false });
+      },
+      hasWaiting ? INSTALL_POLL_MS : 10000,
+    );
     return () => window.clearInterval(poll);
-  }, [hasWaiting, me]);
+  }, [hasActive, hasWaiting, refetch, snapshot]);
 
   useEffect(() => {
     if (!hasActive) return undefined;
     const reconcileOnReturn = () => {
       if (document.visibilityState === "hidden") return;
-      void me.refetch();
+      void refetch({ cancelRefetch: false });
     };
     window.addEventListener("focus", reconcileOnReturn);
     document.addEventListener("visibilitychange", reconcileOnReturn);
@@ -527,7 +540,7 @@ export function ActionTrackerObserver(): null {
       window.removeEventListener("focus", reconcileOnReturn);
       document.removeEventListener("visibilitychange", reconcileOnReturn);
     };
-  }, [hasActive, me]);
+  }, [hasActive, refetch]);
 
   return null;
 }
@@ -536,34 +549,30 @@ export function ActionTrackerObserver(): null {
 // Setup Guide & Dialog
 // ---------------------------------------------------------------------------
 
-type Platform = "windows" | "linux";
+function watchTheme(update: () => void) {
+  document.addEventListener(themeChangeEvent, update);
+  return () => document.removeEventListener(themeChangeEvent, update);
+}
 
-export function SetupGuide({
-  upgrade = false,
-  installId,
-  installName,
-  kind = "package",
-}: {
-  readonly upgrade?: boolean;
-  readonly installId?: string | undefined;
-  readonly installName?: string | undefined;
-  readonly kind?: TargetKind | undefined;
-}): ReactElement {
+const setupFilename = "Agent-Plugins-Setup.exe";
+
+function setupTheme() {
+  return readPreferences().mode;
+}
+
+export function SetupGuide({ upgrade = false }: { readonly upgrade?: boolean }): ReactElement {
   const manifest = useDownloadsManifest();
-  const [platform, setPlatform] = useState<Platform>(() =>
-    !upgrade &&
-    typeof navigator !== "undefined" &&
-    /linux/i.test(navigator.userAgent) &&
-    !/android/i.test(navigator.userAgent)
-      ? "linux"
-      : "windows",
-  );
-  const windows = platform === "windows";
+  const theme = useSyncExternalStore(watchTheme, setupTheme);
+  const [step, setStep] = useState<"start" | "waiting" | "delayed">("start");
   const href =
-    downloadPath(manifest.data?.release ?? null, platform) ??
-    (windows
-      ? "/downloads/windows-x64/agent-plugins.exe"
-      : "/downloads/linux-x64/agent-plugins.tar.gz");
+    downloadPath(manifest.data?.release ?? null, "windows") ??
+    "/downloads/windows-x64/agent-plugins.exe";
+  // Edge retains the URL in the file's download information. Keep the same
+  // signed file and filename in every theme, and leave legacy external links intact.
+  const downloadHref =
+    href.startsWith("/downloads/") && theme !== "system"
+      ? `${href}${href.includes("?") ? "&" : "?"}theme=${encodeURIComponent(theme)}`
+      : href;
   const available = useQuery({
     queryKey: ["download-available", href],
     enabled: !manifest.isLoading,
@@ -573,73 +582,83 @@ export function SetupGuide({
     },
     retry: false,
   });
-  const system = windows ? "Windows" : "Linux";
-  const targetLabel = installName ?? installId;
-  return (
-    <div className="space-y-5 text-sm">
-      <p className="text-muted-foreground">
-        {upgrade
-          ? "You can now manage plugins in your browser. The update replaces the desktop app and keeps your installed skills."
-          : "Agent Plugins connects this site to your AI apps. Set it up once per computer. If you have the old desktop app, setup will help you update it."}
-      </p>
-      {installId && (
-        <p className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-sm">
-          After connecting your apps, return to this tab to install{" "}
-          <strong className="font-semibold">{targetLabel}</strong>.
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        {manifest.isLoading || available.isLoading ? (
-          <Skeleton className="h-10 w-48" />
-        ) : available.data ? (
-          <ButtonLink
-            size="lg"
-            render={<a href={href} download={windows ? "Agent-Plugins-Setup.exe" : true} />}
-          >
-            <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-            {upgrade && windows ? "Download update for Windows" : `Download for ${system}`}
-          </ButtonLink>
-        ) : (
-          <p role="status" className="text-sm text-muted-foreground">
-            The {system} download is unavailable. Please try again later.
-          </p>
-        )}
-        <Button variant="ghost" onClick={() => setPlatform(windows ? "linux" : "windows")}>
-          Switch to {windows ? "Linux" : "Windows"}
+  useEffect(() => {
+    if (step !== "waiting") return undefined;
+    const timer = window.setTimeout(() => setStep("delayed"), 45000);
+    return () => window.clearTimeout(timer);
+  }, [step]);
+  // The stable download path works while the versioned manifest is in flight.
+  if (available.isError || available.data === false)
+    return (
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <p role="alert">The installer is unavailable right now.</p>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={available.isFetching || manifest.isFetching}
+          onClick={() => {
+            void manifest.refetch().then((res) => {
+              const nextHref =
+                downloadPath(res.data?.release ?? null, "windows") ??
+                "/downloads/windows-x64/agent-plugins.exe";
+              if (nextHref === href) return available.refetch();
+              return undefined;
+            });
+          }}
+        >
+          {available.isFetching || manifest.isFetching ? "Checking…" : "Try again"}
         </Button>
       </div>
-      {available.data && (
-        <ol className="list-decimal space-y-3 pl-5">
-          <li className="pl-1">
-            {windows
-              ? "Double-click the downloaded app to open setup in your browser."
-              : "Extract the archive and double-click agent-plugins. If needed, allow the file to run in its Properties."}
-          </li>
-          <li className="pl-1">
-            {upgrade && windows
-              ? "Follow the prompts to replace the desktop app. If it’s running, choose Quit Agent Plugins from its tray icon."
-              : "Choose your AI apps and confirm setup."}
-          </li>
-          <li className="pl-1">
-            {installId
-              ? `Return to this tab to review and install ${targetLabel}, then restart your AI apps.`
-              : "Restart your AI apps and return here to check your connection."}
-          </li>
-        </ol>
-      )}
-      {!upgrade && (
-        <div className="flex flex-wrap items-center gap-3 border-t pt-4">
-          Already set up on this computer?
-          <ButtonLink variant="outline" render={<a href={setupDeepLink(installId, kind)} />}>
-            Open setup
-          </ButtonLink>
+    );
+  return (
+    <div className="space-y-4 text-sm">
+      {step === "start" ? (
+        <p>
+          {upgrade ? (
+            "Open the download and follow the prompts. Your installed plugins will stay in place."
+          ) : (
+            <>
+              Open the installer and connect your AI agent. If it finds more than one, choose which
+              to connect. This page will update automatically.
+            </>
+          )}
+        </p>
+      ) : (
+        <div role="status" className="space-y-2 rounded-lg bg-muted p-4">
+          <p className="flex items-center gap-2 font-semibold">
+            <span
+              aria-hidden="true"
+              className="size-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent motion-reduce:animate-none"
+            />
+            {step === "waiting"
+              ? "Waiting for Agent Plugins to connect…"
+              : "Still waiting for Agent Plugins to connect…"}
+          </p>
+          <p>
+            Open <strong>{setupFilename}</strong>
+            {upgrade ? " and follow the update prompts." : " and confirm which agents to connect."}
+          </p>
+          <p>Check your browser’s downloads and use the same account you’re signed in with here.</p>
         </div>
       )}
+      <ButtonLink
+        variant={step === "start" ? "default" : "outline"}
+        render={
+          <a href={downloadHref} onClick={() => setStep("waiting")} download={setupFilename} />
+        }
+      >
+        <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+        {step !== "start"
+          ? "Download again"
+          : upgrade
+            ? "Download update"
+            : "Download Agent Plugins"}
+      </ButtonLink>
     </div>
   );
 }
 
-export function HowItWorks(): ReactElement {
+export function HowItWorks({ agents = "" }: { readonly agents?: string }): ReactElement {
   return (
     <Dialog>
       <DialogTrigger className="cursor-pointer text-sm font-medium text-primary hover:underline">
@@ -649,7 +668,7 @@ export function HowItWorks(): ReactElement {
         <DialogHeader>
           <DialogTitle>What can plugins do?</DialogTitle>
           <DialogDescription>
-            Plugins give the AI assistant you already use at work new ways to help.
+            Plugins give {agents || "your AI agent"} new ways to help.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 text-sm leading-relaxed">
@@ -662,12 +681,13 @@ export function HowItWorks(): ReactElement {
             connection can help it find tickets and summarize a sprint.
           </p>
           <p>
-            Choose a plugin and select <strong>Install</strong>. The first time, you’ll choose which
-            AI apps to connect. Review the details and confirm the installation on your computer.
+            {agents
+              ? "Choose a plugin, review the changes and confirm the installation."
+              : "When you install your first plugin, Agent Plugins will help you connect an AI agent before you review the installation."}
           </p>
           <p>
-            Restart your AI app and ask for what you need in a new chat. For example, “What’s
-            blocking our sprint in Jira?”
+            Start a new chat{agents ? " in " + agents : ""} and try the example prompt on the plugin
+            page.
           </p>
         </div>
       </DialogContent>
@@ -675,27 +695,37 @@ export function HowItWorks(): ReactElement {
   );
 }
 
+function StopWaiting({ entry }: { readonly entry: TrackedAction }): ReactElement {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        clearTrackedAction(entry.key);
+        toast.add({
+          title: "Stopped checking",
+          description: "If Agent Plugins is open, cancel the change there.",
+        });
+      }}
+    >
+      Stop waiting
+    </Button>
+  );
+}
+
 function RecoveryCallout({
   action,
-  id,
   name,
-  kind,
   missingNames,
   trackerKey,
-  showDownload = true,
-  onRefresh,
-  onTryAgain,
 }: {
   readonly action: TrackedActionKind;
-  readonly id: string;
   readonly name: string;
-  readonly kind: TargetKind;
   readonly missingNames?: readonly string[] | undefined;
   readonly trackerKey: string;
-  readonly showDownload?: boolean | undefined;
-  readonly onRefresh: () => void;
-  readonly onTryAgain?: (() => void) | undefined;
 }): ReactElement {
+  const me = useMe();
   return (
     <div
       role="alert"
@@ -713,38 +743,17 @@ function RecoveryCallout({
         </p>
       )}
       <p className="text-muted-foreground">
-        If the confirmation tab didn’t open, make sure the helper is set up on this computer and try
-        again.
+        If you already confirmed, refresh the status. If nothing opened, try again and allow the
+        browser to open Agent Plugins.
       </p>
       <div className="flex flex-wrap gap-2 pt-1">
-        <ButtonLink
-          size="sm"
-          variant="outline"
-          render={<a href={setupDeepLink(action === "install" ? id : undefined, kind)} />}
-        >
-          Open setup
-        </ButtonLink>
-        {showDownload && (
-          <SetupDialog
-            trigger={
-              <Button size="sm" variant="outline">
-                Download helper
-              </Button>
-            }
-          />
-        )}
-        <Button size="sm" variant="ghost" onClick={onRefresh}>
-          Refresh status
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            clearTrackedAction(trackerKey);
-            onTryAgain?.();
-          }}
-        >
-          Try again
+        <RefreshButton
+          label="Refresh status"
+          success="Status checked"
+          checks={{ status: me.refetch }}
+        />
+        <Button size="sm" variant="ghost" onClick={() => clearTrackedAction(trackerKey)}>
+          Dismiss
         </Button>
       </div>
     </div>
@@ -771,11 +780,13 @@ export function SetupDialog({
   readonly memberNames?: Readonly<Record<string, string>> | undefined;
 }): ReactElement {
   const [open, setOpen] = useState(initiallyOpen);
-  const [checked, setChecked] = useState(false);
+
   const me = useMe();
   const ready = hasApps(me.data);
+  const connected = connectedAgents(primaryDevice(me.data));
   const upgrade = needsUpgrade(me.data);
   const primary = primaryDevice(me.data);
+  const review = useReview(primary);
   const installedSet = installedOnPrimaryDevice(me.data);
 
   const trackedIds =
@@ -794,16 +805,16 @@ export function SetupDialog({
   const waiting = activeEntry?.phase === "waiting";
   const timedOut = activeEntry?.phase === "timeout";
 
+  const { refetch } = me;
   useEffect(() => {
     if (!open || ready) return undefined;
-    const poll = window.setInterval(() => {
-      void me.refetch();
-    }, INSTALL_POLL_MS);
     const onFocus = () => {
       if (document.visibilityState !== "hidden") {
-        void me.refetch();
+        void refetch({ cancelRefetch: false });
       }
     };
+    onFocus();
+    const poll = window.setInterval(onFocus, INSTALL_POLL_MS);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -811,7 +822,18 @@ export function SetupDialog({
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [open, ready, me]);
+  }, [open, ready, refetch]);
+
+  useEffect(() => {
+    if (!open || !id || !name) return undefined;
+    savePendingTarget({ id, name, kind, memberIds, memberNames });
+    return () => {
+      const pending = readPendingTarget();
+      if (pending?.id === id && pending.kind === kind) {
+        savePendingTarget(null);
+      }
+    };
+  }, [open, id, name, kind, memberIds, memberNames]);
 
   useEffect(() => {
     if (open && allInstalled && id) {
@@ -844,30 +866,33 @@ export function SetupDialog({
           savePendingTarget({ id, name, kind, memberIds, memberNames });
         } else if (!next) {
           if (id) savePendingTarget(null);
-          setChecked(false);
         }
       }}
     >
       <DialogTrigger render={trigger} />
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-dvh overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>
-            {ready && id
-              ? `Review and install ${name ?? id}`
+            {ready
+              ? id
+                ? `Review and install ${name ?? id}`
+                : connectionTitle(connected)
               : upgrade
                 ? "Update Agent Plugins"
-                : "Set up Agent Plugins"}
+                : "Connect your AI agents"}
           </DialogTitle>
           <DialogDescription>
-            {upgrade
+            {ready
               ? id
-                ? `Update to install ${name}.`
-                : "Your account last connected with the desktop app."
-              : id
-                ? ready
-                  ? `Your AI apps are connected. Confirm installation of ${name}.`
-                  : `Step 1: Connect your AI apps, then review and install ${name}.`
-                : "Connect your AI apps on this computer."}
+                ? "Review the changes before installing " + (name ?? id) + "."
+                : connected.length > 1
+                  ? "You can now install plugins for " + agentList(connected) + "."
+                  : "Choose a plugin to install or manage your connection in My setup."
+              : upgrade
+                ? "Update Agent Plugins to manage your plugins here."
+                : id
+                  ? `Set up Agent Plugins once, then return here to install ${name ?? id}.`
+                  : "Install Agent Plugins once to add skills and tools to Cursor, GitHub Copilot or another AI agent."}
           </DialogDescription>
         </DialogHeader>
 
@@ -883,11 +908,9 @@ export function SetupDialog({
                   1
                 </span>
               )}
-              Step 1: Connect your AI apps
+              {ready ? connectionTitle(connected) : "Connect your AI agent"}
             </li>
-            <span aria-hidden="true" className="text-muted-foreground">
-              →
-            </span>
+
             <li
               className={`flex items-center gap-1.5 ${ready ? "text-foreground" : "text-muted-foreground"}`}
             >
@@ -898,12 +921,23 @@ export function SetupDialog({
               >
                 2
               </span>
-              Step 2: Review and confirm installation
+              Review installation
             </li>
           </ol>
         )}
 
-        {ready && id ? (
+        {ready && id && review ? (
+          <Button
+            onClick={() => {
+              savePendingTarget(null);
+              setOpen(false);
+              onOpenChange?.(false);
+              review({ id, name: name ?? id, kind, action: "install", memberIds, memberNames });
+            }}
+          >
+            Review & install {name ?? id}
+          </Button>
+        ) : ready && id ? (
           <div className="space-y-3">
             <ButtonLink
               render={
@@ -933,45 +967,43 @@ export function SetupDialog({
                 ? kind === "bundle" && totalTracked > 1
                   ? `Installing… ${String(confirmedCount)} of ${String(totalTracked)} confirmed`
                   : "Waiting for confirmation…"
-                : `Review & install ${name ?? id}`}
+                : timedOut
+                  ? "Try again"
+                  : `Review & install ${name ?? id}`}
             </ButtonLink>
             {waiting && (
               <p role="status" className="text-sm text-muted-foreground">
-                Confirm the installation in the Agent Plugins browser tab that opens. This page will
-                update automatically.
+                Confirm the installation in Agent Plugins. This page will update automatically.
               </p>
             )}
+            {waiting && activeEntry && <StopWaiting entry={activeEntry} />}
             {timedOut && activeEntry && (
               <RecoveryCallout
                 action="install"
-                id={id}
                 name={name ?? id}
-                kind={kind}
                 missingNames={missingNames}
                 trackerKey={activeEntry.key}
-                showDownload={false}
-                onRefresh={() => void me.refetch()}
               />
             )}
           </div>
         ) : (
-          <SetupGuide upgrade={upgrade} installId={id} installName={name} kind={kind} />
+          !ready && !me.isError && <SetupGuide upgrade={upgrade} />
         )}
-        {(!ready || (!checked && !id)) && (
-          <Button
-            variant="ghost"
-            disabled={me.isFetching}
-            onClick={() => void me.refetch().then(() => setChecked(true))}
-          >
-            {me.isFetching ? "Checking…" : "Check connection"}
-          </Button>
+        {me.isError && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <p role="alert">We couldn’t check your connection.</p>
+            <RefreshButton label="Try again" checks={{ connection: me.refetch }} />
+          </div>
         )}
-        {checked && !ready && !me.isError && (
-          <p role="status">Finish setup on this computer and check again.</p>
-        )}
-        {me.isError && <p role="alert">Couldn’t check your setup. Try again in a moment.</p>}
         {ready && !id && (
-          <Link to="/installed" className="text-primary underline">
+          <Link
+            to="/installed"
+            onClick={() => {
+              setOpen(false);
+              onOpenChange?.(false);
+            }}
+            className="text-primary underline"
+          >
             View my setup
           </Link>
         )}
@@ -982,13 +1014,22 @@ export function SetupDialog({
 
 export function SetupBanner(): ReactElement | null {
   const me = useMe();
-  if (me.isLoading || hasApps(me.data)) return null;
+  const [open, setOpen] = useState(false);
+  const primary = primaryDevice(me.data);
+  if (!open && primary?.setup && !connectedAgents(primary).length)
+    return (
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-edge bg-card px-6 py-4">
+        <p>No connected AI agents were detected. Scan again in My setup.</p>
+        <ButtonLink render={<Link to="/installed" />}>My setup</ButtonLink>
+      </div>
+    );
+  if (me.isLoading || (hasApps(me.data) && !open)) return null;
   const upgrade = needsUpgrade(me.data);
   return (
     <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-[12px] border border-edge bg-card px-6 py-4">
       <div className="space-y-1">
         <p className="font-semibold">
-          {upgrade ? "An update is available" : "Use plugins in your AI app"}
+          {upgrade ? "An update is available" : "Bring plugins to your AI agents"}
         </p>
         <p className="text-sm text-muted-foreground">
           {me.isError
@@ -996,20 +1037,16 @@ export function SetupBanner(): ReactElement | null {
             : upgrade
               ? "Replace the desktop app to manage plugins here. Your installed skills will stay in place."
               : me.data?.app
-                ? "Choose an AI app to finish setup."
-                : "Browse first, then connect Copilot, Cursor, or another app when you’re ready to install."}
+                ? "Choose the AI agents you want to use with plugins."
+                : "Choose where to install skills and tools, including Cursor and GitHub Copilot."}
         </p>
       </div>
-      {me.isError ? (
-        <Button onClick={() => void me.refetch()}>Try again</Button>
+      {me.isError && !open ? (
+        <RefreshButton checks={{ connection: me.refetch }} label="Try again" />
       ) : (
         <SetupDialog
-          trigger={
-            <Button>
-              <DownloadIcon aria-hidden="true" data-icon="inline-start" />
-              {upgrade ? "Update Agent Plugins" : me.data?.app ? "Finish setup" : "Connect my apps"}
-            </Button>
-          }
+          onOpenChange={setOpen}
+          trigger={<Button>{upgrade ? "Update Agent Plugins" : "Connect my AI agents"}</Button>}
         />
       )}
     </div>
@@ -1033,6 +1070,7 @@ export function InstallAction({
 }): ReactElement {
   const me = useMe();
   const primary = primaryDevice(me.data);
+  const review = useReview(primary);
   const installedSet = installedOnPrimaryDevice(me.data);
   const activeEntry = useTrackedAction("install", id, primary?.device);
   const waiting = activeEntry?.phase === "waiting";
@@ -1066,14 +1104,16 @@ export function InstallAction({
     return (
       <span className="inline-flex h-[35px] items-center gap-1.5 text-sm font-medium text-success">
         <CheckIcon className="size-4" aria-hidden="true" />
-        Installed
+        {visibleIds.length === 1 ? "Plugin installed" : "All " + visibleIds.length + " installed"}
       </span>
     );
   }
 
   const effectiveButtonText =
-    kind === "bundle" && missingIds.length < visibleIds.length
-      ? `Install remaining (${String(missingIds.length)})`
+    kind === "bundle"
+      ? missingIds.length < visibleIds.length
+        ? "Install " + missingIds.length + " remaining"
+        : "Install " + missingIds.length + (missingIds.length === 1 ? " plugin" : " plugins")
       : buttonText;
 
   const confirmedCount =
@@ -1094,7 +1134,7 @@ export function InstallAction({
   const label = (
     <>
       <PlusIcon aria-hidden="true" className="size-[16px]" />
-      {waiting ? waitingText : effectiveButtonText}
+      {waiting ? waitingText : timedOut ? "Try again" : effectiveButtonText}
     </>
   );
 
@@ -1105,6 +1145,13 @@ export function InstallAction({
           .map((mid) => memberNames?.[mid] ?? mid)
       : undefined;
 
+  if (primary?.setup && !connectedAgents(primary).length && !waiting) {
+    return (
+      <Link className={style} to="/installed">
+        Connect an agent
+      </Link>
+    );
+  }
   if (setupOpen || !hasApps(me.data)) {
     return (
       <SetupDialog
@@ -1124,12 +1171,24 @@ export function InstallAction({
     );
   }
 
+  if (review) {
+    return (
+      <button
+        type="button"
+        className={style}
+        aria-label={`Install ${name}`}
+        onClick={() => review({ id, name, kind, action: "install", memberIds, memberNames })}
+      >
+        {label}
+      </button>
+    );
+  }
   return (
-    <div className="flex flex-col items-end gap-2">
+    <div className="flex min-w-0 flex-col items-end gap-2">
       <a
         href={`agent-plugins://install/${id}`}
         className={style}
-        aria-label={`Install ${name}`}
+        aria-label={timedOut ? `Try again to install ${name}` : `Install ${name}`}
         aria-disabled={waiting || undefined}
         onClick={(event) => {
           if (waiting) {
@@ -1150,15 +1209,13 @@ export function InstallAction({
       >
         {label}
       </a>
+      {waiting && activeEntry && <StopWaiting entry={activeEntry} />}
       {timedOut && activeEntry && (
         <RecoveryCallout
           action="install"
-          id={id}
           name={name}
-          kind={kind}
           missingNames={missingNames}
           trackerKey={activeEntry.key}
-          onRefresh={() => void me.refetch()}
         />
       )}
     </div>
@@ -1180,14 +1237,28 @@ export function UninstallAction({
   const waiting = activeEntry?.phase === "waiting";
   const timedOut = activeEntry?.phase === "timeout";
 
+  const review = useReview(primaryDevice(me.data));
+  const pending = useSetupProgress();
+  if (review) {
+    return (
+      <Button
+        variant="outline"
+        aria-label={`Uninstall ${name}`}
+        disabled={!!pending}
+        onClick={() => review({ id, name, kind: "package", action: "uninstall" })}
+      >
+        Uninstall
+      </Button>
+    );
+  }
   return (
-    <div className="flex flex-col items-end gap-2">
+    <div className="flex min-w-0 flex-col items-end gap-2">
       <ButtonLink
         variant="outline"
         render={
           <a
             href={`agent-plugins://uninstall/${id}`}
-            aria-label={`Uninstall ${name}`}
+            aria-label={timedOut ? `Try again to uninstall ${name}` : `Uninstall ${name}`}
             aria-disabled={waiting || undefined}
             className={waiting ? "cursor-wait opacity-80" : undefined}
             onClick={(event) => {
@@ -1208,18 +1279,11 @@ export function UninstallAction({
           />
         }
       >
-        {waiting ? "Removing…" : "Uninstall"}
+        {waiting ? "Removing…" : timedOut ? "Try again" : "Uninstall"}
       </ButtonLink>
+      {waiting && activeEntry && <StopWaiting entry={activeEntry} />}
       {timedOut && activeEntry && (
-        <RecoveryCallout
-          action="uninstall"
-          id={id}
-          name={name}
-          kind="package"
-          trackerKey={activeEntry.key}
-          showDownload={false}
-          onRefresh={() => void me.refetch()}
-        />
+        <RecoveryCallout action="uninstall" name={name} trackerKey={activeEntry.key} />
       )}
     </div>
   );

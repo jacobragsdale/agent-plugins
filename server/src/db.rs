@@ -16,6 +16,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     migration!("20261212030836_AgentDiscovery"),
     migration!("20261218120000_RelevanceAndAdmin"),
     migration!("20261219000000_EventDevice"),
+    migration!("20261220000000_PublishingWorkflow"),
+    migration!("20261221000000_DeviceSetup"),
 ];
 
 /// Continue EF's history in place, including its transactional data migrations.

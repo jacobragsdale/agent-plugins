@@ -80,7 +80,7 @@ pub(super) fn reconcile(
             report.extended_items = added;
             report.released_items = released;
         }
-        Err(error) => eprintln!("Could not add installed packages to newly found apps: {error}"),
+        Err(error) => eprintln!("Could not add installed packages to newly found agents: {error}"),
     }
     if let Ok(ledger) = crate::executor::read_ledger(paths) {
         let keep = ledger
@@ -114,7 +114,7 @@ fn remove_revoked(paths: &SystemPaths, revoked: &[String]) -> (Vec<String>, Vec<
                 removed.push(record.name.clone());
             }
             Ok(outcome) => stuck.push(format!(
-                "{} was pulled from every PC and removed from the other apps. {}",
+                "{} was pulled from every PC and removed from the other agents. {}",
                 record.name,
                 outcome.warnings.join(" ")
             )),
@@ -341,7 +341,7 @@ fn restore_installed(
 /// that skipped an app whose settings file was busy. Packages being pulled
 /// (`revoked`) only ever leave apps. Returns the names of the packages it
 /// added to apps and of those it took out of some.
-fn follow_detected_apps(
+pub(super) fn follow_detected_apps(
     paths: &SystemPaths,
     revoked: &[String],
 ) -> Result<(Vec<String>, Vec<String>), String> {
@@ -372,7 +372,7 @@ fn follow_detected_apps(
                 component.id == component_id && component.kind == CatalogComponentKind::McpServer
             })
         };
-        // An approved MCP server may be rewritten for the apps that already
+        // An approved MCP server may be rewritten for the agents that already
         // have it, when this version of the app spells their entries
         // differently; it never spreads to a new app unasked.
         let mcp_apps_unchanged =
@@ -430,7 +430,7 @@ fn follow_detected_apps(
                 }
                 ledger = crate::executor::read_ledger(paths)?;
             }
-            Err(error) => eprintln!("Could not update the apps of {id}: {error}"),
+            Err(error) => eprintln!("Could not update the agents of {id}: {error}"),
         }
     }
     Ok((added, released))

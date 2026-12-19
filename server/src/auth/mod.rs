@@ -24,6 +24,7 @@ pub struct Team {
     pub owner: bool,
 }
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Token {
     pub id: i32,
     pub name: String,
@@ -31,6 +32,8 @@ pub struct Token {
     pub scope: String,
     pub namespace: String,
     pub bundle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<i32>,
 }
 #[derive(Clone, Default, Debug)]
 pub struct Identity {

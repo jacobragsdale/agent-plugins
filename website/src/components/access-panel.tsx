@@ -12,6 +12,7 @@ import {
   Label,
   NativeSelect,
   NativeSelectOption,
+  Skeleton,
   toast,
   XIcon,
 } from "@basis/ui";
@@ -25,14 +26,16 @@ export function AccessPanel({
   ns,
   pkg,
   canEdit,
+  canRead = canEdit,
   restricted,
 }: {
   readonly ns: string;
   readonly pkg: string;
   readonly canEdit: boolean;
+  readonly canRead?: boolean | undefined;
   readonly restricted: boolean;
 }): ReactElement {
-  const { data: rule, isLoading } = useAccess(ns, pkg, canEdit);
+  const { data: rule, isLoading, isError, refetch, isFetching } = useAccess(ns, pkg, canRead);
   const save = useSaveAccess(ns, pkg);
 
   const [editing, setEditing] = useState(false);
@@ -48,6 +51,8 @@ export function AccessPanel({
     setGroups([...(rule?.groups ?? [])]);
     setTeams((rule?.teams ?? []).map((t) => t.namespace));
     setUsers((rule?.users ?? []).map((u) => u.account));
+    setGroupDraft("");
+    setTeamDraft("");
     setEditing(true);
   };
 
@@ -68,9 +73,21 @@ export function AccessPanel({
   };
 
   const handleSave = async () => {
+    const title =
+      visibility === "inherit"
+        ? `${ns}/${pkg} now inherits access from ${ns}.`
+        : `Saved ${visibility === "private" ? "restricted" : "company-wide"} access for ${ns}/${pkg}.`;
     try {
-      await save.mutateAsync({ groups, teams, users, visibility });
-      toast.add({ title: "Access updated.", type: "success" });
+      await save.mutateAsync({
+        groups: [...new Set([...groups, groupDraft.trim()].filter(Boolean))],
+        teams: [...new Set([...teams, teamDraft.trim().toLowerCase()].filter(Boolean))],
+        users,
+        visibility,
+      });
+      toast.add({
+        title,
+        type: "success",
+      });
       setEditing(false);
     } catch (error) {
       toast.add({
@@ -97,7 +114,20 @@ export function AccessPanel({
         )}
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
-        {!editing ? (
+        {isLoading ? (
+          <div aria-busy="true" className="space-y-3">
+            <Skeleton className="h-6 w-40" />
+            <Skeleton className="h-8 w-full" />
+            {restricted && <Skeleton className="h-16 w-full" />}
+          </div>
+        ) : isError ? (
+          <p role="alert">
+            Couldn’t read access.{" "}
+            <Button disabled={isFetching} onClick={() => void refetch()}>
+              Try again
+            </Button>
+          </p>
+        ) : !editing ? (
           <>
             <div className="flex items-center gap-2">
               <Badge variant={restricted ? "warning" : "success"}>
@@ -183,7 +213,13 @@ export function AccessPanel({
                     }
                   }}
                 />
-                <Button type="button" size="sm" variant="outline" onClick={addGroup}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!groupDraft.trim() || groups.includes(groupDraft.trim())}
+                  onClick={addGroup}
+                >
                   Add
                 </Button>
               </div>
@@ -220,7 +256,13 @@ export function AccessPanel({
                     }
                   }}
                 />
-                <Button type="button" size="sm" variant="outline" onClick={addTeam}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!teamDraft.trim() || teams.includes(teamDraft.trim().toLowerCase())}
+                  onClick={addTeam}
+                >
                   Add
                 </Button>
               </div>
@@ -243,7 +285,13 @@ export function AccessPanel({
             </div>
 
             <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={save.isPending}
+                variant="ghost"
+                onClick={() => setEditing(false)}
+              >
                 Cancel
               </Button>
               <Button type="button" size="sm" onClick={handleSave} disabled={save.isPending}>

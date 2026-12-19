@@ -1,7 +1,17 @@
-import { Badge, Card, ChevronDownIcon, ChevronRightIcon, CopyButton, Skeleton } from "@basis/ui";
+import {
+  Button,
+  Badge,
+  Card,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyButton,
+  DownloadIcon,
+  Skeleton,
+} from "@basis/ui";
 import { CodeEditor, MarkdownPreview } from "@basis/ui/editor";
 import type { EditorLanguage } from "@basis/ui/editor";
-import { useMemo, useState } from "react";
+import { splitFrontmatter } from "@basis/ui/markdown";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
 
 import { usePackageFile, usePackageFiles } from "#api/client.ts";
@@ -51,9 +61,15 @@ function buildTree(files: readonly ArchiveFileEntry[]): TreeNode[] {
   return sortNodes(root);
 }
 
-function detectLanguage(path: string): EditorLanguage {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  switch (ext) {
+export function fileExtension(path: string): string {
+  const base = path.split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
+export function detectLanguage(path: string): EditorLanguage {
+  switch (fileExtension(path)) {
     case "md":
     case "markdown":
       return "markdown";
@@ -77,9 +93,17 @@ function detectLanguage(path: string): EditorLanguage {
   }
 }
 
-function isImage(path: string): boolean {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return ["png", "jpg", "jpeg", "gif", "webp"].includes(ext);
+export function stripMarkdownFrontmatter(content: string): string {
+  const { frontmatter, body } = splitFrontmatter(content);
+  if (frontmatter === undefined) return content;
+  const firstLine = frontmatter
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0 && !line.startsWith("#"));
+  if (firstLine === undefined || /^[A-Za-z_][A-Za-z0-9_.-]*\s*:/u.test(firstLine)) {
+    return body;
+  }
+  return content;
 }
 
 function formatBytes(bytes: number): string {
@@ -93,9 +117,73 @@ function pickDefaultFile(files: readonly ArchiveFileEntry[]): string | null {
   if (skill) return skill.path;
   const readme = files.find((f) => f.path.toLowerCase().endsWith("readme.md"));
   if (readme) return readme.path;
-  const md = files.find((f) => f.path.toLowerCase().endsWith(".md"));
+  const md = files.find((f) => fileExtension(f.path) === "md");
   if (md) return md.path;
   return files[0]?.path ?? null;
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function BlobImage({
+  blob,
+  alt,
+  retrying,
+  onRetry,
+}: {
+  readonly blob: Blob;
+  readonly alt: string;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}): ReactElement {
+  const [url, setUrl] = useState<string | null>(null);
+  const [decodeFailed, setDecodeFailed] = useState(false);
+
+  useEffect(() => {
+    setDecodeFailed(false);
+    const nextUrl = URL.createObjectURL(blob);
+    setUrl(nextUrl);
+    return () => {
+      URL.revokeObjectURL(nextUrl);
+    };
+  }, [blob]);
+
+  if (decodeFailed) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <p role="alert" className="text-sm">
+          Couldn’t display this image.{" "}
+          <Button size="sm" variant="outline" disabled={retrying} onClick={onRetry}>
+            Try again
+          </Button>
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full items-center justify-center p-6">
+      {url ? (
+        <img
+          src={url}
+          alt={alt}
+          onError={() => setDecodeFailed(true)}
+          className="max-h-full rounded-md border border-border object-contain"
+        />
+      ) : (
+        <Skeleton className="h-48 w-64" />
+      )}
+    </div>
+  );
 }
 
 function TreeRow({
@@ -121,6 +209,7 @@ function TreeRow({
       <div>
         <button
           type="button"
+          aria-expanded={!isClosed}
           onClick={() => onToggleDir(node.path)}
           style={pad}
           className="flex w-full items-center gap-1.5 py-1.5 pr-2 text-left text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -152,6 +241,7 @@ function TreeRow({
   return (
     <button
       type="button"
+      aria-current={active ? "true" : undefined}
       onClick={() => onSelectFile(node.path)}
       style={pad}
       className={`flex w-full items-center justify-between gap-2 py-1.5 pr-2.5 text-left font-mono text-xs transition-colors ${
@@ -175,21 +265,27 @@ export function SkillFileExplorer({
   readonly pkg: string;
   readonly version: string;
 }): ReactElement {
-  const { data: files, isLoading: filesLoading } = usePackageFiles(ns, pkg, version);
+  const {
+    data: files,
+    isLoading: filesLoading,
+    isError: filesFailed,
+    refetch: retryFiles,
+    isFetching: fetchingFiles,
+  } = usePackageFiles(ns, pkg, version);
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
 
   const tree = useMemo(() => buildTree(files ?? []), [files]);
   const activePath = chosenPath ?? (files ? pickDefaultFile(files) : null);
   const activeEntry = files?.find((f) => f.path === activePath);
-  const activeIsImage = activePath ? isImage(activePath) : false;
 
-  const { data: content, isLoading: contentLoading } = usePackageFile(
-    ns,
-    pkg,
-    version,
-    activeIsImage ? null : activePath,
-  );
+  const {
+    data: content,
+    isLoading: contentLoading,
+    isError: contentFailed,
+    refetch: retryContent,
+    isFetching: fetchingContent,
+  } = usePackageFile(ns, pkg, version, activePath);
 
   const toggleDir = (dirPath: string) => {
     setCollapsed((prev) => {
@@ -201,9 +297,18 @@ export function SkillFileExplorer({
   };
 
   if (filesLoading) {
-    return <Skeleton className="h-[520px] w-full rounded-md" />;
+    return <Skeleton className="h-112 w-full md:h-144" />;
   }
 
+  if (filesFailed)
+    return (
+      <p role="alert">
+        Couldn’t load files.{" "}
+        <Button disabled={fetchingFiles} onClick={() => void retryFiles()}>
+          Try again
+        </Button>
+      </p>
+    );
   if (!files || files.length === 0) {
     return (
       <Card className="p-6 text-sm text-muted-foreground">
@@ -213,25 +318,25 @@ export function SkillFileExplorer({
   }
 
   const lang = activePath ? detectLanguage(activePath) : "plaintext";
-  const isMarkdown = lang === "markdown";
-  const markdown = content?.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u, "");
-  const imageUrl =
-    activeIsImage && activePath
-      ? `/api/v2/packages/${encodeURIComponent(ns)}/${encodeURIComponent(pkg)}/versions/${encodeURIComponent(version)}/file?path=${encodeURIComponent(activePath)}`
-      : null;
+  const textContent = typeof content === "string" ? content : null;
+  const binaryFile = content && typeof content !== "string" ? content : null;
+  const isMarkdown = textContent !== null && lang === "markdown";
+  const markdown = textContent !== null ? stripMarkdownFrontmatter(textContent) : null;
+  const badgeLabel = binaryFile?.kind === "image" ? "image" : binaryFile?.kind === "binary" ? "binary" : lang;
+  const fileName = activePath?.split("/").pop() || "download";
 
   return (
-    <Card className="overflow-hidden">
-      <div className="grid  grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)]">
+    <Card className="h-112 overflow-hidden md:h-144">
+      <div className="flex h-full min-h-0 flex-col md:flex-row">
         {/* Left pane: Skill folder tree */}
-        <div className="border-b border-border bg-muted/20 md:border-r md:border-b-0">
+        <div className="flex h-32 shrink-0 flex-col md:h-full md:w-56 border-b border-border bg-muted/20 md:border-r md:border-b-0">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Files
             </span>
             <Badge variant="outline">{files.length}</Badge>
           </div>
-          <div className="max-h-[520px] overflow-y-auto py-1">
+          <div className="min-h-0 flex-1 overflow-y-auto py-1">
             {tree.map((node) => (
               <TreeRow
                 key={node.path}
@@ -246,9 +351,9 @@ export function SkillFileExplorer({
           </div>
         </div>
 
-        {/* Right pane: Markdown Preview or Monaco CodeEditor */}
-        <div className="flex min-w-0 flex-col bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2">
+        {/* Right pane: Markdown Preview, Image Preview, Binary Download, or Monaco CodeEditor */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+          <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate font-mono text-xs font-medium text-foreground">
                 {activePath}
@@ -259,23 +364,33 @@ export function SkillFileExplorer({
                 </span>
               )}
               <Badge variant="secondary" className="text-[10px]">
-                {lang}
+                {badgeLabel}
               </Badge>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {content && <CopyButton value={content} label="Copy file content" size="sm" />}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {contentLoading ? (
+                <Skeleton className="h-8 w-8" />
+              ) : (
+                textContent && <CopyButton value={textContent} label="Copy file content" size="sm" />
+              )}
             </div>
           </div>
 
-          <div className="flex-1 overflow-auto">
-            {activeIsImage && imageUrl ? (
-              <div className="flex items-center justify-center p-6">
-                <img
-                  src={imageUrl}
-                  alt={activePath ?? "Asset"}
-                  className="max-h-[480px] rounded border border-border object-contain"
-                />
+          <div aria-busy={contentLoading} className="min-h-0 flex-1 overflow-auto">
+            {contentFailed ? (
+              <div className="flex h-full items-center justify-center p-6">
+                <p role="alert" className="text-sm">
+                  Couldn’t open this file.{" "}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={fetchingContent}
+                    onClick={() => void retryContent()}
+                  >
+                    Try again
+                  </Button>
+                </p>
               </div>
             ) : contentLoading ? (
               <div className="space-y-3 p-5">
@@ -284,22 +399,45 @@ export function SkillFileExplorer({
                 <Skeleton className="h-4 w-5/6" />
                 <Skeleton className="h-4 w-2/3" />
               </div>
+            ) : binaryFile?.kind === "image" ? (
+              <BlobImage
+                blob={binaryFile.blob}
+                alt={activePath ?? "Asset"}
+                retrying={fetchingContent}
+                onRetry={() => void retryContent()}
+              />
+            ) : binaryFile?.kind === "binary" ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm">
+                <p className="text-muted-foreground">
+                  This file is binary or too large to preview inline.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => downloadBlob(binaryFile.blob, fileName)}
+                >
+                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                  Download {fileName}
+                </Button>
+              </div>
             ) : isMarkdown ? (
               <div
                 tabIndex={0}
                 role="region"
                 aria-label="File preview"
-                className="max-h-[540px] overflow-y-auto p-5"
+                className="h-full overflow-y-auto p-5"
               >
                 <MarkdownPreview content={markdown ?? ""} />
               </div>
             ) : (
               <CodeEditor
-                value={content ?? ""}
+                value={textContent ?? ""}
                 language={lang}
                 readOnly
                 chrome="flush"
-                height={540}
+                className="h-full"
+                height="100%"
                 showCopy={false}
                 wordWrap="on"
               />

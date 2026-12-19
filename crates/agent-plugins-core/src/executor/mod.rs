@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod activate;
 mod journal;
-pub use journal::{UNDO_PENDING, UNDO_RUNNING};
+pub use journal::{TransactionLock, UNDO_PENDING, UNDO_RUNNING};
 /// How an install of exactly what is installed already is refused.
 pub const ALREADY_INSTALLED: &str = "is already installed.";
 mod matching;
@@ -29,7 +29,7 @@ mod stage;
 use activate::{commit, persist_reset_ledger};
 use journal::{
     cleanup_staging, read_ledger_raw, recover_unless_busy, JournalMutation, TransactionJournal,
-    TransactionLock, JOURNAL_FILE,
+    JOURNAL_FILE,
 };
 use matching::plan_matches_ledger;
 use stage::{identical_to_desired, mutation_backup, stage_changes, StageRequest};
@@ -102,7 +102,7 @@ fn unusable_here(item: &CatalogItem, plan: &OperationPlan) -> String {
         })
         .collect::<BTreeSet<_>>();
     format!(
-        "None of the AI apps on this computer can use {}. {}",
+        "None of the AI agents on this computer can use {}. {}",
         item.name,
         reasons.into_iter().collect::<Vec<_>>().join(" ")
     )
@@ -424,7 +424,7 @@ pub fn install_components(
         ));
     }
     let warnings = skip_unusable_documents(paths, &mut plan, &item.id)?;
-    // A component no AI app here can use would be recorded as installed while
+    // A component no AI agent here can use would be recorded as installed while
     // nothing uses it. Say which apps cannot, and why, instead.
     let newly_selected = existing.as_ref().is_none_or(|record| {
         let selected = planner::selected_component_ids(record, item);
@@ -958,6 +958,13 @@ fn commit_detached(
 ) -> Result<OperationOutcome, String> {
     let mut next = ledger_state.clone();
     let removed = detach_bindings(&mut next, installation_id, detach);
+    // Excluding a connector from its last app is not an uninstall. Keep
+    // the installed version available for a later explicit grant.
+    if !force_modified && !next.items.contains_key(installation_id) {
+        let mut kept = ledger_state.items[installation_id].clone();
+        kept.binding_ids.clear();
+        next.items.insert(installation_id.to_owned(), kept);
+    }
     let transaction_id = transaction_id(installation_id);
     let (journal, _, backup_paths) = stage_changes(&StageRequest {
         paths,
@@ -1535,21 +1542,34 @@ mod tests {
         crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
             .expect("enable");
         let (snapshot, item) = fixture(root.path());
+        // Place a sidecar discovery.yaml in the skill source and confirm it never installs.
+        fs::write(
+            snapshot.path.join("skills/review/discovery.yaml"),
+            "version: 1\nsummary: Test listing.\n",
+        )
+        .expect("discovery");
         install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
-        let skill_file = paths.home.join(".agents/skills/acme-review/SKILL.md");
-        assert!(!fs::read_to_string(&skill_file)
+        let skill_dir = paths.home.join(".agents/skills/acme-review");
+        let skill_file = skill_dir.join("SKILL.md");
+        // Skills default to manual invocation until the user explicitly opts into auto.
+        assert!(fs::read_to_string(&skill_file)
             .expect("skill")
-            .contains("disable-model-invocation"));
+            .contains("disable-model-invocation: true"));
+        assert!(
+            !skill_dir.join("discovery.yaml").exists(),
+            "discovery.yaml must be excluded from installed skill folders"
+        );
 
+        // User opts into automatic invocation (`manual = false`).
         let mut overrides = crate::invocation::Overrides::new();
-        crate::invocation::set(&mut overrides, &item.id, &item.components[0], true);
+        crate::invocation::set(&mut overrides, &item.id, &item.components[0], false);
         crate::invocation::write(&paths, &overrides).expect("write");
         let ids = [item.components[0].id.clone()];
         install_components(&paths, &pkg(&snapshot, &item), false, false, Some(&ids))
             .expect("reinstall");
-        assert!(fs::read_to_string(&skill_file)
+        assert!(!fs::read_to_string(&skill_file)
             .expect("skill")
-            .contains("disable-model-invocation: true"));
+            .contains("disable-model-invocation"));
         assert_eq!(
             installation_state(
                 &paths,
@@ -1560,9 +1580,12 @@ mod tests {
             ContentState::Match
         );
 
-        // Choosing the source's value again forgets the choice.
-        crate::invocation::set(&mut overrides, &item.id, &item.components[0], false);
-        assert!(overrides.is_empty());
+        // Explicit choice stays persisted so publisher changes on update never override it.
+        crate::invocation::set(&mut overrides, &item.id, &item.components[0], true);
+        assert_eq!(
+            overrides.get(&format!("{}:{}", item.id, item.components[0].id)),
+            Some(&true)
+        );
     }
 
     #[test]
@@ -2194,6 +2217,33 @@ mod tests {
     }
 
     #[test]
+    fn releasing_the_last_app_preserves_the_install_until_uninstall() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = paths(root.path());
+        let (snapshot, item) = mixed_fixture(root.path());
+        crate::agent_profiles::set_enabled(&paths, TargetId::Cursor, true).expect("cursor");
+        install_components(
+            &paths,
+            &pkg(&snapshot, &item),
+            false,
+            true,
+            Some(&["database".to_owned()]),
+        )
+        .unwrap();
+        release_component(
+            &paths,
+            &item.id,
+            "database",
+            &BTreeSet::from(["cursor".to_owned()]),
+        )
+        .unwrap();
+        let ledger = read_ledger(&paths).unwrap();
+        assert!(ledger.items[&item.id].binding_ids.is_empty());
+        uninstall(&paths, &item.id).unwrap();
+        assert!(!read_ledger(&paths).unwrap().items.contains_key(&item.id));
+    }
+
+    #[test]
     fn keeping_a_connector_out_of_an_app_touches_no_other_app() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
@@ -2346,7 +2396,7 @@ mod tests {
         )
         .expect_err("nothing can use it");
         assert!(
-            error.starts_with("None of the AI apps on this computer can use"),
+            error.starts_with("None of the AI agents on this computer can use"),
             "{error}"
         );
         assert!(!ledger_has_item(&paths, &item.id));

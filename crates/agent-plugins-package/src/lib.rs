@@ -5,6 +5,7 @@ pub mod cowork;
 pub mod digest;
 pub mod hash;
 pub mod inspection;
+pub mod listing;
 pub mod manifest;
 pub mod mcp;
 pub mod parallel;

@@ -392,7 +392,7 @@ fn put_resource(
 
 /// Makes the next connection set `state.db` up again, after a reset
 /// deleted it.
-pub(crate) fn forget_connection(paths: &SystemPaths) {
+pub fn forget_connection(paths: &SystemPaths) {
     INITIALIZED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

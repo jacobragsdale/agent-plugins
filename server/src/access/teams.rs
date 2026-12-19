@@ -50,6 +50,16 @@ pub(super) struct TeamView {
     display_name: String,
     visibility: Visibility,
     role: String,
+    directory_linked: bool,
+    verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_expires_at: Option<DateTime<Utc>>,
     members: Vec<TeamMemberView>,
     groups: Vec<TeamGroupView>,
     oidc_publishers: Vec<OidcPublisherView>,
@@ -64,6 +74,8 @@ pub(super) struct TeamSummary {
     visibility: Visibility,
     role: String,
     member_count: i64,
+    directory_linked: bool,
+    verified: bool,
 }
 
 #[derive(Serialize)]
@@ -135,6 +147,10 @@ struct TeamRow {
     display_name: String,
     starter_kit_namespace: Option<String>,
     starter_kit_bundle_id: Option<String>,
+    admin_verified_at: Option<DateTime<Utc>>,
+    admin_verified_by: Option<String>,
+    admin_verification_note: Option<String>,
+    admin_verification_expires_at: Option<DateTime<Utc>>,
 }
 
 /// `POST /api/v2/teams`
@@ -256,6 +272,8 @@ pub(super) async fn list(
     };
 
     let rules = load_rules(&state.db).await?;
+    let linked_teams = super::load_directory_linked_teams(&state.db).await?;
+    let verified_teams = super::load_verified_teams(&state.db).await?;
     let summaries = user
         .teams
         .iter()
@@ -265,6 +283,8 @@ pub(super) async fn list(
             visibility: visibility_of(&rules, &team.namespace),
             role: team.role.to_ascii_lowercase(),
             member_count: counts.get(&team.namespace).copied().unwrap_or(0),
+            directory_linked: linked_teams.contains(&team.namespace),
+            verified: verified_teams.contains(&team.namespace),
         })
         .collect();
     Ok(Json(summaries))
@@ -933,11 +953,23 @@ async fn load_team_view(state: &AppState, user: &Identity, ns: &str) -> Result<T
         .zip(team.starter_kit_bundle_id)
         .map(|(kns, kid)| format!("{kns}/{kid}"));
 
+    let directory_linked = !group_rows.is_empty();
+    let verified = team.admin_verified_at.is_some()
+        && team
+            .admin_verification_expires_at
+            .is_none_or(|exp| exp > Utc::now());
+
     Ok(TeamView {
         namespace: ns.to_string(),
         display_name: team.display_name,
         visibility: visibility_of(&rules, ns),
         role,
+        directory_linked,
+        verified,
+        verified_by: team.admin_verified_by,
+        verified_at: team.admin_verified_at,
+        verification_note: team.admin_verification_note,
+        verification_expires_at: team.admin_verification_expires_at,
         members: member_rows
             .into_iter()
             .map(|(account, display_name, role, joined_at)| TeamMemberView {
@@ -962,8 +994,25 @@ async fn load_team_view(state: &AppState, user: &Identity, ns: &str) -> Result<T
 }
 
 async fn find_team(db: &PgPool, ns: &str) -> Result<TeamRow> {
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "DisplayName", "StarterKitNamespace", "StarterKitBundleId"
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        display_name: String,
+        starter_kit_namespace: Option<String>,
+        starter_kit_bundle_id: Option<String>,
+        admin_verified_at: Option<DateTime<Utc>>,
+        admin_verified_by: Option<String>,
+        admin_verification_note: Option<String>,
+        admin_verification_expires_at: Option<DateTime<Utc>>,
+    }
+
+    let row: Option<Row> = sqlx::query_as(
+        r#"SELECT "DisplayName" AS display_name,
+                  "StarterKitNamespace" AS starter_kit_namespace,
+                  "StarterKitBundleId" AS starter_kit_bundle_id,
+                  "AdminVerifiedAt" AS admin_verified_at,
+                  "AdminVerifiedBy" AS admin_verified_by,
+                  "AdminVerificationNote" AS admin_verification_note,
+                  "AdminVerificationExpiresAt" AS admin_verification_expires_at
            FROM "Publishers"
            WHERE "Namespace" = $1 AND "Kind" = 'Team'"#,
     )
@@ -971,13 +1020,15 @@ async fn find_team(db: &PgPool, ns: &str) -> Result<TeamRow> {
     .fetch_optional(db)
     .await?;
 
-    row.map(
-        |(display_name, starter_kit_namespace, starter_kit_bundle_id)| TeamRow {
-            display_name,
-            starter_kit_namespace,
-            starter_kit_bundle_id,
-        },
-    )
+    row.map(|r| TeamRow {
+        display_name: r.display_name,
+        starter_kit_namespace: r.starter_kit_namespace,
+        starter_kit_bundle_id: r.starter_kit_bundle_id,
+        admin_verified_at: r.admin_verified_at,
+        admin_verified_by: r.admin_verified_by,
+        admin_verification_note: r.admin_verification_note,
+        admin_verification_expires_at: r.admin_verification_expires_at,
+    })
     .ok_or_else(|| Error::not_found(&format!("The team {ns}")))
 }
 

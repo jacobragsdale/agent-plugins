@@ -160,6 +160,14 @@ pub struct InspectedPackage {
     pub skills: Vec<SkillFacts>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerFacts>,
+    #[serde(default)]
+    pub listing: Option<serde_json::Value>,
+    #[serde(default)]
+    pub rolled_up_side_effects: Vec<agent_plugins_package::listing::SideEffect>,
+    #[serde(default)]
+    pub contradictions: Vec<String>,
+    #[serde(default)]
+    pub pending_dependencies: Vec<String>,
 }
 
 impl InspectedPackage {
@@ -179,14 +187,22 @@ impl InspectedPackage {
 pub struct CheckedArchive {
     pub package: InspectedPackage,
     pub manifest: serde_json::Value,
+    pub content_digest: String,
+    pub listing_digest: String,
+    pub warnings: Vec<String>,
+    pub has_sidecar: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Provenance {
     pub source_repo_url: Option<String>,
     pub source_branch: Option<String>,
     pub source_path: Option<String>,
     pub source_commit: Option<String>,
+    pub source_root: Option<String>,
+    pub run_url: Option<String>,
+    pub binding_id: Option<i32>,
+    pub provenance_mode: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -198,7 +214,9 @@ pub struct PublishInput {
     pub changelog: Option<String>,
     pub archive: Vec<u8>,
     pub visibility: Option<Visibility>,
+    pub groups: Vec<String>,
     pub provenance: Option<Provenance>,
+    pub if_plan: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,6 +236,16 @@ pub struct PublishedVersion {
     pub trust_tier: Option<String>,
     pub waiting_for_public_review: bool,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub listing_revision: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_only: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +272,28 @@ pub struct DryRunView {
     pub trust_tier: Option<String>,
     pub warnings: Vec<String>,
     pub files: Vec<DryRunFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_readers: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_edit_control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_digest: Option<String>,
+    #[serde(default)]
+    pub listing_revision: i32,
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub contradictions: Vec<String>,
+    #[serde(default)]
+    pub metadata_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -263,6 +313,19 @@ pub struct PublicReview {
     pub trust_tier: Option<String>,
     pub audience: String,
     pub installed_base: i32,
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub contradictions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AdoptGitRequest {
+    pub binding_id: Option<i32>,
+    pub source_repo_url: Option<String>,
+    pub source_branch: Option<String>,
+    pub source_root: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -294,6 +357,12 @@ pub struct RepositoryPackage {
     pub errors: Vec<ValidationError>,
     pub files: Vec<DryRunFile>,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_revision: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -311,6 +380,14 @@ pub struct RepositoryPublish {
     pub packages: Vec<RepositoryPackage>,
     pub removed: Vec<RemovedPackage>,
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_mode: Option<String>,
 }
 
 /// Internal error carrying structured `ValidationError` entries for both HTTP ProblemDetails

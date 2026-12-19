@@ -5,8 +5,8 @@
 //! link it.
 
 pub use agent_plugins_package::{
-    catalog, cowork, digest, inspection, manifest, mcp, parallel, search, sources, staging,
-    validate,
+    catalog, cowork, digest, inspection, listing, manifest, mcp, parallel, search, sources,
+    staging, validate,
 };
 pub mod adapters;
 pub mod agent_profiles;
@@ -31,6 +31,7 @@ pub mod mcp_bridge;
 pub mod package;
 pub mod paths;
 pub mod planner;
+pub mod preferences;
 pub mod process;
 pub mod qa_paths;
 pub mod resource;

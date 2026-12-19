@@ -20,6 +20,7 @@ struct Event {
     os_build: Option<String>,
     agents: Option<Vec<String>>,
     installed: Option<Vec<String>>,
+    setup: Value,
     checks: Value,
     installed_versions: Value,
     device: Option<String>,
@@ -126,6 +127,17 @@ impl Event {
         let env = self.environment();
         let device = normalize_device(self.device.as_deref()).unwrap_or_default();
         let installed = clean(self.installed, 2000, 81);
+        let apps = |v: &Value| clean(serde_json::from_value(v.clone()).ok(), 16, 32);
+        let setup = self.setup.as_object().map(|_| {
+            let mut packages = serde_json::Map::new();
+            for id in &installed {
+                let info = &self.setup["packages"][id];
+                if info.is_object() {
+                    packages.insert(id.clone(),json!({"apps":apps(&info["apps"]), "connectors":apps(&info["connectors"])}));
+                }
+            }
+            json!({"detected":apps(&self.setup["detected"]), "repair":apps(&self.setup["repair"]), "packages":packages})
+        });
         let checks = filtered(&self.checks, 200, |k, v| {
             (1..=64).contains(&k.len())
                 && matches!(v.as_str(), Some("ok" | "warn" | "fail" | "skipped"))
@@ -134,13 +146,13 @@ impl Event {
             v.as_str().is_some_and(|s| (1..=64).contains(&s.len()))
                 && installed.iter().any(|p| p == k)
         });
-        sqlx::query(r#"INSERT INTO "Heartbeats" ("UserId","Device","OccurredAt","ClientVersion","OsBuild","Environment","Agents","Installed","ChecksJson","InstalledVersionsJson","ReceivedAt")
-            VALUES ($1,$2,$3,$4,left($5,120),$6,$7,$8,$9,$10,now())
+        sqlx::query(r#"INSERT INTO "Heartbeats" ("UserId","Device","OccurredAt","ClientVersion","OsBuild","Environment","Agents","Installed","ChecksJson","InstalledVersionsJson","SetupJson","ReceivedAt")
+            VALUES ($1,$2,$3,$4,left($5,120),$6,$7,$8,$9,$10,$11,now())
             ON CONFLICT ("UserId","Device") DO UPDATE SET "OccurredAt"=$3,"ClientVersion"=$4,"OsBuild"=excluded."OsBuild",
-            "Environment"=coalesce($6,"Heartbeats"."Environment"),"Agents"=$7,"Installed"=$8,"ChecksJson"=$9,"InstalledVersionsJson"=$10,"ReceivedAt"=now()
+            "Environment"=coalesce($6,"Heartbeats"."Environment"),"Agents"=$7,"Installed"=$8,"ChecksJson"=$9,"InstalledVersionsJson"=$10,"SetupJson"=$11,"ReceivedAt"=now()
             WHERE "Heartbeats"."OccurredAt"<=$3"#)
             .bind(id).bind(&device).bind(self.occurred_at).bind(self.client_version).bind(self.os_build.unwrap_or_default())
-            .bind(env).bind(clean(self.agents,16,32)).bind(installed).bind(checks).bind(versions).execute(db).await?;
+            .bind(env).bind(clean(self.agents,16,32)).bind(installed).bind(checks).bind(versions).bind(setup).execute(db).await?;
         Ok(!device.is_empty())
     }
 }
@@ -192,7 +204,7 @@ pub(super) async fn record(
                 }
                 continue;
             }
-            "heartbeat" | "install" | "update" | "uninstall" => {}
+            "disconnect" | "heartbeat" | "install" | "update" | "uninstall" => {}
             _ => {
                 problems.push(format!("Unknown event kind {kind}."));
                 continue;
@@ -217,6 +229,15 @@ pub(super) async fn record(
             .is_some_and(|v| !v.trim().is_empty() && v.len() <= 64)
         {
             problems.push(format!("{kind} has no client version."));
+            continue;
+        }
+        if kind == "disconnect" {
+            if let Some(device) = normalize_device(event.device.as_deref()) {
+                sqlx::query(r#"DELETE FROM "Heartbeats" WHERE "UserId"=$1 AND "Device"=$2 AND "OccurredAt" <= $3"#)
+                    .bind(id).bind(device).bind(event.occurred_at).execute(&mut *tx).await?;
+            } else {
+                problems.push("Disconnect needs a device.".into());
+            }
             continue;
         }
         if kind == "heartbeat" {

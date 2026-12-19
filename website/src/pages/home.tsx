@@ -6,23 +6,32 @@ import { HowItWorks } from "#components/setup-banner.tsx";
 import type { Kind } from "#catalog.ts";
 
 const headings = {
-  all: ["Discover plugins", "Add skills and tools to the AI assistant you use at work."],
-  skill: ["Discover skills", "Give your AI assistant a process to follow for recurring tasks."],
-  mcp: ["Explore MCP servers", "Connect your AI assistant to the tools and data your team uses."],
+  all: ["Discover plugins", "Add skills and tools to the AI agent you use at work."],
+  skill: ["Discover skills", "Give your AI agent a process to follow for recurring tasks."],
+  mcp: ["Explore MCP servers", "Connect your AI agent to the tools and data your team uses."],
 };
 
 export function DiscoverySearch({
   kind,
+  agents,
   query,
   onChange,
 }: {
   readonly kind: Kind;
+  readonly agents: string;
   readonly query: string;
   readonly onChange: (value: string) => void;
 }): ReactElement {
   const input = useRef<HTMLInputElement>(null);
   useShortcut("/", "Search plugins", () => input.current?.focus());
-  const [heading, description] = headings[kind];
+  const [heading, fallback] = headings[kind];
+  const description = agents
+    ? {
+        all: "Add skills and tools to " + agents + ".",
+        skill: "Give " + agents + " a process to follow for recurring tasks.",
+        mcp: "Connect " + agents + " to the tools and data your team uses.",
+      }[kind]
+    : fallback;
   return (
     <section
       aria-label="Plugin search"
@@ -35,7 +44,7 @@ export function DiscoverySearch({
       />
       <h1 className="text-[38px] leading-tight font-[650] tracking-[-0.04em]">{heading}</h1>
       <p className="mt-2 text-base leading-relaxed text-muted-foreground">
-        {description} <HowItWorks />
+        {description} <HowItWorks agents={agents} />
       </p>
       <div
         role="search"
@@ -46,7 +55,13 @@ export function DiscoverySearch({
           value={query}
           ref={input}
           aria-label="Search plugins"
-          placeholder="What are you trying to do?"
+          placeholder={
+            kind === "skill"
+              ? "Find a skill for your task"
+              : kind === "mcp"
+                ? "Search by tool or system"
+                : "What are you trying to do?"
+          }
           className="h-full min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {

@@ -8,11 +8,12 @@ import {
 } from "@basis/ui";
 import type { PaletteCommand } from "@basis/ui";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ReactElement } from "react";
 
-import { useCatalog, useMe } from "#api/client.ts";
-import { isMcpServer } from "#catalog.ts";
+import { useCatalog, useMe, usePreferences } from "#api/client.ts";
+import { matchingPackages } from "#catalog.ts";
+import { DeviceReviewProvider } from "#components/device-review.tsx";
 import { ActionTrackerObserver } from "#components/setup-banner.tsx";
 
 const basePlaces = [
@@ -23,14 +24,31 @@ const basePlaces = [
 ] as const;
 
 const adminPlace = { label: "Admin", to: "/admin" } as const;
+const EMPTY_INSTALLED: ReadonlySet<string> = new Set();
 
-function openPalette(): void {
-  document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, key: "k" }));
+export function openPalette(): void {
+  const isApple =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.userAgent);
+  document.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      ctrlKey: !isApple,
+      key: "k",
+      metaKey: isApple,
+    }),
+  );
 }
 
 export function Shell(): ReactElement {
   const { data: me } = useMe();
   const { data: catalog } = useCatalog();
+  const exclusions = usePreferences().data?.exclusions;
+  const catalogPackages = catalog?.packages;
+  const visiblePackages = useMemo(() => {
+    const hidden = new Set(exclusions ?? []);
+    return (catalogPackages ?? []).filter((pkg) => !pkg.deprecated && !hidden.has(pkg.id));
+  }, [catalogPackages, exclusions]);
+
   const path = useLocation({ select: (l) => l.pathname });
   const navigate = useNavigate();
   const main = useRef<HTMLElement>(null);
@@ -91,15 +109,33 @@ export function Shell(): ReactElement {
       label: "Browse MCP servers",
       run: () => void navigate({ to: "/mcp" }),
     },
-    ...(catalog?.packages ?? []).map((pkg) => ({
-      group: isMcpServer(pkg) ? "MCP servers" : "Skills",
-      id: pkg.id,
-      keywords: [pkg.id, ...pkg.tags, pkg.namespace, pkg.teamName ?? "", pkg.description],
-      label: pkg.name,
-      run: () =>
-        void navigate({ params: { ns: pkg.namespace, pkg: pkg.packageId }, to: "/p/$ns/$pkg" }),
-    })),
   ];
+
+  const searchEntities = useCallback(
+    async (query: string): Promise<readonly PaletteCommand[]> => {
+      const trimmed = query.trim();
+      if (!trimmed) return [];
+      const matches = matchingPackages(visiblePackages, { q: trimmed }, EMPTY_INSTALLED);
+      return matches.slice(0, 50).map((pkg) => ({
+        id: pkg.id,
+        keywords: [
+          trimmed,
+          pkg.id,
+          pkg.namespace,
+          pkg.teamName ?? "",
+          ...pkg.tags,
+          ...(pkg.aliases ?? []),
+          ...(pkg.capabilities ?? []),
+          ...(pkg.systems ?? []),
+          pkg.description,
+        ],
+        label: pkg.name,
+        run: () =>
+          void navigate({ params: { ns: pkg.namespace, pkg: pkg.packageId }, to: "/p/$ns/$pkg" }),
+      }));
+    },
+    [navigate, visiblePackages],
+  );
 
   return (
     <ShortcutProvider>
@@ -169,9 +205,11 @@ export function Shell(): ReactElement {
               browsing ? "outline-none" : "mx-auto max-w-[1140px] px-4 py-8 outline-none sm:px-8"
             }
           >
-            <Outlet />
+            <DeviceReviewProvider path={path}>
+              <Outlet />
+            </DeviceReviewProvider>
           </main>
-          <CommandPalette commands={commands} />
+          <CommandPalette commands={commands} searchEntities={searchEntities} />
         </div>
       </TooltipProvider>
     </ShortcutProvider>

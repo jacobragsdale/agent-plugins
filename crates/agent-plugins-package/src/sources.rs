@@ -105,6 +105,7 @@ fn plan_directory_copy(
     source: &Path,
     target: &Path,
     files: &mut Vec<(PathBuf, PathBuf)>,
+    exclude_listings: bool,
 ) -> Result<(), String> {
     fs::create_dir(target)
         .map_err(|error| format!("Could not create {}: {error}", target.display()))?;
@@ -114,13 +115,21 @@ fn plan_directory_copy(
         .map_err(|error| format!("Could not read {}: {error}", source.display()))?;
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
+        if exclude_listings
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::listing::is_listing_file)
+        {
+            continue;
+        }
         let source_path = entry.path();
         let destination = target.join(entry.file_name());
         let file_type = entry
             .file_type()
             .map_err(|error| format!("Could not inspect {}: {error}", source_path.display()))?;
         if file_type.is_dir() {
-            plan_directory_copy(&source_path, &destination, files)?;
+            plan_directory_copy(&source_path, &destination, files, exclude_listings)?;
         } else if file_type.is_file() {
             files.push((source_path, destination));
         } else {
@@ -134,8 +143,22 @@ fn plan_directory_copy(
 }
 
 pub fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
+    copy_directory_filtered(source, target, false)
+}
+
+/// Copies a directory while omitting sidecar listing files (`discovery.yaml` / `*.discovery.yaml`),
+/// keeping marketplace metadata out of installed AI app folders and prompt context.
+pub fn copy_directory_excluding_listings(source: &Path, target: &Path) -> Result<(), String> {
+    copy_directory_filtered(source, target, true)
+}
+
+fn copy_directory_filtered(
+    source: &Path,
+    target: &Path,
+    exclude_listings: bool,
+) -> Result<(), String> {
     let mut files = Vec::new();
-    plan_directory_copy(source, target, &mut files)?;
+    plan_directory_copy(source, target, &mut files, exclude_listings)?;
     parallel::try_map(&files, |(source_path, destination)| {
         fs::copy(source_path, destination).map_err(|error| {
             format!(

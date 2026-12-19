@@ -11,13 +11,18 @@ pub struct Session {
     /// A person is at a terminal: standard input and standard error are both
     /// terminals, and `--json` was not given.
     pub interactive: bool,
+    /// Optional marketplace request deadline from `--timeout`.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Session {
-    pub fn new(json: bool) -> Self {
+    pub fn new(json: bool, timeout_secs: Option<u64>) -> Self {
         Self {
             json,
             interactive: !json && io::stdin().is_terminal() && io::stderr().is_terminal(),
+            timeout: timeout_secs
+                .filter(|&s| s > 0)
+                .map(std::time::Duration::from_secs),
         }
     }
 

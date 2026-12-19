@@ -21,12 +21,14 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-cli"
-version = "2.1.0"
+version = "2.3.6"
 dependencies = [
  "agent-plugins-core",
  "clap",
+ "hex",
  "libc",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -41,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-core"
-version = "2.1.0"
+version = "2.3.6"
 dependencies = [
  "agent-plugins-package",
  "base64",
@@ -65,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-package"
-version = "2.1.0"
+version = "2.3.6"
 dependencies = [
  "schemars",
  "serde",
@@ -79,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-server"
-version = "2.1.0"
+version = "2.3.6"
 dependencies = [
  "agent-plugins-package",
  "axum",

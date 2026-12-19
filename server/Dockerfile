@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends musl-tools libc
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY schemas ./schemas
+COPY marketplace/skills ./marketplace/skills
 COPY server/Cargo.toml ./server/
 COPY server/src/main.rs ./server/src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

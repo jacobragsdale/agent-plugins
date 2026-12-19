@@ -116,7 +116,7 @@ const teamsRoute = createRoute({
 const teamRoute = createRoute({
   component: function TeamRoute() {
     const { ns } = teamRoute.useParams();
-    return <TeamPage ns={ns} />;
+    return <TeamPage key={ns} ns={ns} />;
   },
   getParentRoute: () => rootRoute,
   path: "/teams/$ns",

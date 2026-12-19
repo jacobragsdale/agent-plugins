@@ -1,5 +1,6 @@
 import type {
   CatalogPackage,
+  MatchedTerm,
   QualityTier,
   SearchCountsByKind,
   SearchResponse,
@@ -42,7 +43,24 @@ export function catalogSearch(raw: Record<string, unknown>): Search {
 }
 
 export function isMcpServer(pkg: Pick<CatalogPackage, "kind" | "mcpServers">): boolean {
-  return pkg.kind === "mcp" || pkg.mcpServers.length > 0;
+  return pkg.kind === "mcp" || pkg.kind === "mixed" || pkg.mcpServers.length > 0;
+}
+
+export function hasSkill(
+  pkg: Pick<CatalogPackage, "kind" | "components" | "mcpServers">,
+): boolean {
+  return (
+    pkg.kind === "skill" ||
+    pkg.kind === "mixed" ||
+    pkg.components.some((c) => c.kind === "skill") ||
+    !isMcpServer(pkg)
+  );
+}
+
+export function isMixedPackage(
+  pkg: Pick<CatalogPackage, "kind" | "components" | "mcpServers">,
+): boolean {
+  return isMcpServer(pkg) && hasSkill(pkg);
 }
 
 export function publisher(
@@ -125,14 +143,26 @@ function queryTokens(query: string): string[] {
 
 function scorePackage(pkg: CatalogPackage, tokens: readonly string[]): number {
   if (tokens.length === 0) return 0;
-  const primary = [pkg.id, pkg.name, ...pkg.tags].join(" ").toLowerCase();
+  const primary = [
+    pkg.id,
+    pkg.name,
+    ...pkg.tags,
+    ...(pkg.aliases ?? []),
+    ...(pkg.capabilities ?? []),
+    ...(pkg.systems ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
   const secondary = [
+    pkg.summary ?? "",
     pkg.description,
     publisher(pkg),
     pkg.namespace,
-    ...pkg.components.map((c) => `${c.name} ${c.description ?? ""}`),
+    ...(pkg.roles ?? []),
+    ...pkg.components.map((c) => `${c.name} ${c.summary ?? ""} ${c.description ?? ""}`),
     ...pkg.mcpServers.map((s) => s.name),
-    isMcpServer(pkg) ? "mcp servers" : "skills",
+    ...(isMcpServer(pkg) ? ["mcp servers"] : []),
+    ...(hasSkill(pkg) ? ["skills"] : []),
   ]
     .join(" ")
     .toLowerCase();
@@ -171,6 +201,7 @@ export function matchingPackages(
   const scored: { readonly pkg: CatalogPackage; readonly score: number }[] = [];
 
   for (const pkg of packages) {
+    if (pkg.deprecated) continue;
     if (search.team && pkg.namespace !== search.team) continue;
     if (search.tier && qualityTierOf(pkg) !== search.tier) continue;
     if (search.installed && !installed.has(pkg.id)) continue;
@@ -214,6 +245,7 @@ export interface ResolvedCatalogResults {
   readonly results: readonly CatalogPackage[];
   readonly tabCounts: SearchCountsByKind;
   readonly reasonById: ReadonlyMap<string, string>;
+  readonly matchedTermsById: ReadonlyMap<string, readonly MatchedTerm[]>;
   readonly source: "server" | "local";
 }
 
@@ -223,7 +255,9 @@ export function resolveCatalogResults({
   kind,
   installed,
   serverData,
+  hidden,
 }: {
+  readonly hidden?: ReadonlySet<string>;
   readonly packages: readonly CatalogPackage[];
   readonly search: Search;
   readonly kind: Kind;
@@ -238,20 +272,24 @@ export function resolveCatalogResults({
 
   if (useServer && serverData) {
     const reasonById = new Map<string, string>();
+    const matchedTermsById = new Map<string, readonly MatchedTerm[]>();
     const filtered = serverData.results
       .filter(({ package: pkg }) => {
+        if (pkg.deprecated) return false;
+        if (hidden?.has(pkg.id)) return false;
         if (search.installed && !installed.has(pkg.id)) return false;
         if (search.restricted && !pkg.restricted) return false;
         return true;
       })
-      .map(({ package: pkg, reason }) => {
+      .map(({ package: pkg, reason, matchedTerms }) => {
         if (reason) reasonById.set(pkg.id, reason);
+        if (matchedTerms && matchedTerms.length > 0) matchedTermsById.set(pkg.id, matchedTerms);
         return pkg;
       });
 
     const serverGroups = {
       all: filtered,
-      skill: filtered.filter((pkg) => !isMcpServer(pkg)),
+      skill: filtered.filter(hasSkill),
       mcp: filtered.filter(isMcpServer),
     };
 
@@ -263,7 +301,7 @@ export function resolveCatalogResults({
           ? [...active].sort(compareByNewest)
           : active;
 
-    const hasClientToggle = Boolean(search.installed || search.restricted);
+    const hasClientToggle = Boolean(search.installed || search.restricted || hidden?.size);
     const tabCounts: SearchCountsByKind =
       !hasClientToggle && serverData.countsByKind
         ? serverData.countsByKind
@@ -277,14 +315,17 @@ export function resolveCatalogResults({
       results,
       tabCounts,
       reasonById,
+      matchedTermsById,
       source: "server",
     };
   }
 
-  const localAll = matchingPackages(packages, search, installed);
+  const localAll = matchingPackages(packages, search, installed).filter(
+    (pkg) => !hidden?.has(pkg.id),
+  );
   const localGroups = {
     all: localAll,
-    skill: localAll.filter((pkg) => !isMcpServer(pkg)),
+    skill: localAll.filter(hasSkill),
     mcp: localAll.filter(isMcpServer),
   };
 
@@ -296,6 +337,7 @@ export function resolveCatalogResults({
       mcp: localGroups.mcp.length,
     },
     reasonById: new Map(),
+    matchedTermsById: new Map(),
     source: "local",
   };
 }

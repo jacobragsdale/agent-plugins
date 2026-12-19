@@ -1,6 +1,6 @@
 mod bundles;
 mod catalog;
-mod rules;
+pub(crate) mod rules;
 mod teams;
 #[cfg(test)]
 mod tests;
@@ -102,6 +102,10 @@ pub(crate) struct PackageRow {
     pub deprecated_at: Option<DateTime<Utc>>,
     pub deprecated_replaced_by: Option<String>,
     pub deprecation_message: Option<String>,
+    pub listing_revision: i32,
+    pub listing_digest: Option<String>,
+    pub listing_json: Option<serde_json::Value>,
+    pub content_digest: Option<String>,
     pub versions: Vec<VersionRow>,
 }
 
@@ -135,6 +139,13 @@ pub(crate) struct VersionRow {
     pub source_path: Option<String>,
     pub source_commit: Option<String>,
     pub managed_by_git: bool,
+    pub content_digest: Option<String>,
+    pub listing_digest: Option<String>,
+    pub listing_json: Option<serde_json::Value>,
+    pub listing_revision: i32,
+    pub source_root: Option<String>,
+    pub run_url: Option<String>,
+    pub provenance_mode: String,
 }
 
 /// Publisher row with optional personal owner account.
@@ -154,6 +165,7 @@ pub(crate) struct SkillFacts {
     pub description: Option<String>,
     pub path: Option<String>,
     pub has_scripts: Option<bool>,
+    pub listing: Option<agent_plugins_package::listing::NormalizedListing>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -472,12 +484,25 @@ pub(crate) async fn active_counts(db: &PgPool) -> Result<Vec<(String, i64)>> {
     .await?)
 }
 
-/// Namespaces that have at least one AD group binding in `"TeamGroupBindings"`.
-pub(crate) async fn load_verified_teams(db: &PgPool) -> Result<HashSet<String>> {
+/// Namespaces that have at least one AD/Entra group binding in `"TeamGroupBindings"` ("directory linked").
+pub(crate) async fn load_directory_linked_teams(db: &PgPool) -> Result<HashSet<String>> {
     let rows: Vec<String> =
         sqlx::query_scalar(r#"SELECT DISTINCT "Namespace" FROM "TeamGroupBindings""#)
             .fetch_all(db)
             .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Namespaces with an active independent admin verification record in `"Publishers"`.
+pub(crate) async fn load_verified_teams(db: &PgPool) -> Result<HashSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "Namespace"
+           FROM "Publishers"
+           WHERE "AdminVerifiedAt" IS NOT NULL
+             AND ("AdminVerificationExpiresAt" IS NULL OR "AdminVerificationExpiresAt" > now())"#,
+    )
+    .fetch_all(db)
+    .await?;
     Ok(rows.into_iter().collect())
 }
 
@@ -856,6 +881,10 @@ struct RawPackage {
     deprecated_at: Option<DateTime<Utc>>,
     deprecated_replaced_by: Option<String>,
     deprecation_message: Option<String>,
+    listing_revision: i32,
+    listing_digest: Option<String>,
+    listing_json: Option<serde_json::Value>,
+    content_digest: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -882,6 +911,13 @@ struct RawVersion {
     source_path: Option<String>,
     source_commit: Option<String>,
     managed_by_git: bool,
+    content_digest: Option<String>,
+    listing_digest: Option<String>,
+    listing_json: Option<serde_json::Value>,
+    listing_revision: i32,
+    source_root: Option<String>,
+    run_url: Option<String>,
+    provenance_mode: String,
 }
 
 impl From<RawVersion> for VersionRow {
@@ -908,6 +944,13 @@ impl From<RawVersion> for VersionRow {
             source_path: v.source_path,
             source_commit: v.source_commit,
             managed_by_git: v.managed_by_git,
+            content_digest: v.content_digest,
+            listing_digest: v.listing_digest,
+            listing_json: v.listing_json,
+            listing_revision: v.listing_revision,
+            source_root: v.source_root,
+            run_url: v.run_url,
+            provenance_mode: v.provenance_mode,
         }
     }
 }
@@ -922,7 +965,11 @@ pub(crate) async fn load_catalog_packages(db: &PgPool) -> Result<Vec<PackageRow>
                   "ManagedByGit" AS managed_by_git, "OfficialOverride" AS official_override,
                   "DeprecatedAt" AS deprecated_at,
                   "DeprecatedReplacedBy" AS deprecated_replaced_by,
-                  "DeprecationMessage" AS deprecation_message
+                  "DeprecationMessage" AS deprecation_message,
+                  "ListingRevision" AS listing_revision,
+                  "ListingDigest" AS listing_digest,
+                  "ListingJson" AS listing_json,
+                  "ContentDigest" AS content_digest
            FROM "Packages"
            ORDER BY "Namespace", "PackageId""#,
     )
@@ -940,7 +987,11 @@ pub(crate) async fn load_catalog_packages(db: &PgPool) -> Result<Vec<PackageRow>
                   "PurgedAt" AS purged_at, NULL::text AS readme,
                   "SourceRepoUrl" AS source_repo_url, "SourceBranch" AS source_branch,
                   "SourcePath" AS source_path, "SourceCommit" AS source_commit,
-                  "ManagedByGit" AS managed_by_git
+                  "ManagedByGit" AS managed_by_git,
+                  "ContentDigest" AS content_digest, "ListingDigest" AS listing_digest,
+                  "ListingJson" AS listing_json, "ListingRevision" AS listing_revision,
+                  "SourceRoot" AS source_root, "RunUrl" AS run_url,
+                  "ProvenanceMode" AS provenance_mode
            FROM "PackageVersions"
            WHERE NOT "Yanked" AND "PurgedAt" IS NULL"#,
     )
@@ -975,6 +1026,10 @@ pub(crate) async fn load_catalog_packages(db: &PgPool) -> Result<Vec<PackageRow>
                 deprecated_at: p.deprecated_at,
                 deprecated_replaced_by: p.deprecated_replaced_by,
                 deprecation_message: p.deprecation_message,
+                listing_revision: p.listing_revision,
+                listing_digest: p.listing_digest,
+                listing_json: p.listing_json,
+                content_digest: p.content_digest,
                 versions,
             }
         })
@@ -995,7 +1050,11 @@ pub(crate) async fn load_one_package(
                   "ManagedByGit" AS managed_by_git, "OfficialOverride" AS official_override,
                   "DeprecatedAt" AS deprecated_at,
                   "DeprecatedReplacedBy" AS deprecated_replaced_by,
-                  "DeprecationMessage" AS deprecation_message
+                  "DeprecationMessage" AS deprecation_message,
+                  "ListingRevision" AS listing_revision,
+                  "ListingDigest" AS listing_digest,
+                  "ListingJson" AS listing_json,
+                  "ContentDigest" AS content_digest
            FROM "Packages"
            WHERE "Namespace" = $1 AND "PackageId" = $2"#,
     )
@@ -1019,7 +1078,11 @@ pub(crate) async fn load_one_package(
                   "PurgedAt" AS purged_at, "Readme" AS readme,
                   "SourceRepoUrl" AS source_repo_url, "SourceBranch" AS source_branch,
                   "SourcePath" AS source_path, "SourceCommit" AS source_commit,
-                  "ManagedByGit" AS managed_by_git
+                  "ManagedByGit" AS managed_by_git,
+                  "ContentDigest" AS content_digest, "ListingDigest" AS listing_digest,
+                  "ListingJson" AS listing_json, "ListingRevision" AS listing_revision,
+                  "SourceRoot" AS source_root, "RunUrl" AS run_url,
+                  "ProvenanceMode" AS provenance_mode
            FROM "PackageVersions"
            WHERE "PackageId" = $1"#,
     )
@@ -1043,6 +1106,10 @@ pub(crate) async fn load_one_package(
         deprecated_at: p.deprecated_at,
         deprecated_replaced_by: p.deprecated_replaced_by,
         deprecation_message: p.deprecation_message,
+        listing_revision: p.listing_revision,
+        listing_digest: p.listing_digest,
+        listing_json: p.listing_json,
+        content_digest: p.content_digest,
         versions: raw_versions.into_iter().map(Into::into).collect(),
     }))
 }

@@ -13,9 +13,9 @@ import {
   CheckIcon,
   DateTime,
   Input,
+  Label,
   Num,
   Pct,
-  RefreshCwIcon,
   SearchIcon,
   Skeleton,
   StatCard,
@@ -29,12 +29,13 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  Trash2Icon,
   XIcon,
   toast,
 } from "@basis/ui";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import type { ReactElement } from "react";
+import type { FormEvent, ReactElement } from "react";
 
 import {
   useAdminAudit,
@@ -42,13 +43,20 @@ import {
   useAdminPackages,
   useAdminRevokePackage,
   useAdminReviews,
+  useAdminTaxonomy,
+  useAdminTeams,
   useDecideReview,
+  useDeleteTaxonomySystem,
   useMe,
   usePromoteOfficial,
+  useUpsertTaxonomySystem,
+  useVerifyTeam,
 } from "#api/client.ts";
-import type { AdminPackageRow, PublicReview, QualityTier } from "#api/client.ts";
+import type { AdminPackageRow, AdminTeamRow, PublicReview, QualityTier } from "#api/client.ts";
 import { QualityTierBadge } from "#components/package-card.tsx";
 import { formatAgentName } from "#components/setup-banner.tsx";
+
+import { RefreshButton, confirmRemoval } from "#components/feedback.tsx";
 
 function notifyError(err: unknown, fallback: string): void {
   toast.add({
@@ -70,7 +78,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
     const trimmed = note.trim();
     if (decision === "reject" && !trimmed) {
       toast.add({
-        title: "Add a short note explaining why this MCP server is rejected.",
+        title: `Explain why you’re rejecting ${review.id} v${review.version}.`,
         type: "destructive",
       });
       return;
@@ -139,6 +147,37 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
         </div>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
+        {(review.sideEffects?.length ?? 0) > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-medium text-muted-foreground">Declared side effects:</span>
+            {review.sideEffects?.map((effect) => (
+              <Badge
+                key={effect}
+                variant={
+                  effect === "delete" || effect === "execute"
+                    ? "destructive"
+                    : effect === "write" || effect === "unknown"
+                      ? "warning"
+                      : "secondary"
+                }
+              >
+                {effect}
+              </Badge>
+            ))}
+          </div>
+        )}
+        {(review.contradictions?.length ?? 0) > 0 && (
+          <Alert variant="destructive">
+            <AlertTitle>Declared vs observed contradictions</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc pl-4 text-xs">
+                {review.contradictions?.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
         {review.changelog && (
           <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             {review.changelog}
@@ -186,7 +225,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
         <div className="flex flex-wrap items-center gap-3 border-t border-border/60 pt-3">
           <Input
             aria-label={`Review note for ${review.id}`}
-            placeholder="Optional note for approval; required when rejecting"
+            placeholder="Explain a rejection. Optional for approval."
             value={note}
             onChange={(e) => setNote(e.target.value)}
             className="min-w-[240px] flex-1"
@@ -199,7 +238,9 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
               onClick={() => void submit("approve")}
             >
               <CheckIcon data-icon="inline-start" aria-hidden="true" />
-              Approve
+              {decide.isPending && decide.variables.request.decision === "approve"
+                ? "Approving…"
+                : `Approve v${review.version}`}
             </Button>
             <Button
               type="button"
@@ -209,7 +250,9 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
               onClick={() => void submit("reject")}
             >
               <XIcon data-icon="inline-start" aria-hidden="true" />
-              Reject
+              {decide.isPending && decide.variables.request.decision === "reject"
+                ? "Rejecting…"
+                : `Reject v${review.version}`}
             </Button>
           </div>
         </div>
@@ -238,6 +281,11 @@ function GovernanceRow({ row }: { readonly row: AdminPackageRow }): ReactElement
 
   async function toggleRevoke() {
     const next = !row.revoked;
+    if (
+      next &&
+      !window.confirm(`Revoke ${row.name}? This removes it from users’ agents on their next sync.`)
+    )
+      return;
     const doneMessage = next ? `Revoked ${row.name}.` : `Restored ${row.name}.`;
     try {
       await revoke.mutateAsync({ ns: row.namespace, pkg: row.packageId, revoke: next });
@@ -315,7 +363,13 @@ function GovernanceRow({ row }: { readonly row: AdminPackageRow }): ReactElement
           <ButtonLink
             size="sm"
             variant="ghost"
-            render={<Link to="/p/$ns/$pkg" params={{ ns: row.namespace, pkg: row.packageId }} />}
+            render={
+              <Link
+                to="/p/$ns/$pkg"
+                hash="access"
+                params={{ ns: row.namespace, pkg: row.packageId }}
+              />
+            }
           >
             Access
           </ButtonLink>
@@ -340,6 +394,18 @@ export function AdminPage(): ReactElement {
   const reviews = useAdminReviews(isAdmin);
   const packages = useAdminPackages(debouncedPkgQuery, isAdmin);
   const audit = useAdminAudit(100, isAdmin);
+  const adminTeams = useAdminTeams(isAdmin);
+  const verifyTeam = useVerifyTeam();
+  const taxonomy = useAdminTaxonomy(isAdmin);
+  const upsertSystem = useUpsertTaxonomySystem();
+  const deleteSystem = useDeleteTaxonomySystem();
+
+  const [editing, setEditing] = useState(false);
+  const [sysId, setSysId] = useState("");
+  const [sysName, setSysName] = useState("");
+  const [sysAliases, setSysAliases] = useState("");
+  const [sysOwningTeam, setSysOwningTeam] = useState("");
+  const [sysGroups, setSysGroups] = useState("");
 
   if (me.isLoading) {
     return (
@@ -354,6 +420,13 @@ export function AdminPage(): ReactElement {
     );
   }
 
+  if (me.isError)
+    return (
+      <div role="alert">
+        Couldn’t check your admin access.
+        <RefreshButton checks={{ account: me.refetch }} />
+      </div>
+    );
   if (!isAdmin) {
     return (
       <Alert variant="destructive">
@@ -370,14 +443,73 @@ export function AdminPage(): ReactElement {
 
   const agentEntries = Object.entries(overview.data?.agentMix ?? {}).sort((a, b) => b[1] - a[1]);
   const totalAgentUsers = agentEntries.reduce((sum, [, count]) => sum + count, 0);
-  const pendingCount = reviews.data?.length ?? overview.data?.pendingReviews ?? 0;
+  const pendingCount = reviews.data?.length ?? overview.data?.pendingReviews;
 
-  function refreshAll() {
-    void Promise.all([overview.refetch(), reviews.refetch(), packages.refetch(), audit.refetch()]);
+  async function toggleVerifyTeam(team: AdminTeamRow) {
+    const next = !team.verified;
+    if (
+      !next &&
+      !window.confirm(`Remove verification from ${team.displayName}? This affects recommendations.`)
+    )
+      return;
+    const note = next ? "Verified by admin in portal" : undefined;
+    const doneMessage = next
+      ? `Verified ${team.displayName} (${team.namespace}).`
+      : `Removed verification from ${team.displayName}.`;
+    try {
+      await verifyTeam.mutateAsync({
+        ns: team.namespace,
+        verified: next,
+        note,
+      });
+      toast.add({
+        title: doneMessage,
+        type: "success",
+      });
+    } catch (err) {
+      notifyError(err, "Could not update team verification.");
+    }
   }
 
-  const isRefreshing =
-    overview.isFetching || reviews.isFetching || packages.isFetching || audit.isFetching;
+  async function handleSaveSystem(e: FormEvent) {
+    e.preventDefault();
+    const id = sysId.trim().toLowerCase();
+    const name = sysName.trim();
+    if (!id || !name) return;
+    if (!editing && taxonomy.data?.systems.some((system) => system.id === id)) {
+      toast.add({
+        title: "This system already exists. Choose Edit on its row to change it.",
+        type: "warning",
+      });
+      return;
+    }
+    const splitCsv = (raw: string) =>
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const aliases = splitCsv(sysAliases);
+    const owningTeam = sysOwningTeam.trim() || undefined;
+    const approvedGroups = splitCsv(sysGroups);
+    try {
+      await upsertSystem.mutateAsync({
+        id,
+        name,
+        aliases,
+        owningTeam,
+        approvedGroups,
+      });
+      setEditing(false);
+      setSysId("");
+      setSysName("");
+      setSysAliases("");
+      setSysOwningTeam("");
+      setSysGroups("");
+      toast.add({ title: `Saved taxonomy system ${id}.`, type: "success" });
+    } catch (err) {
+      notifyError(err, "Could not save taxonomy system.");
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -385,23 +517,40 @@ export function AdminPage(): ReactElement {
         <div>
           <h1 className="text-2xl font-bold tracking-heading">Admin dashboard</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Adoption health, pending MCP server reviews, catalog governance, and audit activity.
+            Track usage, review submissions and manage access.
           </p>
         </div>
-        <Button variant="outline" onClick={refreshAll} disabled={isRefreshing}>
-          <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-          {isRefreshing ? "Refreshing…" : "Refresh"}
-        </Button>
+        <RefreshButton
+          success="Dashboard refreshed"
+          checks={{
+            overview: overview.refetch,
+            reviews: reviews.refetch,
+            plugins: packages.refetch,
+            audit: audit.refetch,
+            teams: adminTeams.refetch,
+            taxonomy: taxonomy.refetch,
+          }}
+        />
       </div>
 
       <Tabs defaultValue="adoption">
-        <TabsList>
-          <TabsTrigger value="adoption">Adoption &amp; Health</TabsTrigger>
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">
+          <TabsTrigger value="adoption">Adoption</TabsTrigger>
           <TabsTrigger value="reviews" className="gap-2">
-            Pending MCP Reviews
-            {pendingCount > 0 && <Badge variant="warning">{pendingCount}</Badge>}
+            Reviews
+            <span className="inline-flex min-w-8 justify-center tabular-nums">
+              {pendingCount ? (
+                <Badge variant="warning">{pendingCount}</Badge>
+              ) : (
+                "(" + (pendingCount ?? "…") + ")"
+              )}
+            </span>
           </TabsTrigger>
-          <TabsTrigger value="governance">Catalog Governance &amp; Audit</TabsTrigger>
+          <TabsTrigger value="teams">
+            Teams <span className="min-w-8 tabular-nums">({adminTeams.data?.length ?? "…"})</span>
+          </TabsTrigger>
+          <TabsTrigger value="taxonomy">Taxonomy</TabsTrigger>
+          <TabsTrigger value="governance">Plugins &amp; audit</TabsTrigger>
         </TabsList>
 
         {/* 1. Adoption & Health */}
@@ -449,14 +598,14 @@ export function AdminPage(): ReactElement {
               <div className="grid gap-6 lg:grid-cols-2">
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">AI app mix</CardTitle>
+                    <CardTitle className="text-base">AI agent usage</CardTitle>
                     <CardDescription>Connected assistants across active users.</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {overview.isLoading ? (
                       <Skeleton className="h-32" />
                     ) : agentEntries.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">No active app reports yet.</p>
+                      <p className="text-sm text-muted-foreground">No active agent reports yet.</p>
                     ) : (
                       <ul className="space-y-3 text-sm">
                         {agentEntries.map(([agent, count]) => {
@@ -630,7 +779,7 @@ export function AdminPage(): ReactElement {
           )}
         </TabsContent>
 
-        {/* 2. Pending MCP Reviews */}
+        {/* 2. Reviews */}
         <TabsContent value="reviews" className="mt-6 space-y-4">
           {reviews.isLoading ? (
             <div className="space-y-4">
@@ -659,7 +808,268 @@ export function AdminPage(): ReactElement {
           )}
         </TabsContent>
 
-        {/* 3. Catalog Governance & Audit Log */}
+        {/* 3. Team Verification */}
+        <TabsContent value="teams" className="mt-6 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Team verification</CardTitle>
+              <CardDescription>
+                Directory group bindings show as “Directory linked.” Admin verification is recorded
+                independently before a team’s packages qualify for recommendations.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {adminTeams.isError ? (
+                <p role="alert">Couldn’t load teams. Refresh to retry.</p>
+              ) : adminTeams.isLoading ? (
+                <Skeleton className="h-48" />
+              ) : (adminTeams.data?.length ?? 0) === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">No teams found.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Team</TableHead>
+                      <TableHead>Directory</TableHead>
+                      <TableHead>Admin verification</TableHead>
+
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {adminTeams.data?.map((team) => (
+                      <TableRow key={team.namespace}>
+                        <TableCell>
+                          <Link to="/teams/$ns" params={{ ns: team.namespace }}>
+                            {team.displayName}
+                          </Link>
+                          <div className="font-mono text-xs text-muted-foreground">
+                            {team.namespace}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          {team.directoryLinked ? (
+                            <Badge variant="outline">Directory linked</Badge>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Manual only</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {team.verified ? (
+                            <div className="space-y-0.5">
+                              <Badge variant="info">Verified</Badge>
+                              {team.verifiedBy && (
+                                <div className="text-xs text-muted-foreground">
+                                  by {team.verifiedBy}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Not verified</span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={team.verified ? "outline" : "default"}
+                            disabled={verifyTeam.isPending}
+                            onClick={() => void toggleVerifyTeam(team)}
+                          >
+                            {team.verified ? "Revoke verification" : "Verify team"}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* 4. Curated Taxonomy Directory */}
+        <TabsContent value="taxonomy" className="mt-6 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Curated system taxonomy{" "}
+                {taxonomy.data && (
+                  <Badge variant="outline" className="ml-2 font-mono">
+                    {taxonomy.data.revision}
+                  </Badge>
+                )}
+              </CardTitle>
+              <CardDescription>
+                Map stable system IDs to aliases, owning teams, and approved AD/Entra groups. Raw
+                group IDs remain server-side and are never returned by public taxonomy or packages.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <form
+                onSubmit={handleSaveSystem}
+                className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+              >
+                <div className="space-y-1">
+                  <Label htmlFor="tax-id">System ID</Label>
+                  <Input
+                    id="tax-id"
+                    required
+                    readOnly={editing}
+                    pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                    placeholder="batch-processing"
+                    value={sysId}
+                    onChange={(e) => setSysId(e.target.value.toLowerCase())}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="tax-name">Display name</Label>
+                  <Input
+                    id="tax-name"
+                    required
+                    pattern=".*\S.*"
+                    placeholder="Batch Processing"
+                    value={sysName}
+                    onChange={(e) => setSysName(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="tax-aliases">Aliases (comma-separated)</Label>
+                  <Input
+                    id="tax-aliases"
+                    placeholder="nightly-batch, settlement"
+                    value={sysAliases}
+                    onChange={(e) => setSysAliases(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="tax-owner">Owning team</Label>
+                  <Input
+                    id="tax-owner"
+                    placeholder="operations"
+                    value={sysOwningTeam}
+                    onChange={(e) => setSysOwningTeam(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
+                  <div className="flex-1 space-y-1">
+                    <Label htmlFor="tax-groups">Approved AD groups</Label>
+                    <Input
+                      id="tax-groups"
+                      placeholder="SG-Ops-Batch"
+                      value={sysGroups}
+                      onChange={(e) => setSysGroups(e.target.value)}
+                    />
+                  </div>
+                  {editing && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => {
+                        setEditing(false);
+                        setSysId("");
+                        setSysName("");
+                        setSysAliases("");
+                        setSysOwningTeam("");
+                        setSysGroups("");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                  <Button type="submit" disabled={upsertSystem.isPending || taxonomy.isError}>
+                    {upsertSystem.isPending ? "Saving…" : editing ? `Save ${sysId}` : "Add system"}
+                  </Button>
+                </div>
+              </form>
+
+              {taxonomy.isError ? (
+                <p role="alert">Couldn’t load systems. Refresh to retry.</p>
+              ) : taxonomy.isLoading ? (
+                <Skeleton className="h-44" />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>System ID</TableHead>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Aliases</TableHead>
+                      <TableHead>Owning team</TableHead>
+                      <TableHead>Approved AD groups</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(taxonomy.data?.systems.length ?? 0) === 0 ? (
+                      <TableRow>
+                        <TableCell
+                          colSpan={6}
+                          className="text-center text-xs text-muted-foreground"
+                        >
+                          No systems registered yet.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      taxonomy.data?.systems.map((sys) => (
+                        <TableRow key={sys.id}>
+                          <TableCell className="font-mono text-xs">{sys.id}</TableCell>
+                          <TableCell className="text-sm font-medium">{sys.name}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {sys.aliases.join(", ") || "—"}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {sys.owningTeam ?? "—"}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {sys.approvedGroups.join(", ") || "—"}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              aria-label={`Edit ${sys.name}`}
+                              disabled={upsertSystem.isPending}
+                              onClick={() => {
+                                setEditing(true);
+                                setSysId(sys.id);
+                                setSysName(sys.name);
+                                setSysAliases(sys.aliases.join(", "));
+                                setSysOwningTeam(sys.owningTeam ?? "");
+                                setSysGroups(sys.approvedGroups.join(", "));
+                                document.getElementById("tax-name")?.focus();
+                              }}
+                            >
+                              Edit
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`Delete ${sys.id}`}
+                              disabled={deleteSystem.isPending || (editing && sysId === sys.id)}
+                              onClick={() =>
+                                void confirmRemoval(
+                                  `Delete ${sys.name} and its aliases?`,
+                                  () => deleteSystem.mutateAsync(sys.id),
+                                  `Deleted ${sys.name}.`,
+                                )
+                              }
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* 5. Catalog Governance & Audit Log */}
         <TabsContent value="governance" className="mt-6 space-y-6">
           <Card>
             <CardHeader>
@@ -686,7 +1096,7 @@ export function AdminPage(): ReactElement {
               </div>
             </CardHeader>
             <CardContent>
-              {packages.isLoading ? (
+              {pkgQuery.trim() !== debouncedPkgQuery || packages.isLoading ? (
                 <Skeleton className="h-52" />
               ) : packages.isError ? (
                 <Alert variant="destructive">

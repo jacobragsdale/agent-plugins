@@ -1,35 +1,108 @@
-# Agent Plugins for a skills repository on Azure DevOps. Add this file to the
-# repository and create a pipeline from it; set NAMESPACE below.
+# Agent Plugins for a team plugins repository on Azure DevOps.
 #
-# Pull request builds validate with no credentials. Builds of main publish
-# with a scoped team publish token stored as the secret pipeline variable
-# AGENT_PLUGINS_TOKEN (created by a team Owner on the team's CI settings page).
+# Pull request builds run in an untrusted stage with NO marketplace credentials
+# and publish a redacted validation report. Protected merges to `main` validate
+# the reviewed commit again, stage only declared package inputs, generate a
+# server-bound preview planId, and release with `--if-plan`.
+#
+# Register a Git & CI repository binding on your team's settings page, pin
+# CLI_VERSION / CLI_SHA256 to match your authoring release, and prefer Entra
+# workload identity federation (or a binding-pinned AGENT_PLUGINS_TOKEN secret).
 trigger:
   branches:
     include: [main]
 pr:
   branches:
-    include: ["*"]
-
-pool:
-  vmImage: ubuntu-latest
+    include: [main]
 
 variables:
   NAMESPACE: my-team
+  PLUGINS_ROOT: plugins
+  CLI_VERSION: '2.1.0'
+  # Set CLI_SHA256 to the expected SHA-256 digest of the pinned linux-x64 binary.
+  CLI_SHA256: ''
   AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
 
-steps:
-  - checkout: self
-  - script: |
-      curl -fsSL -o "$(Agent.TempDirectory)/agent-plugins" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/linux-x64/agent-plugins"
-      chmod +x "$(Agent.TempDirectory)/agent-plugins"
-      echo "##vso[task.prependpath]$(Agent.TempDirectory)"
-    displayName: Install the agent-plugins CLI
-  - script: agent-plugins validate --repo .
-    displayName: Validate
-    condition: eq(variables['Build.Reason'], 'PullRequest')
-  - script: agent-plugins publish-repo . --namespace "$(NAMESPACE)"
-    displayName: Publish
+stages:
+  - stage: Validate
+    displayName: Validate plugins (untrusted, no credentials)
+    jobs:
+      - job: OfflineCheck
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+          - bash: |
+              set -euo pipefail
+              BIN="$(Agent.TempDirectory)/agent-plugins"
+              curl -fsSL -o "$BIN" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/releases/$(CLI_VERSION)/linux-x64/agent-plugins" \
+                || curl -fsSL -o "$BIN" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/linux-x64/agent-plugins"
+              if [ -n "$(CLI_SHA256)" ]; then
+                echo "$(CLI_SHA256)  $BIN" | sha256sum -c -
+              fi
+              chmod +x "$BIN"
+              "$BIN" --version
+              echo "##vso[task.prependpath]$(Agent.TempDirectory)"
+            displayName: Install and verify pinned agent-plugins CLI
+          - bash: |
+              set -euo pipefail
+              agent-plugins validate --repo "$(PLUGINS_ROOT)" \
+                --namespace "$(NAMESPACE)" \
+                --audience shared \
+                --output "$(Build.ArtifactStagingDirectory)/validation-report.json" \
+                --json
+            displayName: Validate packages and listings offline
+          - publish: $(Build.ArtifactStagingDirectory)/validation-report.json
+            artifact: validation-report
+            condition: always()
+
+  - stage: Release
+    displayName: Preview and publish from protected main
+    dependsOn: Validate
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
-    env:
-      AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)
+    jobs:
+      - job: PublishMain
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            clean: true
+          - bash: |
+              set -euo pipefail
+              BIN="$(Agent.TempDirectory)/agent-plugins"
+              curl -fsSL -o "$BIN" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/releases/$(CLI_VERSION)/linux-x64/agent-plugins" \
+                || curl -fsSL -o "$BIN" "$(AGENT_PLUGINS_MARKETPLACE_URL)/downloads/linux-x64/agent-plugins"
+              if [ -n "$(CLI_SHA256)" ]; then
+                echo "$(CLI_SHA256)  $BIN" | sha256sum -c -
+              fi
+              chmod +x "$BIN"
+              echo "##vso[task.prependpath]$(Agent.TempDirectory)"
+            displayName: Install and verify pinned agent-plugins CLI
+          - bash: |
+              set -euo pipefail
+              # Never execute package content while release credentials are present.
+              agent-plugins validate --repo "$(PLUGINS_ROOT)" \
+                --namespace "$(NAMESPACE)" \
+                --audience shared \
+                --json >/dev/null
+              PREVIEW="$(agent-plugins publish-repo "$(PLUGINS_ROOT)" \
+                --namespace "$(NAMESPACE)" \
+                --source-root "$(PLUGINS_ROOT)" \
+                --dry-run \
+                --json)"
+              PLAN_ID="$(printf '%s' "$PREVIEW" | jq -r '.data.planId')"
+              test -n "$PLAN_ID" && test "$PLAN_ID" != "null"
+              agent-plugins publish-repo "$(PLUGINS_ROOT)" \
+                --namespace "$(NAMESPACE)" \
+                --source-root "$(PLUGINS_ROOT)" \
+                --if-plan "$PLAN_ID" \
+                --output "$(Build.ArtifactStagingDirectory)/release-report.json" \
+                --json
+            displayName: Preview bound plan and publish changed packages
+            env:
+              AGENT_PLUGINS_MARKETPLACE_URL: $(AGENT_PLUGINS_MARKETPLACE_URL)
+              AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)
+          - publish: $(Build.ArtifactStagingDirectory)/release-report.json
+            artifact: release-report
+            condition: always()

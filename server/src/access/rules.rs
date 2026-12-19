@@ -79,6 +79,119 @@ pub async fn needs_review(conn: &mut PgConnection, ns: &str, id: &str) -> Result
     Ok(super::rule_needs_review(&rules, ns, item_id))
 }
 
+/// Checks whether `user` is allowed to modify access rules or group grants for `ns`.
+pub async fn check_may_set_groups(state: &AppState, user: &Identity, ns: &str) -> Result<()> {
+    check_may_set(state, user, ns).await
+}
+
+/// Validates and deduplicates a list of security group names.
+pub fn clean_groups(groups: Vec<String>) -> Result<Vec<String>> {
+    clean_entries(Some(groups), "groups")
+}
+
+/// Sets a package's visibility and/or merges security group grants as part of a publish;
+/// runs on the caller's transaction connection.
+pub async fn apply_publish_access(
+    conn: &mut PgConnection,
+    target: &str,
+    visibility: Option<&str>,
+    add_groups: &[String],
+    account: &str,
+) -> Result<()> {
+    if visibility.is_none() && add_groups.is_empty() {
+        return Ok(());
+    }
+    let parsed_vis = match visibility {
+        Some(v) => Some(Visibility::parse_input(v)?),
+        None => None,
+    };
+    let existing: Option<(String, Vec<String>)> =
+        sqlx::query_as(r#"SELECT "Visibility", "Groups" FROM "AccessRules" WHERE "Target" = $1"#)
+            .bind(target)
+            .fetch_optional(&mut *conn)
+            .await?;
+
+    let mut merged_groups: Vec<String> = existing
+        .as_ref()
+        .map(|(_, g)| g.clone())
+        .unwrap_or_default();
+    for g in add_groups {
+        if !merged_groups.iter().any(|cur| cur.eq_ignore_ascii_case(g)) {
+            merged_groups.push(g.clone());
+        }
+    }
+    if merged_groups.len() > MAX_ENTRIES {
+        return Err(Error::invalid(format!(
+            "List at most {MAX_ENTRIES} entries in groups."
+        )));
+    }
+
+    let detail_suffix = if add_groups.is_empty() {
+        ""
+    } else {
+        " with groups"
+    };
+    match existing {
+        None => {
+            let vis = parsed_vis.unwrap_or(if !merged_groups.is_empty() {
+                Visibility::Private
+            } else {
+                Visibility::Inherit
+            });
+            if vis == Visibility::Inherit && merged_groups.is_empty() {
+                return Ok(());
+            }
+            sqlx::query(
+                r#"INSERT INTO "AccessRules" ("Target", "Visibility", "Teams", "Groups", "UpdatedBy", "UpdatedAt")
+                   VALUES ($1, $2, ARRAY[]::text[], $3, $4, now())"#,
+            )
+            .bind(target)
+            .bind(vis.as_db())
+            .bind(&merged_groups)
+            .bind(account)
+            .execute(&mut *conn)
+            .await?;
+            db::audit(
+                conn,
+                account,
+                "access.set",
+                target,
+                Some(&format!(
+                    "visibility {} on publish{detail_suffix}",
+                    vis.as_wire()
+                )),
+            )
+            .await?;
+        }
+        Some((cur_vis, _)) => {
+            let vis = parsed_vis.unwrap_or_else(|| Visibility::from_db(&cur_vis));
+            sqlx::query(
+                r#"UPDATE "AccessRules"
+                   SET "Visibility" = $2, "Groups" = $3, "UpdatedBy" = $4, "UpdatedAt" = now()
+                   WHERE "Target" = $1"#,
+            )
+            .bind(target)
+            .bind(vis.as_db())
+            .bind(&merged_groups)
+            .bind(account)
+            .execute(&mut *conn)
+            .await?;
+            db::audit(
+                conn,
+                account,
+                "access.set",
+                target,
+                Some(&format!(
+                    "visibility {} on publish{detail_suffix}",
+                    vis.as_wire()
+                )),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Sets a package's own visibility as part of a publish; runs on the caller's transaction connection.
 pub async fn apply_visibility(
     conn: &mut PgConnection,
@@ -86,48 +199,7 @@ pub async fn apply_visibility(
     visibility: &str,
     account: &str,
 ) -> Result<()> {
-    let vis = Visibility::parse_input(visibility)?;
-    let exists: bool =
-        sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "AccessRules" WHERE "Target" = $1)"#)
-            .bind(target)
-            .fetch_one(&mut *conn)
-            .await?;
-
-    if !exists {
-        if vis == Visibility::Inherit {
-            return Ok(());
-        }
-        sqlx::query(
-            r#"INSERT INTO "AccessRules" ("Target", "Visibility", "Teams", "Groups", "UpdatedBy", "UpdatedAt")
-               VALUES ($1, $2, ARRAY[]::text[], ARRAY[]::text[], $3, now())"#,
-        )
-        .bind(target)
-        .bind(vis.as_db())
-        .bind(account)
-        .execute(&mut *conn)
-        .await?;
-    } else {
-        sqlx::query(
-            r#"UPDATE "AccessRules"
-               SET "Visibility" = $2, "UpdatedBy" = $3, "UpdatedAt" = now()
-               WHERE "Target" = $1"#,
-        )
-        .bind(target)
-        .bind(vis.as_db())
-        .bind(account)
-        .execute(&mut *conn)
-        .await?;
-    }
-
-    db::audit(
-        conn,
-        account,
-        "access.set",
-        target,
-        Some(&format!("visibility {} on publish", vis.as_wire())),
-    )
-    .await?;
-    Ok(())
+    apply_publish_access(conn, target, Some(visibility), &[], account).await
 }
 
 /// `GET /api/v2/access/{ns}`
@@ -327,6 +399,58 @@ async fn set_share(
         return Err(Error::invalid("A namespace is public or private."));
     }
 
+    // Enforce the shared listing metadata floor whenever an access change widens
+    // a personal-only package's reach (e.g. sharing a personal item with another
+    // user, team, group, or making it public).
+    let publisher_kind: Option<String> =
+        sqlx::query_scalar(r#"SELECT "Kind" FROM "Publishers" WHERE "Namespace" = $1"#)
+            .bind(ns)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if publisher_kind.as_deref() == Some("Personal") {
+        let current_rules = load_rules(&state.db).await?;
+        if let Some(item_id) = id {
+            let was_personal_only = is_personal_only(&current_rules, ns, item_id);
+            let will_be_shared = match visibility {
+                Visibility::Public => true,
+                Visibility::Private => {
+                    !user_ids.is_empty() || !teams.is_empty() || !groups.is_empty()
+                }
+                Visibility::Inherit => {
+                    !is_space_private_only(&current_rules, ns)
+                        || !user_ids.is_empty()
+                        || !teams.is_empty()
+                        || !groups.is_empty()
+                }
+            };
+            if was_personal_only && will_be_shared {
+                check_package_shared_floor(&mut tx, ns, item_id).await?;
+            }
+        } else {
+            let was_space_private_only = is_space_private_only(&current_rules, ns);
+            let will_space_be_shared = visibility == Visibility::Public
+                || !user_ids.is_empty()
+                || !teams.is_empty()
+                || !groups.is_empty();
+            if was_space_private_only && will_space_be_shared {
+                let pkg_ids: Vec<String> = sqlx::query_scalar(
+                    r#"SELECT "PackageId" FROM "Packages" WHERE "Namespace" = $1 AND "RevokedAt" IS NULL"#,
+                )
+                .bind(ns)
+                .fetch_all(&mut *tx)
+                .await?;
+                for pkg_id in pkg_ids {
+                    let has_explicit_private = current_rules
+                        .get(&format!("{ns}/{pkg_id}"))
+                        .is_some_and(|r| r.visibility == Visibility::Private);
+                    if !has_explicit_private {
+                        check_package_shared_floor(&mut tx, ns, &pkg_id).await?;
+                    }
+                }
+            }
+        }
+    }
+
     let before: Vec<i32> =
         sqlx::query_scalar(r#"SELECT "UserId" FROM "AccessRuleUsers" WHERE "Target" = $1"#)
             .bind(&target)
@@ -391,8 +515,228 @@ async fn set_share(
     );
     db::audit(&mut tx, &user.account, "access.set", &target, Some(&detail)).await?;
 
+    // Invalidate pending publish plans bound to this target's prior access rules.
+    if let Some(item_id) = id {
+        crate::publish::plans::invalidate_for_package(&mut tx, ns, item_id).await?;
+    } else {
+        sqlx::query(
+            r#"UPDATE "PublishPlans" SET "Status" = 'invalidated'
+               WHERE "Namespace" = $1 AND "Status" = 'pending'"#,
+        )
+        .bind(ns)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     tx.commit().await?;
     get_share_view(state, user, ns, id).await
+}
+
+fn is_space_private_only(rules: &HashMap<String, Rule>, ns: &str) -> bool {
+    rules.get(ns).is_some_and(|r| {
+        r.visibility == Visibility::Private
+            && r.user_ids.is_empty()
+            && r.teams.is_empty()
+            && r.groups.is_empty()
+    })
+}
+
+fn is_personal_only(rules: &HashMap<String, Rule>, ns: &str, item_id: &str) -> bool {
+    let (is_private, lists) = effective(rules, ns, Some(item_id));
+    is_private
+        && lists
+            .iter()
+            .all(|r| r.user_ids.is_empty() && r.teams.is_empty() && r.groups.is_empty())
+}
+
+async fn check_package_shared_floor(
+    conn: &mut PgConnection,
+    ns: &str,
+    package_id: &str,
+) -> Result<()> {
+    let row: Option<(i32, Option<serde_json::Value>)> = sqlx::query_as(
+        r#"SELECT "Id", "ListingJson" FROM "Packages" WHERE "Namespace" = $1 AND "PackageId" = $2"#,
+    )
+    .bind(ns)
+    .bind(package_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((pkg_row_id, pkg_listing)) = row else {
+        // Bundles don't carry component discovery.yaml files.
+        return Ok(());
+    };
+    let ver_row: Option<(
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+    )> = sqlx::query_as(
+        r#"SELECT "SkillsJson", "McpServersJson", "ListingJson"
+               FROM "PackageVersions"
+               WHERE "PackageId" = $1 AND NOT "Yanked" AND "PurgedAt" IS NULL
+               ORDER BY "PublishedAt" DESC
+               LIMIT 1"#,
+    )
+    .bind(pkg_row_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((skills_json, mcp_json, ver_listing)) = ver_row else {
+        return Ok(());
+    };
+    let issues = validate_stored_listing_for_shared(
+        ns,
+        package_id,
+        skills_json.as_ref(),
+        mcp_json.as_ref(),
+        ver_listing.as_ref().or(pkg_listing.as_ref()),
+    );
+    if !issues.is_empty() {
+        let first_msg = issues[0].message.clone();
+        return Err(Error::invalid(format!(
+            "Cannot widen access for {ns}/{package_id} until shared listing metadata is complete: {first_msg}"
+        ))
+        .with("errors", issues));
+    }
+    Ok(())
+}
+
+/// Evaluates stored listing facts against `AudienceFloor::Shared`, returning every missing field.
+pub(crate) fn validate_stored_listing_for_shared(
+    ns: &str,
+    package_id: &str,
+    skills_json: Option<&serde_json::Value>,
+    mcp_json: Option<&serde_json::Value>,
+    _pkg_listing: Option<&serde_json::Value>,
+) -> Vec<agent_plugins_package::listing::ListingIssue> {
+    use agent_plugins_package::listing::{
+        normalize_and_validate_mcp_server, normalize_and_validate_skill, AudienceFloor,
+        ComponentListingFile, IssueSeverity, ListingAudience, ListingBehavior, ListingDependencies,
+        ListingDiscovery, NormalizedListing, ServerListingEntry, SkillFrontmatterDefaults,
+        LISTING_SCHEMA_VERSION,
+    };
+
+    let target_label = format!("{ns}/{package_id}");
+    let to_sidecar = |norm: &NormalizedListing| ComponentListingFile {
+        version: LISTING_SCHEMA_VERSION,
+        summary: norm.summary.clone(),
+        category: norm.category.clone(),
+        capabilities: (!norm.capabilities.is_empty()).then(|| norm.capabilities.clone()),
+        systems: (!norm.systems.is_empty()).then(|| norm.systems.clone()),
+        audience: (!norm.roles.is_empty()).then(|| ListingAudience {
+            roles: norm.roles.clone(),
+        }),
+        discovery: Some(ListingDiscovery {
+            aliases: Some(norm.aliases.clone()),
+            examples: Some(norm.examples.clone()),
+            negative_examples: Some(norm.negative_examples.clone()),
+            prerequisites: norm
+                .prerequisites_explicit
+                .then(|| norm.prerequisites.clone()),
+        }),
+        dependencies: Some(ListingDependencies {
+            required: norm
+                .required_dependencies_explicit
+                .then(|| norm.required_dependencies.clone()),
+            optional: norm
+                .optional_dependencies_explicit
+                .then(|| norm.optional_dependencies.clone()),
+        }),
+        behavior: Some(ListingBehavior {
+            side_effects: (!norm.declared_side_effects.is_empty())
+                .then(|| norm.declared_side_effects.clone()),
+            invocation: norm.declared_invocation,
+        }),
+    };
+
+    let mut errors = Vec::new();
+    let skills: Vec<crate::facts::SkillFacts> = skills_json
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    for skill in &skills {
+        let listing_path = skill
+            .listing
+            .as_ref()
+            .and_then(|l| l.source_file.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}/discovery.yaml",
+                    skill
+                        .path
+                        .as_deref()
+                        .unwrap_or("skills")
+                        .trim_end_matches('/')
+                )
+            });
+        let sidecar = skill
+            .listing
+            .as_ref()
+            .filter(|l| l.has_sidecar)
+            .map(to_sidecar);
+        let defaults = SkillFrontmatterDefaults {
+            aliases: skill.aliases.clone().unwrap_or_default(),
+            examples: skill.examples.clone().unwrap_or_default(),
+            negative_examples: skill.negative_examples.clone().unwrap_or_default(),
+            depends_on_mcp: skill.depends_on_mcp.clone().unwrap_or_default(),
+            manual: skill.manual,
+            has_scripts: skill.has_scripts,
+        };
+        let (_, _, issues) = normalize_and_validate_skill(
+            &listing_path,
+            &target_label,
+            sidecar.as_ref(),
+            &defaults,
+            AudienceFloor::Shared,
+            None,
+        );
+        errors.extend(
+            issues
+                .into_iter()
+                .filter(|i| i.severity == IssueSeverity::Error),
+        );
+    }
+
+    let servers = crate::facts::McpServerFacts::from_json(mcp_json);
+    for server in &servers {
+        let listing_path = server
+            .listing
+            .as_ref()
+            .and_then(|l| l.source_file.clone())
+            .unwrap_or_else(|| {
+                agent_plugins_package::listing::mcp_listing_path(
+                    server.path.as_deref().unwrap_or("mcp/server.json"),
+                )
+                .unwrap_or_else(|| format!("mcp/{}.discovery.yaml", server.name))
+            });
+        let sidecar = server
+            .listing
+            .as_ref()
+            .filter(|l| l.has_sidecar)
+            .map(|norm| {
+                let mut entry: ServerListingEntry = to_sidecar(norm).into();
+                if let Some(beh) = &mut entry.behavior {
+                    beh.invocation = None;
+                }
+                entry
+            });
+        let env_names: Vec<String> = server.env.iter().map(|e| e.name.clone()).collect();
+        let (_, _, issues) = normalize_and_validate_mcp_server(
+            &listing_path,
+            &target_label,
+            &server.name,
+            sidecar.as_ref(),
+            &server.transport,
+            server.url.as_deref(),
+            server.auth.as_deref(),
+            &env_names,
+            AudienceFloor::Shared,
+            None,
+        );
+        errors.extend(
+            issues
+                .into_iter()
+                .filter(|i| i.severity == IssueSeverity::Error),
+        );
+    }
+    errors
 }
 
 async fn check_may_set(state: &AppState, user: &Identity, ns: &str) -> Result<()> {

@@ -173,10 +173,10 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 
 Publish the portal and the 2.1 Windows helper together. CI includes the Windows executable in the server image. For a local image build, include the Windows CLI artifact at `server/releases/windows-x64/agent-plugins.exe` before building. Verify that `/downloads/windows-x64/agent-plugins.exe` serves the new build. The site checks availability before offering a download.
 
-1. Open **My setup**. The site offers an update when the account last reported a client older than 2.1. Without a report, choose **Connect my apps** on the home page. Both paths download the same file. The browser cannot check which programs are installed on a particular computer.
-2. Open **Agent-Plugins-Setup.exe**. Setup checks Windows for the old desktop app. If it's running, quit it from the tray. Choose the AI apps to connect and confirm **Update Agent Plugins**.
+1. Open **My setup**. The site offers an update when the account last reported a client older than 2.1. Without a report, choose **Connect my AI agents** on the home page. Both paths download the same file. The browser cannot check which programs are installed on a particular computer.
+2. Open the downloaded **Agent-Plugins-Setup** file. Setup checks Windows for the old desktop app. If it's running, quit it from the tray. For a new installation, confirm the detected agent or choose which ones to connect. The button names a single selection, such as **Connect Cursor**, or shows the number of agents. For an upgrade, select **Update Agent Plugins**.
 3. Setup checks the skill library and installs the helper in `%LOCALAPPDATA%\agent-plugins\bin`. It runs the old per-user uninstaller without requesting data deletion. MSI installations use the Windows removal dialog and may require elevation. For an unrecognized installation, follow the prompt to remove the old app in Windows Settings and keep its data.
-4. Restart the selected AI apps. Open **My setup** to check the connected apps and installed skills.
+4. Open **My setup** to check the connected agents and installed skills.
 
 Setup reuses the V2 database and imports the V1 version 4 ledger from `%APPDATA%\agent-plugins\installations.json` once. It leaves that file and the installed skill folders in place, including local edits. If the library is unreadable or two libraries conflict, setup stops before automatic removal. Keep both copies for recovery. Test the upgrade on a workstation with the previous build before announcing it.
 
@@ -195,7 +195,7 @@ A build can also carry the index through `AGENT_PLUGINS_PYPI_INDEX`. The policy 
 
 ### Let MCP servers sign in as the user
 
-An internal MCP server that accepts Kerberos or Entra sign-in needs no API key. The AI app runs `agent-plugins mcp-bridge` as a local server ([how it works](cli.md#mcp-bridge)), and the bridge forwards each request to the remote server with the user's own sign-in. Four things must line up:
+An internal MCP server that accepts Kerberos or Entra sign-in needs no API key. The AI agent runs `agent-plugins mcp-bridge` as a local server ([how it works](cli.md#mcp-bridge)), and the bridge forwards each request to the remote server with the user's own sign-in. Four things must line up:
 
 1. The MCP server accepts Negotiate, which needs its own SPN, `HTTP/<its host>`, as in [Set up Kerberos](#1-set-up-kerberos); or it accepts Entra tokens.
 2. Its package declares `"auth": "negotiate"` or `"auth": "entra"` in the MCP document ([MCP documents](ci.md#mcp-documents)).
@@ -225,7 +225,7 @@ Pin versions (`data-team/bot-kit@1.2.0`) so an image doesn't change behavior unt
 
 ## 6. Watch usage
 
-The **Admin** page shows active users, packages and publishers, AI apps and client versions in the fleet, problem reports, and for any package every machine that has it and at which version (`GET /api/v2/admin/packages/{ns}/{pkg}/installs?format=csv`).
+The **Admin** page shows active users, packages and publishers, AI agents and client versions in the fleet, problem reports, and for any package every machine that has it and at which version (`GET /api/v2/admin/packages/{ns}/{pkg}/installs?format=csv`).
 
 `/metrics` serves Prometheus text:
 
@@ -234,7 +234,7 @@ The **Admin** page shows active users, packages and publishers, AI apps and clie
 | `agent_plugins_mcp_calls_total`  | `server`, `tool`, `app`, `environment` | MCP tool calls reported by `mcp-bridge`.                                                                    |
 | `agent_plugins_mcp_errors_total` | `server`, `error`                      | Tool-call errors by class (`auth_401`, `forbidden_403`, `timeout`, `http_5xx`, `rpc_error`, `proxy_error`). |
 | `agent_plugins_mcp_latency_ms`   | `server`, `quantile` (`0.5`, `0.95`)   | Tool-call latency over the last 7 days.                                                                     |
-| `agent_plugins_installs_total`   | `package`, `app`                       | Installs by AI app.                                                                                         |
+| `agent_plugins_installs_total`   | `package`, `app`                       | Installs by AI agent.                                                                                         |
 | `agent_plugins_active_users`     | `environment`                          | People and tokens heard from in the last 30 days.                                                           |
 
 ```yaml
@@ -248,7 +248,7 @@ scrape_configs:
       - targets: ["marketplace.contoso.internal"]
 ```
 
-`mcp-bridge` sends one `mcp_usage` rollup per server, tool name, AI app, and day through `POST /api/v2/events`. It carries counts, error classes, and latency, never prompts, tool arguments, or results.
+`mcp-bridge` sends one `mcp_usage` rollup per server, tool name, AI agent, and day through `POST /api/v2/events`. It carries counts, error classes, and latency, never prompts, tool arguments, or results.
 
 ## 7. Respond to an incident
 

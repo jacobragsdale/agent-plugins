@@ -4,7 +4,7 @@ use crate::digest::directory_digest;
 use crate::hash::{hex_encode, sha256_hex};
 use crate::manifest::{ManifestComponent, ManifestPackage, SourceManifest, SOURCE_MANIFEST_FILE};
 use crate::mcp::{McpConfig, McpServer};
-use crate::sources::copy_directory;
+use crate::sources::copy_directory_excluding_listings;
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
@@ -129,7 +129,7 @@ pub fn materialize_agent_skill(
     effective_name: &str,
     disable_model_invocation: Option<bool>,
 ) -> Result<(), String> {
-    copy_directory(source, target)?;
+    copy_directory_excluding_listings(source, target)?;
     let skill_file = target.join("SKILL.md");
     let original = fs::read_to_string(&skill_file)
         .map_err(|error| format!("Could not read {}: {error}", skill_file.display()))?;

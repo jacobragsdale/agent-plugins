@@ -1,17 +1,24 @@
 use super::{
-    claim_publisher, compute_listing, latest_version, load_package_with_versions, publisher_exists,
-    reviewed_version, PackageRow, VersionRow,
+    claim_publisher, compute_listing, latest_version, load_package_with_versions, policy_digest,
+    publisher_exists, reviewed_version, PackageRow, VersionRow,
 };
-use crate::publish::archive::{index_skills, inspect_archive, read_zip_files};
+use crate::publish::archive::{
+    index_skills, inspect_archive, inspect_archive_for_audience, read_zip_files,
+};
+use crate::publish::bindings::{normalize_repo_url, normalize_source_root};
 use crate::publish::model::{
     approval_text, check_target, clip_opt, clip_str, format_commas, merge_tags, normalize_tags,
-    trust_tier, CheckFailure, CheckedArchive, CommitResult, McpServerFacts, PublishInput,
-    PublishedVersion, SemVer, SkillFacts, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED,
-    APPROVAL_PENDING, AUTO_APPROVER, MAX_CHANGELOG, MAX_README, OFFICIAL_NAMESPACE,
+    trust_tier, CheckFailure, CheckedArchive, CommitResult, McpServerFacts, Provenance,
+    PublishInput, PublishedVersion, SemVer, SkillFacts, Visibility, APPROVAL_APPROVED,
+    APPROVAL_NOT_REQUIRED, APPROVAL_PENDING, AUTO_APPROVER, MAX_CHANGELOG, MAX_README,
+    OFFICIAL_NAMESPACE,
 };
+use crate::publish::plans;
 use crate::{AppState, Error, Identity, Result};
 use agent_plugins_package::hash::sha256_hex;
+use agent_plugins_package::listing::AudienceFloor;
 use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +59,176 @@ pub(super) async fn execute(
     Ok(publish.run(state, intent).await?)
 }
 
+/// Applies an audited listing-only revision update without bumping runtime version or reinstalling.
+pub(super) async fn apply_listing_only(
+    state: &AppState,
+    user: &Identity,
+    ns: &str,
+    package_id: &str,
+    checked: &CheckedArchive,
+    provenance: Option<&Provenance>,
+    dry_run: bool,
+) -> std::result::Result<(PublishedVersion, i32), CheckFailure> {
+    check_target(user, ns, package_id)?;
+    let enforce =
+        checked.has_sidecar || state.config.flag("Publishing__EnforceMetadataFloor", false);
+
+    let mut tx = state.db.begin().await.map_err(Error::from)?;
+    crate::db::lock(&mut tx, ns).await?;
+    let Some((mut pkg, versions)) = load_package_with_versions(&mut tx, ns, package_id).await?
+    else {
+        return Err(Error::not_found(&format!("The package {ns}/{package_id}")).into());
+    };
+    let Some(live) = latest_version(&pkg, &versions).cloned() else {
+        return Err(Error::not_found(&format!("Live version of {ns}/{package_id}")).into());
+    };
+    check_source_control(&pkg, &versions, provenance)?;
+
+    if enforce {
+        let audience =
+            determine_audience_floor(state, ns, package_id, None, &[], Some(&pkg)).await?;
+        if audience != AudienceFloor::Personal {
+            // Re-validate stored normalized metadata against the shared/official floor.
+            let skills_val = serde_json::to_value(&checked.package.skills).ok();
+            let mcp_val = serde_json::to_value(&checked.package.mcp_servers).ok();
+            let mut floor_issues = crate::access::rules::validate_stored_listing_for_shared(
+                ns,
+                package_id,
+                skills_val.as_ref(),
+                mcp_val.as_ref(),
+                checked.package.listing.as_ref(),
+            );
+            if audience == AudienceFloor::Official
+                && checked
+                    .package
+                    .rolled_up_side_effects
+                    .contains(&agent_plugins_package::listing::SideEffect::Unknown)
+            {
+                floor_issues.push(agent_plugins_package::listing::ListingIssue {
+                    path: format!("{ns}/{package_id}"),
+                    field: Some("behavior.sideEffects".to_string()),
+                    code: "unknown_side_effects".to_string(),
+                    message: "Official or promoted listings must resolve `unknown` side effects."
+                        .to_string(),
+                    hint: Some(
+                        "Replace `unknown` with concrete side effects in discovery.yaml."
+                            .to_string(),
+                    ),
+                    required: None,
+                    found: None,
+                    severity: agent_plugins_package::listing::IssueSeverity::Error,
+                });
+            }
+            if !floor_issues.is_empty() {
+                let errs = floor_issues
+                    .into_iter()
+                    .map(|i| crate::publish::model::ValidationError::new(i.path, i.message))
+                    .collect();
+                return Err(CheckFailure::Validation(errs));
+            }
+        }
+    }
+
+    let next_rev = pkg.listing_revision + 1;
+    let tags = merge_tags(&[], &checked.package.tags);
+    let now = Utc::now();
+    let allowed_domains = state.config.list("Mcp__AllowedRemoteDomains");
+    let canonical_id = format!("{ns}/{package_id}");
+
+    let updated_desc = checked
+        .package
+        .description
+        .as_deref()
+        .map(|d| clip_str(d, 1024))
+        .unwrap_or_else(|| pkg.description.clone());
+    let updated_name = checked
+        .package
+        .name
+        .as_deref()
+        .map(|n| clip_str(n, 120))
+        .unwrap_or_else(|| pkg.name.clone());
+
+    if !dry_run {
+        sqlx::query(
+            r#"UPDATE "Packages"
+               SET "Name" = $1,
+                   "Description" = $2,
+                   "Tags" = $3,
+                   "ListingRevision" = $4,
+                   "ListingDigest" = $5,
+                   "ListingJson" = $6,
+                   "UpdatedAt" = $7
+               WHERE "Id" = $8"#,
+        )
+        .bind(&updated_name)
+        .bind(&updated_desc)
+        .bind(&tags)
+        .bind(next_rev)
+        .bind(&checked.listing_digest)
+        .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
+        .bind(now)
+        .bind(pkg.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::from)?;
+
+        sqlx::query(
+            r#"UPDATE "PackageVersions"
+               SET "ListingRevision" = $1,
+                   "ListingDigest" = $2,
+                   "ListingJson" = $3,
+                   "SkillsJson" = $4,
+                   "McpServersJson" = $5,
+                   "Tags" = $6
+               WHERE "Id" = $7"#,
+        )
+        .bind(next_rev)
+        .bind(&checked.listing_digest)
+        .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
+        .bind(sqlx::types::Json(&checked.package.skills))
+        .bind(sqlx::types::Json(&checked.package.mcp_servers))
+        .bind(&tags)
+        .bind(live.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::from)?;
+
+        crate::db::audit(
+            &mut tx,
+            &user.account,
+            "listing.update",
+            &canonical_id,
+            Some(&format!(
+                "v{} listing rev {} (metadata-only)",
+                live.version, next_rev
+            )),
+        )
+        .await?;
+        tx.commit().await.map_err(Error::from)?;
+    } else {
+        tx.rollback().await.map_err(Error::from)?;
+    }
+
+    pkg.name = updated_name;
+    pkg.description = updated_desc;
+    pkg.tags = tags.clone();
+    pkg.listing_revision = next_rev;
+
+    let mut view = version_view(
+        &pkg,
+        &live,
+        false,
+        checked.warnings.clone(),
+        &allowed_domains,
+    );
+    view.tags = tags;
+    view.listing_revision = next_rev;
+    view.content_digest = Some(checked.content_digest.clone());
+    view.listing_digest = Some(checked.listing_digest.clone());
+    view.metadata_only = Some(true);
+    Ok((view, next_rev))
+}
+
 impl<'a> PreparedPublish<'a> {
     async fn prepare(
         state: &AppState,
@@ -73,12 +250,58 @@ impl<'a> PreparedPublish<'a> {
                 .into());
             }
         }
-        let checked = match pre_checked {
+        if !input.groups.is_empty() {
+            crate::access::rules::check_may_set_groups(state, user, &input.namespace).await?;
+        }
+        let mut checked = match pre_checked {
             Some(pre) => pre,
             None => {
                 inspect_archive(&input.namespace, &input.package_id, input.archive.clone()).await?
             }
         };
+
+        // Enforce the server-side audience floor when a sidecar listing file is present,
+        // when Publishing__EnforceMetadataFloor is enabled globally, or when sharing a
+        // personal package with security groups on publish.
+        let publisher_kind: Option<String> =
+            sqlx::query_scalar(r#"SELECT "Kind" FROM "Publishers" WHERE "Namespace" = $1"#)
+                .bind(&input.namespace)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(Error::from)?;
+        let is_personal_share =
+            !input.groups.is_empty() && publisher_kind.as_deref() != Some("Team");
+        let enforce_floor = checked.has_sidecar
+            || is_personal_share
+            || state.config.flag("Publishing__EnforceMetadataFloor", false);
+        if enforce_floor {
+            let mut conn = state.db.acquire().await.map_err(Error::from)?;
+            let existing_pkg = super::load_package(&mut conn, &input.namespace, &input.package_id)
+                .await
+                .map_err(CheckFailure::Error)?;
+            drop(conn);
+            let audience = determine_audience_floor(
+                state,
+                &input.namespace,
+                &input.package_id,
+                input.visibility,
+                &input.groups,
+                existing_pkg.as_ref(),
+            )
+            .await?;
+            if audience != AudienceFloor::Personal {
+                let taxonomy = crate::taxonomy::load_snapshot(&state.db).await.ok();
+                checked = inspect_archive_for_audience(
+                    &input.namespace,
+                    &input.package_id,
+                    input.archive.clone(),
+                    audience,
+                    taxonomy,
+                )
+                .await?;
+            }
+        }
+
         let tags = merge_tags(&given, &checked.package.tags);
         // Pre-compute skill fingerprints and readme outside any DB transaction.
         let archive_for_meta = input.archive.clone();
@@ -123,14 +346,23 @@ impl<'a> PreparedPublish<'a> {
     ) -> Result<(CommitResult, Option<String>)> {
         let ns = &self.input.namespace;
         let package_id = &self.input.package_id;
+
+        // If applying a bound plan, check replay / drift before storing any blob.
+        if intent == Intent::Publish {
+            if let Some(plan_id) = self.input.if_plan {
+                let mut conn = state.db.acquire().await?;
+                if let Some(replay) = self.verify_plan(&mut conn, state, plan_id, None).await? {
+                    return Ok((replay, None));
+                }
+            }
+        }
+
         let path = if intent == Intent::Preview {
             format!("{}/{}.zip", self.canonical_id, self.version)
         } else {
             if let Some(retry) = self.preflight(&state.db).await? {
                 return Ok((retry, None));
             }
-            // No database connection is held during the immutable upload. A later
-            // rollback leaves the artifact available for an identical retry.
             store_archive(
                 state,
                 ns,
@@ -146,32 +378,66 @@ impl<'a> PreparedPublish<'a> {
         let mut tx = state.db.begin().await?;
         crate::db::lock(&mut tx, ns).await?;
         let existing = load_package_with_versions(&mut tx, ns, package_id).await?;
+
+        if intent == Intent::Publish {
+            if let Some(plan_id) = self.input.if_plan {
+                if let Some(replay) = self
+                    .verify_plan(&mut tx, state, plan_id, existing.as_ref())
+                    .await?
+                {
+                    tx.rollback().await?;
+                    return Ok((replay, None));
+                }
+            }
+        }
+
         if let Some(retry) = self.check(&mut tx, existing.as_ref(), intent).await? {
             tx.rollback().await?;
             return Ok((retry, None));
         }
         claim_publisher(&mut tx, ns, now).await?;
+        let is_new_pkg = existing.is_none();
         let (mut pkg, versions) = match existing {
             Some(rows) => rows,
             None => (self.create_package(&mut tx, now).await?, Vec::new()),
         };
         let previous = latest_version(&pkg, &versions).map(|v| v.storage_path.clone());
+        let next_listing_rev = if is_new_pkg {
+            1
+        } else {
+            pkg.listing_revision.saturating_add(1)
+        };
         let version = self
-            .insert_version(&mut tx, pkg.id, &versions, &path, now)
+            .insert_version(&mut tx, pkg.id, &versions, &path, next_listing_rev, now)
             .await?;
+        pkg.listing_revision = next_listing_rev;
         self.update_listing(&mut tx, &mut pkg, &version).await?;
-        self.record_publish(&mut tx, &version).await?;
+        self.record_publish(&mut tx, &version, is_new_pkg).await?;
         let waiting = version.mcp_approval == APPROVAL_PENDING
             && crate::access::needs_review(&mut tx, ns, package_id).await?;
-        let warnings = review_warnings(&pkg, &versions, &version, waiting);
+        let mut warnings = review_warnings(&pkg, &versions, &version, waiting);
+        for w in &self.checked.warnings {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
+        let mut view = version_view(&pkg, &version, waiting, warnings, &self.allowed_domains);
+        view.listing_revision = next_listing_rev;
+        view.content_digest = Some(self.checked.content_digest.clone());
+        view.listing_digest = Some(self.checked.listing_digest.clone());
         let result = CommitResult {
-            version: version_view(&pkg, &version, waiting, warnings, &self.allowed_domains),
+            version: view,
             created: true,
         };
 
         if intent == Intent::Preview {
             tx.rollback().await?;
         } else {
+            if let Some(plan_id) = self.input.if_plan {
+                let recorded = serde_json::to_value(&result.version).unwrap_or(Value::Null);
+                plans::mark_applied(&mut tx, plan_id, "applied", &recorded).await?;
+            }
+            plans::invalidate_for_package(&mut tx, ns, package_id).await?;
             tx.commit().await?;
             tracing::info!(account = %self.user.account, namespace = %pkg.namespace,
                 package = %pkg.package_id, version = %self.version, "Published package version");
@@ -179,11 +445,103 @@ impl<'a> PreparedPublish<'a> {
         Ok((result, previous))
     }
 
+    async fn verify_plan(
+        &self,
+        conn: &mut PgConnection,
+        state: &AppState,
+        plan_id: uuid::Uuid,
+        existing: Option<&(PackageRow, Vec<VersionRow>)>,
+    ) -> Result<Option<CommitResult>> {
+        let Some(plan) = plans::load_plan(conn, plan_id).await? else {
+            return Err(plans::plan_drift(format!(
+                "Publish plan {plan_id} was not found. Run --dry-run to generate a fresh plan."
+            )));
+        };
+        if plan.kind != plans::KIND_PACKAGE {
+            return Err(plans::plan_drift(
+                "This plan ID belongs to a repository publish, not a single-package publish.",
+            ));
+        }
+        if plan.status == "applied" {
+            if plan.actor.eq_ignore_ascii_case(&self.user.account)
+                && plan.namespace == self.input.namespace
+                && plan.package_id.as_deref() == Some(self.input.package_id.as_str())
+                && plan.archive_digest == self.digest
+            {
+                if let Some(recorded) = plan.result_json {
+                    if let Ok(version) = serde_json::from_value::<PublishedVersion>(recorded.0) {
+                        return Ok(Some(CommitResult {
+                            version,
+                            created: false,
+                        }));
+                    }
+                }
+            }
+            return Err(plans::plan_drift(format!(
+                "Publish plan {plan_id} was already applied. Run --dry-run for a new release."
+            )));
+        }
+        if plan.status != "pending" {
+            return Err(plans::plan_drift(format!(
+                "Publish plan {plan_id} is no longer active (status: {}). Run --dry-run again.",
+                plan.status
+            )));
+        }
+        if plan.expires_at <= Utc::now() {
+            return Err(plans::plan_drift(format!(
+                "Publish plan {plan_id} expired. Run --dry-run to preview again and re-approve."
+            )));
+        }
+        if !plan.actor.eq_ignore_ascii_case(&self.user.account) {
+            return Err(plans::plan_drift(
+                "Publish plan belongs to a different account. Preview and approve as the same publisher.",
+            ));
+        }
+        if plan.namespace != self.input.namespace
+            || plan.package_id.as_deref() != Some(self.input.package_id.as_str())
+        {
+            return Err(plans::plan_drift(format!(
+                "Publish plan {plan_id} targets {}/{}, not {}.",
+                plan.namespace,
+                plan.package_id.as_deref().unwrap_or(""),
+                self.canonical_id
+            )));
+        }
+        if plan.archive_digest != self.digest {
+            return Err(plans::plan_drift(
+                "Package bytes changed since the preview. Run --dry-run again before releasing.",
+            ));
+        }
+        let requested_vis = self.input.visibility.map(|v| v.as_db_str().to_string());
+        if plan.target_visibility != requested_vis {
+            return Err(plans::plan_drift(
+                "Requested visibility differs from the previewed plan. Run --dry-run again.",
+            ));
+        }
+        if plan.policy_digest != policy_digest(state) {
+            return Err(plans::plan_drift(
+                "Marketplace publishing policy changed since the preview. Run --dry-run again.",
+            ));
+        }
+        if let Some((pkg, versions)) = existing {
+            let current_rev = json!({
+                "version": latest_version(pkg, versions).map(|v| v.version.clone()),
+                "listingRevision": pkg.listing_revision,
+                "managedByGit": pkg.managed_by_git,
+            });
+            if plan.live_revisions_json.0 != current_rev {
+                return Err(plans::plan_drift(
+                    "The live package changed since the preview. Run --dry-run to inspect the updated diff.",
+                ));
+            }
+        }
+        Ok(None)
+    }
+
     async fn preflight(&self, db: &PgPool) -> Result<Option<CommitResult>> {
         let mut conn = db.acquire().await?;
         let ns = &self.input.namespace;
         let existing = load_package_with_versions(&mut conn, ns, &self.input.package_id).await?;
-        // Only the locked read can decide whether the skill revision is still current.
         if let Some(retry) = self
             .check(&mut conn, existing.as_ref(), Intent::Publish)
             .await?
@@ -249,12 +607,8 @@ impl<'a> PreparedPublish<'a> {
                 "This package was removed from every PC. Restore it before publishing a new version."
             }));
         }
-        if pkg.managed_by_git && self.input.provenance.is_none() {
-            return Err(Error::conflict(format!(
-                "{} is published from Git, so it changes there. Edit the repository, or have an owner detach it from Git first.",
-                pkg.name
-            )));
-        }
+
+        check_source_control(pkg, versions, self.input.provenance.as_ref())?;
 
         let previous = latest_version(pkg, versions);
         intent.check_live(previous.map(|v| v.id))?;
@@ -274,21 +628,28 @@ impl<'a> PreparedPublish<'a> {
         conn: &mut PgConnection,
         now: DateTime<Utc>,
     ) -> Result<PackageRow> {
-        // A freed id starts over without the deleted package's install history.
         sqlx::query(r#"DELETE FROM "Events" WHERE "PackageId" = $1"#)
             .bind(&self.canonical_id)
             .execute(&mut *conn)
             .await?;
-        Ok(sqlx::query_as(
+        let binding_id = self.input.provenance.as_ref().and_then(|p| p.binding_id);
+        Ok(sqlx::query_as(concat!(
             r#"INSERT INTO "Packages" (
                 "Namespace", "PackageId", "Name", "Description", "Tags",
-                "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit"
-            ) VALUES ($1, $2, $2, $2, '{}', $3, $3, false, $4) RETURNING *"#,
-        )
+                "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit",
+                "SourceBindingId", "ListingRevision", "ListingDigest", "ListingJson", "ContentDigest"
+            ) VALUES ($1, $2, $2, $2, '{}', $3, $3, false, $4, $5, 1, $6, $7, $8)
+            RETURNING "#,
+            super::package_cols!()
+        ))
         .bind(&self.input.namespace)
         .bind(&self.input.package_id)
         .bind(now)
         .bind(self.input.provenance.is_some())
+        .bind(binding_id)
+        .bind(&self.checked.listing_digest)
+        .bind(self.checked.package.listing.as_ref().map(sqlx::types::Json))
+        .bind(&self.checked.content_digest)
         .fetch_one(conn)
         .await?)
     }
@@ -299,6 +660,7 @@ impl<'a> PreparedPublish<'a> {
         package_id: i32,
         versions: &[VersionRow],
         path: &str,
+        listing_revision: i32,
         now: DateTime<Utc>,
     ) -> Result<VersionRow> {
         let facts = &self.checked.package;
@@ -311,22 +673,27 @@ impl<'a> PreparedPublish<'a> {
             self.auto_approve,
             now,
         );
-        Ok(sqlx::query_as(
+        Ok(sqlx::query_as(concat!(
             r#"INSERT INTO "PackageVersions" (
                "PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes",
                "ManifestJson", "ComponentKinds", "PublishedBy", "PublishedAt", "Changelog",
                "Yanked", "Tags", "McpServersJson", "PurgedAt", "PurgedBy",
                "ManagedByGit", "McpApproval", "McpReviewNote", "McpReviewedAt", "McpReviewedBy",
-               "Readme", "SkillsJson", "SourceBranch", "SourceCommit", "SourcePath", "SourceRepoUrl"
+               "Readme", "SkillsJson", "SourceBranch", "SourceCommit", "SourcePath", "SourceRepoUrl",
+               "ContentDigest", "ListingDigest", "ListingJson", "ListingRevision",
+               "SourceRoot", "RunUrl", "ProvenanceMode"
            ) VALUES (
                $1, $2, $3, $4, $5,
                $6, $7, $8, $9, $10,
                false, $11, $12, NULL, NULL,
                $13, $14, NULL, $15, $16,
-               $17, $18, $19, $20, $21, $22
+               $17, $18, $19, $20, $21, $22,
+               $23, $24, $25, $26,
+               $27, $28, $29
            )
-           RETURNING *"#,
-        )
+           RETURNING "#,
+            super::version_cols!()
+        ))
         .bind(package_id)
         .bind(&self.version)
         .bind(path)
@@ -358,6 +725,17 @@ impl<'a> PreparedPublish<'a> {
             source.and_then(|s| s.source_repo_url.as_deref()),
             512,
         ))
+        .bind(&self.checked.content_digest)
+        .bind(&self.checked.listing_digest)
+        .bind(facts.listing.as_ref().map(sqlx::types::Json))
+        .bind(listing_revision)
+        .bind(clip_opt(source.and_then(|s| s.source_root.as_deref()), 256))
+        .bind(clip_opt(source.and_then(|s| s.run_url.as_deref()), 512))
+        .bind(
+            source
+                .and_then(|s| s.provenance_mode.as_deref())
+                .unwrap_or("claimed"),
+        )
         .fetch_one(conn)
         .await?)
     }
@@ -368,23 +746,38 @@ impl<'a> PreparedPublish<'a> {
         pkg: &mut PackageRow,
         version: &VersionRow,
     ) -> Result<()> {
-        // The locked check rejected downgrades, so the new unyanked version is live.
         (pkg.name, pkg.description, pkg.tags) = compute_listing(pkg, version);
         let dep = self.checked.package.deprecated.as_ref();
+        let binding_id = self
+            .input
+            .provenance
+            .as_ref()
+            .and_then(|p| p.binding_id)
+            .or(pkg.source_binding_id);
         sqlx::query(
             r#"UPDATE "Packages"
                SET "Name" = $1, "Description" = $2, "Tags" = $3, "UpdatedAt" = $4,
                    "ManagedByGit" = $5,
-                   "DeprecatedAt" = CASE WHEN $6 THEN COALESCE("DeprecatedAt", $4) ELSE "DeprecatedAt" END,
-                   "DeprecatedReplacedBy" = CASE WHEN $6 THEN $7 ELSE "DeprecatedReplacedBy" END,
-                   "DeprecationMessage" = CASE WHEN $6 THEN $8 ELSE "DeprecationMessage" END
-               WHERE "Id" = $9"#,
+                   "SourceBindingId" = $6,
+                   "ListingRevision" = $7,
+                   "ListingDigest" = $8,
+                   "ListingJson" = $9,
+                   "ContentDigest" = $10,
+                   "DeprecatedAt" = CASE WHEN $11 THEN COALESCE("DeprecatedAt", $4) ELSE "DeprecatedAt" END,
+                   "DeprecatedReplacedBy" = CASE WHEN $11 THEN $12 ELSE "DeprecatedReplacedBy" END,
+                   "DeprecationMessage" = CASE WHEN $11 THEN $13 ELSE "DeprecationMessage" END
+               WHERE "Id" = $14"#,
         )
         .bind(&pkg.name)
         .bind(&pkg.description)
         .bind(&pkg.tags)
         .bind(version.published_at)
         .bind(self.input.provenance.is_some())
+        .bind(binding_id)
+        .bind(version.listing_revision)
+        .bind(&self.checked.listing_digest)
+        .bind(self.checked.package.listing.as_ref().map(sqlx::types::Json))
+        .bind(&self.checked.content_digest)
         .bind(dep.is_some())
         .bind(clip_opt(dep.and_then(|d| d.replaced_by.as_deref()), 81))
         .bind(clip_opt(dep.and_then(|d| d.message.as_deref()), 1024))
@@ -394,15 +787,41 @@ impl<'a> PreparedPublish<'a> {
         Ok(())
     }
 
-    async fn record_publish(&self, conn: &mut PgConnection, version: &VersionRow) -> Result<()> {
-        if let Some(vis) = self.input.visibility {
-            crate::access::apply_visibility(
+    async fn record_publish(
+        &self,
+        conn: &mut PgConnection,
+        version: &VersionRow,
+        is_new_pkg: bool,
+    ) -> Result<()> {
+        if self.input.visibility.is_some() || !self.input.groups.is_empty() {
+            crate::access::rules::apply_publish_access(
                 conn,
                 &self.canonical_id,
-                vis.as_db_str(),
+                self.input.visibility.map(Visibility::as_db_str),
+                &self.input.groups,
                 &self.user.account,
             )
             .await?;
+        } else if is_new_pkg {
+            // If this is a brand-new package created under a registered CI binding,
+            // apply the binding's defaultVisibility (defaults to team-private).
+            if let Some(binding_id) = self.input.provenance.as_ref().and_then(|p| p.binding_id) {
+                let default_vis: Option<String> = sqlx::query_scalar(
+                    r#"SELECT "DefaultVisibility" FROM "RepoBindings" WHERE "Id" = $1"#,
+                )
+                .bind(binding_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(vis) = default_vis {
+                    crate::access::apply_visibility(
+                        conn,
+                        &self.canonical_id,
+                        &vis,
+                        &self.user.account,
+                    )
+                    .await?;
+                }
+            }
         }
         sqlx::query(r#"UPDATE "Publishers" SET "LastPublishedAt" = $1 WHERE "Namespace" = $2"#)
             .bind(version.published_at)
@@ -430,6 +849,166 @@ impl<'a> PreparedPublish<'a> {
     }
 }
 
+/// Enforces one source of truth per package:
+/// - Direct publishes cannot overwrite Git-managed items (pointing at the owning Git source).
+/// - Git publishes cannot silently hijack directly-managed or detached items (require owner adoption).
+/// - Git publishes from a different repo or source root collide and are refused.
+fn check_source_control(
+    pkg: &PackageRow,
+    versions: &[VersionRow],
+    provenance: Option<&Provenance>,
+) -> Result<()> {
+    let live = latest_version(pkg, versions);
+    match provenance {
+        None => {
+            if pkg.managed_by_git {
+                let mut err = Error::conflict(format!(
+                    "{} is published from Git, so it changes there. Edit the repository, or have an owner detach it from Git first.",
+                    pkg.name
+                ))
+                .with("managedByGit", true);
+                if let Some(v) = live {
+                    if let Some(url) = &v.source_repo_url {
+                        err = err.with("sourceRepoUrl", url);
+                    }
+                    if let Some(branch) = &v.source_branch {
+                        err = err.with("sourceBranch", branch);
+                    }
+                    if let Some(path) = &v.source_path {
+                        err = err.with("sourcePath", path);
+                    }
+                    if let Some(commit) = &v.source_commit {
+                        err = err.with("sourceCommit", commit);
+                    }
+                }
+                return Err(err);
+            }
+        }
+        Some(incoming) => {
+            if !pkg.managed_by_git {
+                let reason = if pkg.detached_at.is_some() {
+                    format!(
+                        "{}/{} was detached from Git and is now directly managed. A team owner must approve re-adoption before CI can publish it again.",
+                        pkg.namespace, pkg.package_id
+                    )
+                } else {
+                    format!(
+                        "{}/{} is directly managed and cannot be taken over silently by Git CI. A team owner must approve adoption first.",
+                        pkg.namespace, pkg.package_id
+                    )
+                };
+                return Err(Error::conflict(reason).with("adoptionRequired", true).with(
+                    "adoptEndpoint",
+                    format!(
+                        "/api/v2/packages/{}/{}/adopt-git",
+                        pkg.namespace, pkg.package_id
+                    ),
+                ));
+            }
+            if let (Some(existing_bid), Some(incoming_bid)) =
+                (pkg.source_binding_id, incoming.binding_id)
+            {
+                if existing_bid != incoming_bid {
+                    return Err(Error::conflict(format!(
+                        "{}/{} is bound to a different CI repository binding ({existing_bid}). Owner approval is required to rebind it.",
+                        pkg.namespace, pkg.package_id
+                    ))
+                    .with("sourceCollision", true));
+                }
+            }
+            if let Some(v) = live {
+                if let (Some(existing_url), Some(incoming_url)) = (
+                    v.source_repo_url.as_deref(),
+                    incoming.source_repo_url.as_deref(),
+                ) {
+                    if normalize_repo_url(existing_url) != normalize_repo_url(incoming_url) {
+                        let mut err = Error::conflict(format!(
+                            "{}/{} is already managed by a different Git repository ({existing_url}).",
+                            pkg.namespace, pkg.package_id
+                        ))
+                        .with("sourceCollision", true)
+                        .with("sourceRepoUrl", existing_url);
+                        if let Some(branch) = &v.source_branch {
+                            err = err.with("sourceBranch", branch);
+                        }
+                        if let Some(path) = &v.source_path {
+                            err = err.with("sourcePath", path);
+                        }
+                        return Err(err);
+                    }
+                }
+                let existing_root = normalize_source_root(v.source_root.as_deref())
+                    .unwrap_or_else(|_| ".".to_string());
+                let incoming_root = normalize_source_root(incoming.source_root.as_deref())
+                    .unwrap_or_else(|_| ".".to_string());
+                if v.source_root.is_some() && !existing_root.eq_ignore_ascii_case(&incoming_root) {
+                    return Err(Error::conflict(format!(
+                        "{}/{} is managed from source root `{existing_root}`, not `{incoming_root}`.",
+                        pkg.namespace, pkg.package_id
+                    ))
+                    .with("sourceCollision", true)
+                    .with("sourceRoot", existing_root));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn determine_audience_floor(
+    state: &AppState,
+    ns: &str,
+    package_id: &str,
+    requested_visibility: Option<Visibility>,
+    requested_groups: &[String],
+    existing: Option<&PackageRow>,
+) -> Result<AudienceFloor> {
+    if ns == OFFICIAL_NAMESPACE || existing.is_some_and(|p| p.official_override) {
+        return Ok(AudienceFloor::Official);
+    }
+    let kind: Option<String> =
+        sqlx::query_scalar(r#"SELECT "Kind" FROM "Publishers" WHERE "Namespace" = $1"#)
+            .bind(ns)
+            .fetch_optional(&state.db)
+            .await?;
+    if kind.as_deref() == Some("Team") {
+        return Ok(AudienceFloor::Shared);
+    }
+    let mut rules = crate::access::load_rules(&state.db).await?;
+    if requested_visibility.is_some() || !requested_groups.is_empty() {
+        let target = format!("{ns}/{package_id}");
+        let mapped = requested_visibility.map(|vis| match vis {
+            Visibility::Inherit => crate::access::Visibility::Inherit,
+            Visibility::Public => crate::access::Visibility::Public,
+            Visibility::Private => crate::access::Visibility::Private,
+        });
+        rules
+            .entry(target)
+            .and_modify(|r| {
+                if let Some(vis) = mapped {
+                    r.visibility = vis;
+                }
+                r.groups.extend(requested_groups.iter().cloned());
+            })
+            .or_insert(crate::access::Rule {
+                visibility: mapped.unwrap_or(crate::access::Visibility::Private),
+                user_ids: Vec::new(),
+                teams: Vec::new(),
+                groups: requested_groups.to_vec(),
+            });
+    }
+    let (is_private, lists) = crate::access::effective(&rules, ns, Some(package_id));
+    let personal_only = is_private
+        && lists
+            .iter()
+            .all(|r| r.user_ids.is_empty() && r.teams.is_empty() && r.groups.is_empty());
+    if personal_only {
+        Ok(AudienceFloor::Personal)
+    } else {
+        Ok(AudienceFloor::Shared)
+    }
+}
+
 fn review_warnings(
     pkg: &PackageRow,
     versions: &[VersionRow],
@@ -451,9 +1030,6 @@ fn review_warnings(
     }
 }
 
-/// Uploads an archive to the original immutable version path.
-/// On 409 Conflict, confirms existing bytes match before reusing; if Artifact Keeper returns
-/// 404 on GET (reserved deleted path), falls back to a content-addressed `.alt.zip` path.
 async fn store_archive(
     state: &AppState,
     ns: &str,
@@ -578,6 +1154,17 @@ fn version_view(
         trust_tier: trust_tier(&servers, allowed_domains),
         waiting_for_public_review: waiting,
         warnings,
+        listing_revision: pkg.listing_revision,
+        content_digest: ver
+            .content_digest
+            .clone()
+            .or_else(|| pkg.content_digest.clone()),
+        listing_digest: ver
+            .listing_digest
+            .clone()
+            .or_else(|| pkg.listing_digest.clone()),
+        effective_visibility: None,
+        metadata_only: None,
     }
 }
 

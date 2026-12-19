@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { loadSearchPages } from "#api/client.ts";
+import { canManageNamespace, fetchPackageFile, loadSearchPages } from "#api/client.ts";
 import type { CatalogPackage } from "#api/client.ts";
 import {
   catalogSearch,
   formatComposition,
+  hasSkill,
   isMcpServer,
+  isMixedPackage,
   matchingPackages,
   qualityTierOf,
   resolveCatalogResults,
@@ -17,7 +19,6 @@ import {
   hasApps,
   installedOnPrimaryDevice,
   primaryDevice,
-  setupDeepLink,
 } from "#components/setup-banner.tsx";
 
 const skill: CatalogPackage = {
@@ -78,6 +79,24 @@ const packages = [tool, skill];
 const installed = new Set([skill.id]);
 
 describe("plugin discovery", () => {
+  it("keeps hidden plugins out of cached results and their counts", () => {
+    const result = resolveCatalogResults({
+      installed,
+      kind: "all",
+      packages,
+      hidden: new Set([tool.id]),
+      search: { q: "jira" },
+      serverData: {
+        query: "jira",
+        mode: "explicit",
+        total: 1,
+        countsByKind: { all: 1, mcp: 1, skill: 0 },
+        results: [{ package: tool, reason: "name", score: 1 }],
+      },
+    });
+    expect(result.results).toEqual([]);
+    expect(result.tabCounts).toEqual({ all: 0, mcp: 0, skill: 0 });
+  });
   it("matches words across the task, publisher, tags and type", () => {
     expect(matchingPackages(packages, { q: "sql  DATA plan" }, installed)).toEqual([skill]);
     expect(matchingPackages(packages, { q: "MCP jira" }, installed)).toEqual([tool]);
@@ -255,10 +274,54 @@ describe("plugin discovery", () => {
     expect(shouldShowPublisher(skill, "team")).toBe(true);
     expect(shouldShowPublisher(communitySkill, "community")).toBe(true);
   });
+
+  it("propagates matchedTerms from server search and indexes aliases/capabilities/systems locally", () => {
+    const withListing: CatalogPackage = {
+      ...skill,
+      aliases: ["nightly batch"],
+      capabilities: ["diagnose-job-failure"],
+      systems: ["batch-processing"],
+    };
+    const localMatch = resolveCatalogResults({
+      packages: [tool, withListing],
+      search: { q: "nightly batch" },
+      kind: "all",
+      installed: new Set(),
+      serverData: undefined,
+    });
+    expect(localMatch.results.map((p) => p.id)).toEqual([withListing.id]);
+
+    const serverMatch = resolveCatalogResults({
+      packages: [tool, withListing],
+      search: { q: "nightly batch" },
+      kind: "all",
+      installed: new Set(),
+      serverData: {
+        query: "nightly batch",
+        mode: "explicit",
+        total: 1,
+        results: [
+          {
+            package: withListing,
+            score: 14.2,
+            reason: "Verified for your team · matched alias",
+            matchedTerms: [
+              { field: "alias", term: "nightly" },
+              { field: "alias", term: "batch" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(serverMatch.matchedTermsById.get(withListing.id)).toEqual([
+      { field: "alias", term: "nightly" },
+      { field: "alias", term: "batch" },
+    ]);
+  });
 });
 
 describe("first visit", () => {
-  it("needs a reported app before offering direct install", () => {
+  it("needs a reported agent before offering direct install", () => {
     expect(hasApps(undefined)).toBe(false);
     expect(hasApps({ app: null })).toBe(false);
     expect(hasApps({ app: { agents: [] } })).toBe(false);
@@ -281,14 +344,7 @@ describe("first visit", () => {
     ).toBe(true);
   });
 
-  it("preserves install intent with target kind in setup deep links and resolves primary device installs", () => {
-    expect(setupDeepLink()).toBe("agent-plugins://setup");
-    expect(setupDeepLink("official/tickets")).toBe(
-      "agent-plugins://setup?install=official%2Ftickets&kind=package",
-    );
-    expect(setupDeepLink("official/onboarding", "bundle")).toBe(
-      "agent-plugins://setup?install=official%2Fonboarding&kind=bundle",
-    );
+  it("resolves primary device installs", () => {
     const multiDeviceMe = {
       app: { installed: ["official/tickets"] },
       devices: [
@@ -335,5 +391,139 @@ describe("first visit", () => {
     expect(downloadPath(release, "linux")).toBeUndefined();
     expect(downloadPath({ ...release, version: "2.0.0" }, "windows")).toBeUndefined();
     expect(downloadPath(null, "windows")).toBeUndefined();
+  });
+
+  it("prefers helper devices with connected agents over empty-agent devices", () => {
+    const me = {
+      app: null,
+      devices: [
+        {
+          device: "PC:windows",
+          environment: "windows",
+          version: "2.3.5",
+          agents: [],
+          setup: { detected: [], repair: [], packages: {} },
+          installed: [],
+        },
+        {
+          device: "PC:wsl:ubuntu",
+          environment: "wsl",
+          version: "2.3.5",
+          agents: ["claude-code"],
+          installed: ["official/tickets"],
+        },
+      ],
+    };
+    expect(primaryDevice(me, "windows")?.device).toBe("PC:wsl:ubuntu");
+    expect([...installedOnPrimaryDevice(me, "windows")]).toEqual(["official/tickets"]);
+  });
+});
+
+describe("regression coverage", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("excludes deprecated packages consistently across browse, fallback, and server results", () => {
+    const oldPkg: CatalogPackage = {
+      ...skill,
+      id: "analysis/old",
+      packageId: "old",
+      name: "Old SQL",
+      deprecated: { message: "Use analysis/review instead", replacedBy: "analysis/review" },
+    };
+    expect(matchingPackages([skill, oldPkg], {}, installed)).toEqual([skill]);
+    const local = resolveCatalogResults({
+      packages: [skill, oldPkg],
+      search: {},
+      kind: "all",
+      installed,
+    });
+    expect(local.results).toEqual([skill]);
+    expect(local.tabCounts).toEqual({ all: 1, skill: 1, mcp: 0 });
+  });
+
+  it("includes mixed skill+MCP packages in both Skills and MCP tabs", () => {
+    const mixed: CatalogPackage = {
+      ...skill,
+      id: "analysis/hybrid",
+      packageId: "hybrid",
+      name: "Hybrid SQL",
+      kind: "mixed",
+      components: [{ kind: "skill", name: "sql-review" }],
+      mcpServers: [
+        {
+          name: "warehouse",
+          transport: "streamable-http",
+          remote: true,
+          headerNames: [],
+          env: [],
+        },
+      ],
+    };
+    expect(hasSkill(mixed)).toBe(true);
+    expect(isMcpServer(mixed)).toBe(true);
+    expect(isMixedPackage(mixed)).toBe(true);
+    const skillTab = resolveCatalogResults({
+      packages: [mixed],
+      search: {},
+      kind: "skill",
+      installed,
+    });
+    const mcpTab = resolveCatalogResults({
+      packages: [mixed],
+      search: {},
+      kind: "mcp",
+      installed,
+    });
+    expect(skillTab.results).toEqual([mixed]);
+    expect(mcpTab.results).toEqual([mixed]);
+    expect(skillTab.tabCounts).toEqual({ all: 1, skill: 1, mcp: 1 });
+  });
+
+  it("distinguishes team owners from non-owner team publishers in canManageNamespace", () => {
+    const publisherMe = {
+      admin: false,
+      namespace: "alice",
+      teams: [
+        { namespace: "data-team", displayName: "Data", role: "publisher", owner: false },
+        { namespace: "ops-team", displayName: "Ops", role: "owner", owner: true },
+      ],
+    };
+    expect(canManageNamespace(publisherMe, "alice")).toBe(true);
+    expect(canManageNamespace(publisherMe, "ops-team")).toBe(true);
+    expect(canManageNamespace(publisherMe, "data-team")).toBe(false);
+    expect(canManageNamespace({ ...publisherMe, admin: true }, "data-team")).toBe(true);
+  });
+
+  it("fetches text, JSON, image, and binary attachments safely through fetchPackageFile", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('{"a":1}', { headers: { "content-type": "application/json" } }),
+        )
+        .mockResolvedValueOnce(
+          new Response(new Uint8Array([137, 80, 78, 71]), {
+            headers: { "content-type": "image/png" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(new Uint8Array([0, 97, 115, 109]), {
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-disposition": 'attachment; filename="app.wasm"',
+            },
+          }),
+        ),
+    );
+    const jsonText = await fetchPackageFile("/v2/test/json");
+    expect(typeof jsonText).toBe("string");
+    expect(jsonText).toContain('"a": 1');
+
+    const img = await fetchPackageFile("/v2/test/img");
+    expect(typeof img === "object" && img.kind).toBe("image");
+
+    const bin = await fetchPackageFile("/v2/test/wasm");
+    expect(typeof bin === "object" && bin.kind).toBe("binary");
   });
 });

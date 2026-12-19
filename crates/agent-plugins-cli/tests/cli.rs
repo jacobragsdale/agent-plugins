@@ -856,6 +856,32 @@ fn mcp_marketplace_install_skill_is_non_mutating_and_cli_search_ranks_stems_and_
     );
     assert_eq!(search_env["data"]["packages"][0]["qualityTier"], "official");
 
+    // Proactive nudge defaults to off until the user opts in via `config suggestions --on`.
+    let mut cmd_off = sandbox.command(&["mcp-marketplace"]);
+    cmd_off.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
+    let gated_out = run_with_stdin(
+        &mut cmd_off,
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql migration","mode":"nudge"}}}"#,
+            "\n"
+        ),
+    );
+    assert_eq!(gated_out.code, 0, "{gated_out:?}");
+    let gated_line: Value = serde_json::from_str(gated_out.stdout.trim()).expect("jsonrpc");
+    let gated_nudge: Value = serde_json::from_str(
+        gated_line["result"]["content"][0]["text"]
+            .as_str()
+            .expect("gated text"),
+    )
+    .expect("gated json");
+    assert_eq!(gated_nudge["count"], 0);
+    assert_eq!(gated_nudge["proactiveEnabled"], false);
+
+    // Opt into proactive suggestions: now nudge returns official/verified matches only.
+    let enable = run(&mut sandbox.command(&["config", "suggestions", "--on", "--json"]));
+    assert_eq!(enable.code, 0, "{enable:?}");
+    assert_eq!(enable.json()["data"]["proactiveSuggestions"], true);
+
     // MCP install_skill never mutates disk and nudge excludes unverified teams.
     let mut cmd = sandbox.command(&["mcp-marketplace"]);
     cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
@@ -946,6 +972,16 @@ fn portable_sync_leaves_user_path_alone() {
 fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
     use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
+    // Match an installed editor with its product metadata, not just a command name.
+    let cursor = sandbox.path().join("cursor");
+    std::fs::write(&cursor, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let metadata = sandbox.path().join("resources/app");
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::write(metadata.join("product.json"), "{}").unwrap();
+    let grok = sandbox.path().join("grok");
+    std::fs::write(&grok, "#!/bin/sh\necho 1.0\n").unwrap();
+    std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
     let opener = sandbox.path().join("xdg-open");
     std::fs::write(&opener, "#!/bin/sh\nprintf '%s' \"$1\" > \"$TMPDIR/url\"\n").unwrap();
     std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1001,6 +1037,16 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
         assert_eq!(send(Method::GET, "pending-review", "").status(), 400);
         let state = send(Method::GET, "state", "").json::<Value>().unwrap();
         assert_eq!(state["pendingInstall"]["kind"], "bundle");
+        let choices = state["apps"].as_array().unwrap();
+        assert!(choices.iter().all(|a| a["detected"] == true));
+        assert!(choices
+            .iter()
+            .any(|a| a["id"] == "cursor" && a["shared"] == true));
+        assert!(!choices.iter().any(|a| a["id"] == "grok-build"));
+        assert_eq!(
+            send(Method::POST, "apply", r#"{"apps":["grok-build"]}"#).status(),
+            400
+        );
         let result = send(Method::POST, "apply", r#"{"apps":["cursor"]}"#)
             .json::<Value>()
             .unwrap();
@@ -1020,4 +1066,289 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
     if let Err(error) = test {
         std::panic::resume_unwind(error);
     }
+}
+
+#[test]
+fn local_authoring_commands_never_send_http_and_produce_actionable_validation_errors() {
+    let sandbox = Sandbox::new();
+    let mock = Mock::start(vec![("GET", "/api/v2/", 200, "{}".to_string())]);
+    let skill_dir = sandbox.path().join("overnight");
+
+    // 1. author init creates starter files without touching the network.
+    let init = run(sandbox
+        .command(&[
+            "author",
+            "init",
+            "--kind",
+            "skill",
+            &skill_dir.display().to_string(),
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(init.code, 0, "{init:?}");
+    assert_eq!(init.json()["ok"], true);
+    assert!(skill_dir.join("SKILL.md").is_file());
+    assert!(skill_dir.join("discovery.yaml").is_file());
+
+    // Running author init a second time never overwrites existing files.
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: overnight\ndescription: Keep me.\n---\nCustom body.\n",
+    )
+    .unwrap();
+    let init2 = run(sandbox
+        .command(&[
+            "author",
+            "init",
+            "--kind",
+            "skill",
+            &skill_dir.display().to_string(),
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(init2.code, 0, "{init2:?}");
+    assert!(std::fs::read_to_string(skill_dir.join("SKILL.md"))
+        .unwrap()
+        .contains("Custom body."));
+
+    // 2. author schema works offline and returns version 1 schema.
+    let schema = run(sandbox
+        .command(&["author", "schema", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(schema.code, 0, "{schema:?}");
+    assert_eq!(schema.json()["data"]["schemaVersion"], 1);
+
+    // 3. validate --audience shared passes on scaffolded skill, and --fields projects nested fields with unknown-field stderr warning.
+    let report_path = sandbox.path().join("validation-report.json");
+    let valid = run(sandbox
+        .command(&[
+            "validate",
+            &skill_dir.display().to_string(),
+            "--namespace",
+            "operations",
+            "--audience",
+            "shared",
+            "--output",
+            &report_path.display().to_string(),
+            "--fields",
+            "valid,packages.packageId,packages.valid,bogusField",
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(valid.code, 0, "{valid:?}");
+    assert_eq!(valid.json()["data"]["valid"], true);
+    assert_eq!(
+        valid.json()["data"]["packages"][0]["packageId"],
+        "overnight"
+    );
+    assert!(
+        valid.stderr.contains("unknown field `bogusField`"),
+        "expected unknown field warning on stderr: {valid:?}"
+    );
+    assert!(report_path.is_file(), "expected --output report file");
+
+    // 4. discovery test runs offline on the scaffolded skill.
+    let disc = run(sandbox
+        .command(&[
+            "discovery",
+            "test",
+            &skill_dir.display().to_string(),
+            "--namespace",
+            "operations",
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(disc.code, 0, "{disc:?}");
+    assert_eq!(disc.json()["data"]["mode"], "offline");
+
+    // 5. Removing one negativeExample triggers structured exit-8 validation error matching publishing-plan.md.
+    std::fs::write(
+        skill_dir.join("discovery.yaml"),
+        "version: 1\nsummary: Trace overnight batch failures.\ncategory: operations\ncapabilities:\n  - diagnose-job\nsystems:\n  - batch\naudience:\n  roles:\n    - engineer\ndiscovery:\n  examples:\n    - Why did overnight fail?\n    - Check batch status\n    - Locate failed job owner\n  negativeExamples:\n    - Restart the batch job\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
+    )
+    .unwrap();
+    let missing_neg = run(sandbox
+        .command(&[
+            "validate",
+            &skill_dir.display().to_string(),
+            "--namespace",
+            "operations",
+            "--audience",
+            "shared",
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    let env = assert_error(&missing_neg, "validation", 8);
+    assert_eq!(
+        env["error"]["details"]["field"],
+        "discovery.negativeExamples"
+    );
+    assert_eq!(env["error"]["details"]["required"], 2);
+    assert_eq!(env["error"]["details"]["found"], 1);
+    assert!(env["error"]["hint"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("validate"));
+
+    // 6. publish without --dry-run or --yes fails fast with exit 2 BEFORE sending any HTTP request!
+    let unconfirmed = run(sandbox
+        .command(&[
+            "publish",
+            &skill_dir.display().to_string(),
+            "--namespace",
+            "operations",
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_error(&unconfirmed, "usage", 2);
+
+    // Every single local/unconfirmed call above must have sent ZERO HTTP requests!
+    assert!(
+        mock.requests().is_empty(),
+        "local-only commands sent unexpected HTTP requests: {:?}",
+        mock.requests()
+    );
+}
+
+#[test]
+fn publish_repo_stages_narrow_archive_handles_plan_status_and_accurate_partial_failure() {
+    let sandbox = Sandbox::new();
+    let repo_dir = sandbox.path().join("team-repo");
+
+    // Scaffold full repo layout (including AGENTS.md, azure-pipelines.yml, evals/example.yaml).
+    let init = run(&mut sandbox.command(&[
+        "author",
+        "init",
+        "--kind",
+        "repo",
+        "--namespace",
+        "operations",
+        &repo_dir.display().to_string(),
+        "--json",
+    ]));
+    assert_eq!(init.code, 0, "{init:?}");
+    let plugins_dir = repo_dir.join("plugins");
+
+    let plan_id = "11111111-2222-3333-4444-555555555555";
+    let partial_report = serde_json::json!({
+        "namespace": "operations",
+        "dryRun": false,
+        "planId": plan_id,
+        "failed": true,
+        "packages": [
+            {
+                "packageId": "example",
+                "path": "skills/example",
+                "action": "published",
+                "version": "1.0.0",
+                "liveVersion": null,
+                "tags": [],
+                "errors": [],
+                "files": [],
+                "warnings": []
+            },
+            {
+                "packageId": "warehouse",
+                "path": "mcp/warehouse.json",
+                "action": "failed",
+                "version": null,
+                "liveVersion": null,
+                "tags": [],
+                "errors": [{ "path": "mcp/warehouse.json", "message": "conflict" }],
+                "files": [],
+                "warnings": []
+            }
+        ],
+        "removed": []
+    });
+    let status_body = serde_json::json!({
+        "planId": plan_id,
+        "kind": "repo",
+        "status": "failed",
+        "namespace": "operations",
+        "packageId": null,
+        "expiresAt": "2026-12-20T00:00:00Z",
+        "createdAt": "2026-12-19T00:00:00Z",
+        "appliedAt": "2026-12-19T00:01:00Z",
+        "result": partial_report
+    });
+    let mock = Mock::start(vec![
+        (
+            "POST",
+            "/api/v2/namespaces/operations/publish-repo",
+            422,
+            partial_report.to_string(),
+        ),
+        (
+            "GET",
+            "/api/v2/publish-plans/",
+            200,
+            status_body.to_string(),
+        ),
+    ]);
+
+    let out_file = sandbox.path().join("release-report.json");
+    let res = run(sandbox
+        .command(&[
+            "publish-repo",
+            &plugins_dir.display().to_string(),
+            "--namespace",
+            "operations",
+            "--if-plan",
+            plan_id,
+            "--source-root",
+            "plugins",
+            "--output",
+            &out_file.display().to_string(),
+            "--json",
+        ])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url)
+        .env("AGENT_PLUGINS_TOKEN", "ap_pub_testtoken"));
+    let err = assert_error(&res, "validation", 8);
+    // Partial failure MUST NOT falsely say "nothing was published"!
+    let msg = err["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("partially succeeded") && msg.contains("published 1"),
+        "expected accurate partial-failure message: {msg}"
+    );
+    assert!(
+        !msg.contains("nothing was published"),
+        "must not claim nothing was published on partial failure: {msg}"
+    );
+    assert!(out_file.is_file(), "expected --output release report");
+
+    // Verify uploaded multipart form contains ifPlan and does NOT contain evals or azure-pipelines.yml.
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].body.contains(plan_id));
+    assert!(!reqs[0].body.contains("azure-pipelines.yml"));
+    assert!(!reqs[0].body.contains("evals/example.yaml"));
+
+    // Read-only publish-status lookup works.
+    let status = run(sandbox
+        .command(&["publish-status", plan_id, "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url)
+        .env("AGENT_PLUGINS_TOKEN", "ap_pub_testtoken"));
+    assert_eq!(status.code, 0, "{status:?}");
+    assert_eq!(status.json()["data"]["status"], "failed");
+}
+
+#[test]
+fn setup_ships_explicit_publish_skill_for_cursor() {
+    let sandbox = Sandbox::new();
+    let res =
+        run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
+    assert_eq!(res.code, 0, "{res:?}");
+    let installed_skill = sandbox
+        .path()
+        .join("qa/home/.agents/skills/official-publish/SKILL.md");
+    assert!(
+        installed_skill.is_file(),
+        "expected bundled publish skill at {}",
+        installed_skill.display()
+    );
+    let content = std::fs::read_to_string(&installed_skill).unwrap();
+    assert!(content.contains("disable-model-invocation: true"));
+    assert!(!content.contains("agent-plugins withdraw"));
+    assert!(!content.contains("agent-plugins deprecate"));
 }

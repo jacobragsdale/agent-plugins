@@ -1,22 +1,29 @@
-//! Authoring and CI: validate, publish, publish-repo.
+//! Authoring and CI: validate, publish, publish-repo, publish-status.
 
+use super::base_url;
 use super::discover::{compatibility, component_kind, scratch_dir};
-use super::{api, base_url};
-use crate::cli::{PublishArgs, PublishRepoArgs, ValidateArgs, Visibility};
+use super::effects::{AuthenticatedRead, LocalOnly, PreviewUpload, WriteClient};
+use crate::cli::{
+    AudienceArg, PublishArgs, PublishRepoArgs, PublishStatusArgs, ValidateArgs, Visibility,
+};
 use crate::error::CliError;
 use crate::output::{plain, Report, Text};
 use crate::terminal::Session;
 use agent_plugins_core::catalog::read_manifest_catalog;
+use agent_plugins_core::inspection::inspect_with_options;
+use agent_plugins_core::listing::{AudienceFloor, TaxonomySnapshot};
 use agent_plugins_core::marketplace::{self, ApiError};
-use agent_plugins_core::staging::{self, scan_for_secrets, stage_tree, zip_tree, StageRequest};
+use agent_plugins_core::staging::{
+    self, scan_for_secrets, stage_repository_narrow, stage_tree, zip_tree, StageRequest,
+};
 use reqwest::blocking::multipart::{Form, Part};
-use reqwest::Method;
 use serde_json::{json, Value};
-use std::io::Write as _;
 use std::path::Path;
 
 /// The server's limit for one upload, zipped.
 const MAX_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum packages included inline in concise stdout summaries before setting `truncated: true`.
+const MAX_SUMMARY_PACKAGES: usize = 25;
 
 /// What the desktop app would refuse to download, in its own limits.
 fn size_problems(files: usize, bytes: u64, archive_bytes: u64) -> Vec<String> {
@@ -58,17 +65,49 @@ pub(crate) fn validation_namespace(path: &Path, given: Option<&str>) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-/// Stages one package the way publishing would and checks it: the
-/// validator, the secret scan, the size limits, and which apps can use each
-/// part. A package that can't even be staged is reported, not raised.
+fn load_taxonomy_file(path: &Path) -> Result<TaxonomySnapshot, CliError> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| CliError::not_found(format!("{}: {e}", path.display())))?;
+    serde_json::from_str(&raw).map_err(|e| {
+        CliError::validation(format!(
+            "{} is not a valid taxonomy snapshot: {e}",
+            path.display()
+        ))
+    })
+}
+
+fn write_report_file(path: &Path, data: &Value) -> Result<(), CliError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CliError::internal(format!("Could not create {}: {e}", parent.display()))
+        })?;
+    }
+    let pretty =
+        serde_json::to_string_pretty(data).map_err(|e| CliError::internal(e.to_string()))?;
+    std::fs::write(path, pretty)
+        .map_err(|e| CliError::internal(format!("Could not write {}: {e}", path.display())))
+}
+
+/// Stages one package the way publishing would and checks it through the shared
+/// inspector, secret scan, size limits, and app compatibility check.
 fn check_package(
     input: &Path,
     display_path: &str,
     namespace: &str,
     package_id: Option<&str>,
+    audience: Option<AudienceArg>,
+    taxonomy: Option<&TaxonomySnapshot>,
 ) -> Result<Value, CliError> {
     let staging = scratch_dir("validate")?;
-    let checked = check_staged(input, display_path, namespace, package_id, &staging);
+    let checked = check_staged(
+        input,
+        display_path,
+        namespace,
+        package_id,
+        audience,
+        taxonomy,
+        &staging,
+    );
     let _ = std::fs::remove_dir_all(&staging);
     checked
 }
@@ -78,6 +117,8 @@ fn check_staged(
     display_path: &str,
     namespace: &str,
     package_id: Option<&str>,
+    audience: Option<AudienceArg>,
+    taxonomy: Option<&TaxonomySnapshot>,
     staging: &Path,
 ) -> Result<Value, CliError> {
     let request = StageRequest {
@@ -96,9 +137,18 @@ fn check_staged(
                 "errors": [{ "path": display_path, "message": message }],
                 "secrets": [],
                 "sizeProblems": [],
+                "warnings": [],
+                "proposedFixes": [],
             }))
         }
     };
+
+    let floor = audience
+        .map(AudienceArg::to_floor)
+        .unwrap_or(AudienceFloor::Personal);
+    let inspected = inspect_with_options(&staged.root, floor, display_path, taxonomy)
+        .map_err(CliError::internal)?;
+
     let report = agent_plugins_core::validate_source(&staged.root.display().to_string());
     let mut errors = match report {
         Ok(report) => {
@@ -108,13 +158,55 @@ fn check_staged(
                 .map(|error| json!({ "path": error.path, "message": error.message }))
                 .collect::<Vec<_>>();
             if report.valid_installs == 0 && errors.is_empty() {
-                errors
-                    .push(json!({ "path": "", "message": "Nothing in it installs into any app." }));
+                errors.push(
+                    json!({ "path": "", "message": "No supported agent can use this plugin." }),
+                );
             }
             errors
         }
         Err(message) => vec![json!({ "path": "", "message": message })],
     };
+
+    let listing_errors = inspected["listingErrors"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut warnings = inspected["listingWarnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let proposed_fixes = inspected["proposedFixes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    // When --audience was explicitly specified (shared/official), listing errors fail validation.
+    // When omitted, structural/syntax sidecar errors still fail, while backfill hints surface as warnings.
+    if audience.is_some() {
+        for err in &listing_errors {
+            errors.push(err.clone());
+        }
+    } else {
+        for err in &listing_errors {
+            let code = err["code"].as_str().unwrap_or_default();
+            if matches!(
+                code,
+                "invalid_yaml"
+                    | "unknown_key"
+                    | "invalid_version"
+                    | "duplicate_key"
+                    | "conflicting_example"
+                    | "invalid_side_effect"
+                    | "invalid_dependency_id"
+                    | "unknown_server_id"
+            ) {
+                errors.push(err.clone());
+            } else {
+                warnings.push(err.clone());
+            }
+        }
+    }
+
     let secrets = scan_for_secrets(&staged.root)
         .map_err(CliError::internal)?
         .into_iter()
@@ -137,8 +229,15 @@ fn check_staged(
             (Vec::new(), Value::Array(Vec::new()))
         }
     };
+
+    let inspected_pkg = inspected["packages"]
+        .as_array()
+        .and_then(|list| list.first());
     let valid = errors.is_empty() && secrets.is_empty() && limits.is_empty();
+    let canonical_id = format!("{namespace}/{}", staged.package_id);
+
     Ok(json!({
+        "id": canonical_id,
         "path": display_path,
         "namespace": namespace,
         "packageId": staged.package_id,
@@ -146,10 +245,22 @@ fn check_staged(
         "fileCount": staged.file_count,
         "totalBytes": staged.total_bytes,
         "archiveBytes": archive_bytes,
+        "stagedFiles": inspected["stagedFiles"],
+        "installedFiles": inspected["installedFiles"],
+        "contentDigest": inspected["contentDigest"],
+        "listingDigest": inspected["listingDigest"],
+        "listing": inspected_pkg.and_then(|p| p.get("listing")).cloned().unwrap_or(Value::Null),
+        "rolledUpSideEffects": inspected_pkg.and_then(|p| p.get("rolledUpSideEffects")).cloned().unwrap_or_else(|| json!([])),
+        "contradictions": inspected_pkg.and_then(|p| p.get("contradictions")).cloned().unwrap_or_else(|| json!([])),
+        "pendingDependencies": inspected_pkg.and_then(|p| p.get("pendingDependencies")).cloned().unwrap_or_else(|| json!([])),
         "errors": errors,
+        "listingErrors": listing_errors,
+        "warnings": warnings,
+        "proposedFixes": proposed_fixes,
         "secrets": secrets,
         "sizeProblems": limits,
         "components": components.iter().map(|component| json!({
+            "id": format!("{canonical_id}/{}", component.id),
             "name": component.effective_name,
             "kind": component_kind(component),
         })).collect::<Vec<_>>(),
@@ -212,6 +323,7 @@ fn discover_repository(
 }
 
 pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliError> {
+    let _guard = LocalOnly::new();
     let path = &args.path;
     if path.to_string_lossy().starts_with("https://") {
         return Err(CliError::usage(
@@ -222,6 +334,11 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
         .canonicalize()
         .map_err(|error| CliError::not_found(format!("{}: {error}", path.display())))?;
     let namespace = validation_namespace(&root, args.namespace.as_deref());
+    let taxonomy = match &args.taxonomy {
+        Some(tax_path) => Some(load_taxonomy_file(tax_path)?),
+        None => None,
+    };
+
     let mut errors = Vec::new();
     let mut packages = Vec::new();
     if args.repo {
@@ -253,6 +370,8 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
                 &display,
                 &namespace,
                 Some(package_id),
+                args.audience,
+                taxonomy.as_ref(),
             )?);
         }
     } else {
@@ -280,19 +399,69 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
                 &path.display().to_string(),
                 &namespace,
                 package_id.as_deref(),
+                args.audience,
+                taxonomy.as_ref(),
             )?);
         }
     }
+
     let valid = errors.is_empty() && packages.iter().all(|package| package["valid"] == true);
-    let data = json!({
+    let total = packages.len();
+    let full_data = json!({
         "path": root.display().to_string(),
         "repo": args.repo,
         "namespace": namespace,
+        "audience": args.audience.map(AudienceArg::as_str),
         "valid": valid,
+        "total": total,
+        "omitted": 0,
+        "truncated": false,
         "packages": packages,
         "errors": errors,
     });
-    let text = validation_markdown(&data);
+
+    if let Some(output_path) = &args.output {
+        write_report_file(output_path, &full_data)?;
+    }
+
+    // Keep stdout bounded while preserving all failing packages and explicit truncation counts.
+    let (stdout_packages, omitted, truncated) = if total > MAX_SUMMARY_PACKAGES {
+        let mut selected: Vec<Value> = packages
+            .iter()
+            .filter(|p| p["valid"] != true)
+            .cloned()
+            .collect();
+        for p in &packages {
+            if selected.len() >= MAX_SUMMARY_PACKAGES {
+                break;
+            }
+            if p["valid"] == true {
+                selected.push(p.clone());
+            }
+        }
+        let omitted = total.saturating_sub(selected.len());
+        (selected, omitted, omitted > 0)
+    } else {
+        (packages.clone(), 0, false)
+    };
+
+    let mut data = json!({
+        "path": root.display().to_string(),
+        "repo": args.repo,
+        "namespace": namespace,
+        "audience": args.audience.map(AudienceArg::as_str),
+        "valid": valid,
+        "total": total,
+        "omitted": omitted,
+        "truncated": truncated,
+        "packages": stdout_packages,
+        "errors": errors,
+    });
+    if let Some(output_path) = &args.output {
+        data["reportFile"] = json!(output_path.display().to_string());
+    }
+
+    let text = validation_markdown(&full_data);
     if valid {
         return Report::new(data, text);
     }
@@ -300,6 +469,47 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
         // CI shows the report itself (a job summary, a log).
         crate::output::emit(&text);
     }
+
+    // Surface actionable field-level diagnostics when a listing error caused the failure
+    // (matching the publishing plan's exit-8 error shape while preserving full report data).
+    let first_listing_error = packages
+        .iter()
+        .filter_map(|p| p["listingErrors"].as_array())
+        .flatten()
+        .next();
+
+    if let (Some(issue), true) = (first_listing_error, args.audience.is_some()) {
+        let msg = issue["message"]
+            .as_str()
+            .unwrap_or("Listing metadata failed validation.")
+            .to_string();
+        let hint = issue["hint"].as_str().map(str::to_string).unwrap_or_else(|| {
+            format!(
+                "Update the listing file, then run `agent-plugins validate {} --audience {} --json`.",
+                args.path.display(),
+                args.audience.map(AudienceArg::as_str).unwrap_or("shared")
+            )
+        });
+        let mut details = data;
+        if let Value::Object(ref mut map) = details {
+            if let Some(p) = issue.get("path") {
+                map.insert("path".to_string(), p.clone());
+            }
+            if let Some(f) = issue.get("field") {
+                map.insert("field".to_string(), f.clone());
+            }
+            if let Some(r) = issue.get("required") {
+                map.insert("required".to_string(), r.clone());
+            }
+            if let Some(f) = issue.get("found") {
+                map.insert("found".to_string(), f.clone());
+            }
+        }
+        return Err(CliError::validation(msg)
+            .with_hint(hint)
+            .with_details(details));
+    }
+
     let failed = packages
         .iter()
         .filter(|package| package["valid"] != true)
@@ -365,6 +575,13 @@ fn validation_markdown(data: &Value) -> String {
         for problem in package["sizeProblems"].as_array().into_iter().flatten() {
             text.line(format!("- {name}: too big: {}", plain(problem)));
         }
+        for warning in package["warnings"].as_array().into_iter().flatten() {
+            let msg = warning["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| plain(warning));
+            text.line(format!("- {name}: warning: {msg}"));
+        }
         let unsupported = package["compatibility"]
             .as_array()
             .into_iter()
@@ -403,7 +620,7 @@ fn archive_part(archive: Vec<u8>, name: &str) -> Result<Part, CliError> {
 }
 
 pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError> {
-    // Fail before any work when nobody can be asked.
+    // Fail before any network or disk work when nobody can be asked.
     if !args.dry_run && !args.yes && !session.interactive {
         return Err(publish_needs_yes());
     }
@@ -422,7 +639,9 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     } else {
         args.visibility
     };
-    let me = api(Method::GET, "me", None)?;
+
+    let reader = AuthenticatedRead::new(session.timeout);
+    let me = reader.get_json("me")?;
     let namespace = args
         .namespace
         .clone()
@@ -469,7 +688,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
         if !report.errors.is_empty() || report.valid_installs == 0 {
             return Err(CliError::validation("The package failed validation.").with_details(json!({
                 "errors": report.errors.iter().map(|error| json!({ "path": error.path, "message": error.message })).collect::<Vec<_>>(),
-            })).with_hint(format!("`agent-plugins validate {}` shows every problem.", args.path.display())));
+            })).with_hint(format!("`agent-plugins validate {} --json` shows every problem.", args.path.display())));
         }
         let archive = zip_tree(&staged.root).map_err(CliError::internal)?;
         Ok((
@@ -512,6 +731,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
         eprint!("{}", preview.into_string());
         session.confirm("Publish?", publish_needs_yes)?;
     }
+
     let mut form = Form::new()
         .part("archive", archive_part(archive, "package.zip")?)
         .text("tags", args.tags.join(","));
@@ -524,20 +744,28 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     if let Some(visibility) = visibility {
         form = form.text("visibility", visibility.as_str());
     }
-    if args.dry_run {
-        form = form.text("dryRun", "true");
+    if let Some(plan_id) = &args.if_plan {
+        form = form.text("ifPlan", plan_id.clone());
     }
-    let (status, body) =
-        marketplace::upload(&format!("packages/{id}/versions"), form).map_err(publish_problem)?;
+
+    let endpoint = format!("packages/{id}/versions");
+    let upload_result = if args.dry_run {
+        PreviewUpload::new(session.timeout).upload_preview(&endpoint, form)
+    } else {
+        WriteClient::new(session.timeout).upload(&endpoint, form)
+    };
+    let (status, body) = upload_result.map_err(|e| publish_problem(e, args.if_plan.as_deref()))?;
     let mut data = serde_json::from_str::<Value>(&body).map_err(|error| {
         CliError::internal(format!(
             "The marketplace answered with an unreadable version: {error}"
         ))
     })?;
     let url = format!("{base}/p/{id}");
+    data["id"] = json!(id);
     data["package"] = json!(id);
     data["url"] = json!(url);
     data["dryRun"] = json!(args.dry_run);
+
     let mut text = Text::default();
     if args.dry_run {
         let files = data["files"].as_array().cloned().unwrap_or_default();
@@ -552,9 +780,28 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
         if unchanged > 0 {
             text.line(format!("  {unchanged} file(s) unchanged"));
         }
+        if let Some(readers) = data["effectiveReaders"].as_str() {
+            text.line(format!("  readers   {readers}"));
+        }
+        if let Some(plan_id) = data["planId"].as_str() {
+            text.line(format!("  planId    {plan_id}"));
+        }
+        if data["metadataOnly"] == true {
+            text.line(format!(
+                "dry run: {id} {} would update listing metadata only (no reinstall); nothing was published",
+                plain(&data["version"])
+            ));
+        } else {
+            text.line(format!(
+                "dry run: {id} {} passed every check; nothing was published",
+                plain(&data["version"])
+            ));
+        }
+    } else if data["metadataOnly"] == true {
         text.line(format!(
-            "dry run: {id} {} passed every check; nothing was published",
-            plain(&data["version"])
+            "updated listing for {id} {} (listing rev {}); no reinstall needed",
+            plain(&data["version"]),
+            plain(&data["listingRevision"])
         ));
     } else if status == 200 {
         text.line(format!(
@@ -580,24 +827,24 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
 
 fn publish_needs_yes() -> CliError {
     CliError::usage("publish changes what people install, so it needs a confirmation.")
-        .with_hint("Preview with --dry-run, show the user, then run again with --yes.")
+        .with_hint("Preview with --dry-run --json, show the user, then run again with --if-plan <PLAN_ID> --yes.")
         .with_details(json!({ "flag": "--yes" }))
 }
 
-/// A refused publish, with the version the server suggests when the
-/// version number was the problem.
-fn publish_problem(error: ApiError) -> CliError {
-    let suggested = match &error {
-        ApiError::Status { body, .. } => serde_json::from_str::<Value>(body)
-            .ok()
-            .and_then(|problem| problem["suggestedVersion"].as_str().map(str::to_string)),
-        ApiError::Transport(_) => None,
-    };
-    let classified = CliError::from_api(error);
-    match suggested {
-        Some(version) => classified.with_hint(format!("Publish {version} or higher.")),
-        None => classified,
+/// A refused publish, preserving server hints and adding read-only plan status
+/// recovery on timeout when `--if-plan` was used.
+fn publish_problem(error: ApiError, if_plan: Option<&str>) -> CliError {
+    let is_timeout =
+        matches!(&error, ApiError::Transport(msg) if msg.contains(marketplace::TIMED_OUT));
+    let mut classified = CliError::from_api(error);
+    if is_timeout {
+        if let Some(plan_id) = if_plan {
+            classified = classified.with_hint(format!(
+                "The request timed out. Check whether the release completed with `agent-plugins publish-status {plan_id} --json` before retrying."
+            ));
+        }
     }
+    classified
 }
 
 /// Where the code came from, as CI systems say it.
@@ -689,65 +936,36 @@ fn without_credentials(url: &str) -> String {
     }
 }
 
-/// The repository as a zip, without tool leftovers (`.git`,
-/// `node_modules`, caches) or links, the way `git archive` would send it.
-fn zip_repository(root: &Path) -> Result<Vec<u8>, CliError> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|error| CliError::internal(format!("{}: {error}", dir.display())))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| CliError::internal(error.to_string()))?;
-            let name = entry.file_name();
-            let skip = name
-                .to_str()
-                .is_none_or(agent_plugins_core::digest::is_tool_leftover);
-            let kind = entry
-                .file_type()
-                .map_err(|error| CliError::internal(error.to_string()))?;
-            if skip || kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                stack.push(entry.path());
-            } else {
-                files.push(entry.path());
-            }
+/// Narrow deterministic repository archiver: stages only declared/discovered
+/// package inputs, manifest, and sidecar listing files — never `.git`, `evals/`,
+/// pipeline files, or unrelated application code — and scans those exact staged
+/// bytes locally before upload.
+fn stage_and_scan_repository(
+    root: &Path,
+    namespace: &str,
+) -> Result<(Vec<u8>, Vec<String>), CliError> {
+    let staging = scratch_dir("publish-repo")?;
+    let outcome = (|| {
+        let narrow =
+            stage_repository_narrow(root, namespace, &staging).map_err(CliError::validation)?;
+        let findings = scan_for_secrets(&staging.join("repo")).map_err(CliError::internal)?;
+        if !findings.is_empty() {
+            return Err(CliError::validation(
+                "The staged repository contains files that look like secrets. Remove them and try again.",
+            )
+            .with_details(json!({
+                "secrets": findings.iter().map(|f| json!({ "path": f.path, "reason": f.reason })).collect::<Vec<_>>(),
+            })));
         }
-    }
-    files.sort();
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .last_modified_time(zip::DateTime::default());
-    for file in files {
-        let relative = file
-            .strip_prefix(root)
-            .map_err(|error| CliError::internal(error.to_string()))?
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        writer
-            .start_file(relative, options)
-            .map_err(|error| CliError::internal(error.to_string()))?;
-        let bytes = std::fs::read(&file)
-            .map_err(|error| CliError::internal(format!("{}: {error}", file.display())))?;
-        writer
-            .write_all(&bytes)
-            .map_err(|error| CliError::internal(error.to_string()))?;
-    }
-    let archive = writer
-        .finish()
-        .map_err(|error| CliError::internal(error.to_string()))?
-        .into_inner();
-    if archive.len() as u64 > MAX_ARCHIVE_BYTES {
-        return Err(CliError::validation(
-            "The repository is larger than the 50 MB upload limit. Run publish-repo on the folder that holds the skills.",
-        ));
-    }
-    Ok(archive)
+        if narrow.archive.len() as u64 > MAX_ARCHIVE_BYTES {
+            return Err(CliError::validation(
+                "The repository upload is larger than the 50 MB limit. Run publish-repo on the folder that holds the skills.",
+            ));
+        }
+        Ok((narrow.archive, narrow.files))
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    outcome
 }
 
 pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report, CliError> {
@@ -756,7 +974,7 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         .path
         .canonicalize()
         .map_err(|error| CliError::not_found(format!("{}: {error}", args.path.display())))?;
-    let archive = zip_repository(&root)?;
+    let (archive, staged_files) = stage_and_scan_repository(&root, &args.namespace)?;
     let found = ci_provenance(|name| std::env::var(name).ok());
     let clip = |value: Option<String>, max: usize| {
         value.map(|value| value.chars().take(max).collect::<String>())
@@ -771,17 +989,22 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         ),
         branch: clip(args.source_branch.clone().or(found.branch), 256),
         commit: clip(args.source_commit.clone().or(found.commit), 64),
-        run_url: found.run_url,
+        run_url: clip(args.run_url.clone().or(found.run_url), 512),
     };
     let mut form = Form::new()
         .part("archive", archive_part(archive, "repository.zip")?)
-        .text("dryRun", args.dry_run.to_string())
         .text("prune", args.prune.to_string());
+    if !args.dry_run {
+        form = form.text("dryRun", "false");
+    }
     for (field, value) in [
         ("sourceRepoUrl", &provenance.repo_url),
         ("sourceBranch", &provenance.branch),
         ("sourceCommit", &provenance.commit),
+        ("sourceRoot", &args.source_root),
+        ("runUrl", &provenance.run_url),
         ("changelog", &args.changelog),
+        ("ifPlan", &args.if_plan),
     ] {
         if let Some(value) = value {
             form = form.text(field, value.clone());
@@ -791,10 +1014,16 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         "sourceRepoUrl": provenance.repo_url,
         "sourceBranch": provenance.branch,
         "sourceCommit": provenance.commit,
+        "sourceRoot": args.source_root,
         "runUrl": provenance.run_url,
     });
     let path = format!("namespaces/{}/publish-repo", args.namespace);
-    let (report, failed) = match marketplace::upload(&path, form) {
+    let upload_result = if args.dry_run {
+        PreviewUpload::new(session.timeout).upload_preview(&path, form)
+    } else {
+        WriteClient::new(session.timeout).upload(&path, form)
+    };
+    let (report, failed) = match upload_result {
         Ok((_, body)) => (parse_repository_report(&body)?, false),
         Err(ApiError::Status {
             status: 422,
@@ -803,33 +1032,86 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         }) => match serde_json::from_str::<Value>(&body) {
             Ok(report) if report["packages"].is_array() => (report, true),
             _ => {
-                return Err(CliError::from_api(ApiError::Status {
-                    status: 422,
-                    body,
-                    message,
-                }))
+                return Err(publish_problem(
+                    ApiError::Status {
+                        status: 422,
+                        body,
+                        message,
+                    },
+                    args.if_plan.as_deref(),
+                ))
             }
         },
-        Err(error) => return Err(CliError::from_api(error)),
+        Err(error) => return Err(publish_problem(error, args.if_plan.as_deref())),
     };
     let mut data = report;
     data["provenance"] = provenance_json;
+    data["stagedFiles"] = json!(staged_files);
+    if let Some(output_path) = &args.output {
+        write_report_file(output_path, &data)?;
+        data["reportFile"] = json!(output_path.display().to_string());
+    }
     let text = repository_markdown(&data);
     if failed || data["failed"] == true {
         if !session.json {
             crate::output::emit(&text);
         }
-        return Err(CliError::validation(format!(
-            "Some packages in the repository failed{}; see the report.",
-            if args.dry_run {
-                " (dry run)"
-            } else {
-                ", so nothing was published"
-            }
-        ))
-        .with_details(data));
+        let packages = data["packages"].as_array().cloned().unwrap_or_default();
+        let published = packages
+            .iter()
+            .filter(|p| p["action"] == "published")
+            .count();
+        let meta_only = packages
+            .iter()
+            .filter(|p| p["action"] == "metadata-only")
+            .count();
+        let failed_count = packages.iter().filter(|p| p["action"] == "failed").count();
+        let message = if args.dry_run {
+            format!("{failed_count} package(s) failed (dry run); see the report.")
+        } else if published > 0 || meta_only > 0 {
+            format!(
+                "Repository publish partially succeeded: published {published}, {meta_only} metadata-only, {failed_count} failed; see the report."
+            )
+        } else {
+            "Some packages in the repository failed, so nothing was published; see the report."
+                .to_string()
+        };
+        let mut err = CliError::validation(message).with_details(data);
+        if let Some(plan_id) = &args.if_plan {
+            err = err.with_hint(format!(
+                "Inspect the recorded plan result with `agent-plugins publish-status {plan_id} --json`, fix failing packages, and create a fresh preview."
+            ));
+        }
+        return Err(err);
     }
     Report::new(data, text)
+}
+
+/// `agent-plugins publish-status <planId>` — read-only plan status check after a timeout or retry.
+pub fn publish_status(args: &PublishStatusArgs, session: &Session) -> Result<Report, CliError> {
+    let plan_id = args.plan_id.trim();
+    if plan_id.is_empty() || !plan_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(CliError::usage(format!("Invalid plan ID `{plan_id}`."))
+            .with_hint("Pass the UUID planId returned by `publish --dry-run --json` or `publish-repo --dry-run --json`."));
+    }
+    let reader = AuthenticatedRead::new(session.timeout);
+    let data = reader.get_json(&format!("publish-plans/{plan_id}"))?;
+    let mut text = Text::default();
+    text.line(format!(
+        "plan {} ({}): {}",
+        plain(&data["planId"]),
+        plain(&data["kind"]),
+        plain(&data["status"])
+    ));
+    text.line(format!("  namespace: {}", plain(&data["namespace"])));
+    if let Some(pkg) = data["packageId"].as_str() {
+        text.line(format!("  package:   {}/{pkg}", plain(&data["namespace"])));
+    }
+    text.line(format!("  expiresAt: {}", plain(&data["expiresAt"])));
+    if let Some(applied_at) = data["appliedAt"].as_str() {
+        text.line(format!("  appliedAt: {applied_at}"));
+    }
+    Report::new(data, text.into_string())
 }
 
 fn parse_repository_report(body: &str) -> Result<Value, CliError> {
@@ -849,24 +1131,48 @@ fn repository_markdown(data: &Value) -> String {
             .filter(|package| package["action"] == action)
             .count()
     };
-    let (published, would, unchanged, failed) = (
+    let (published, metadata_only, would, unchanged, failed, skipped) = (
         count("published"),
+        count("metadata-only"),
         count("would-publish"),
         count("unchanged"),
         count("failed"),
+        count("skipped"),
     );
     let dry_run = data["dryRun"] == true;
-    let headline = if failed > 0 {
+    let headline = if failed > 0 && (published > 0 || metadata_only > 0) {
+        let mut parts = Vec::new();
+        if published > 0 {
+            parts.push(format!("published {published}"));
+        }
+        if metadata_only > 0 {
+            parts.push(format!("{metadata_only} metadata-only"));
+        }
+        parts.push(format!("{failed} failed"));
+        if skipped > 0 {
+            parts.push(format!("{skipped} skipped"));
+        }
+        parts.join(", ")
+    } else if failed > 0 {
         format!("{failed} of {} failed", packages.len())
     } else if dry_run {
-        format!("{would} to publish, {unchanged} unchanged (dry run)")
-    } else if published == 0 {
+        if metadata_only > 0 {
+            format!("{would} to publish, {metadata_only} metadata-only, {unchanged} unchanged (dry run)")
+        } else {
+            format!("{would} to publish, {unchanged} unchanged (dry run)")
+        }
+    } else if published == 0 && metadata_only == 0 {
         format!("nothing to publish, {unchanged} unchanged")
+    } else if metadata_only > 0 {
+        format!("published {published}, {metadata_only} metadata-only, {unchanged} unchanged")
     } else {
         format!("published {published}, {unchanged} unchanged")
     };
     let mut text = Text::default();
     text.line(format!("### {}: {headline}", plain(&data["namespace"])));
+    if let Some(plan_id) = data["planId"].as_str() {
+        text.line(format!("Plan ID: `{plan_id}`"));
+    }
     text.line("");
     text.line("| Package | Path | Version | Change |");
     text.line("| --- | --- | --- | --- |");
@@ -1024,16 +1330,30 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_zip_leaves_out_tool_leftovers() {
+    fn narrow_repository_upload_excludes_git_evals_pipelines_and_unrelated_code() {
         let temp = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join(".git")).expect("git");
-        std::fs::write(temp.path().join(".git").join("HEAD"), "ref").expect("head");
-        std::fs::create_dir_all(temp.path().join("skills/a")).expect("skill");
-        std::fs::write(temp.path().join("skills/a/SKILL.md"), "x").expect("skill md");
-        let archive = zip_repository(temp.path()).expect("zip");
-        let reader = zip::ZipArchive::new(std::io::Cursor::new(archive)).expect("read");
-        let names = reader.file_names().collect::<Vec<_>>();
-        assert_eq!(names, ["skills/a/SKILL.md"]);
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(".git")).expect("git");
+        std::fs::write(root.join(".git/HEAD"), "ref").expect("head");
+        std::fs::create_dir_all(root.join("evals")).expect("evals");
+        std::fs::write(root.join("evals/a.yaml"), "cases: []\n").expect("evals yaml");
+        std::fs::write(root.join("azure-pipelines.yml"), "trigger: main\n").expect("ci");
+        std::fs::write(root.join("AGENTS.md"), "# agents\n").expect("agents");
+        std::fs::write(root.join("src_unrelated.rs"), "fn main() {}\n").expect("code");
+        std::fs::create_dir_all(root.join("skills/a")).expect("skill");
+        std::fs::write(
+            root.join("skills/a/SKILL.md"),
+            "---\nname: a\ndescription: Skill A.\n---\nBody\n",
+        )
+        .expect("skill md");
+        std::fs::write(root.join("skills/a/discovery.yaml"), "version: 1\n").expect("listing");
+
+        let (archive, files) = stage_and_scan_repository(root, "contoso").expect("narrow archive");
+        let reader = zip::ZipArchive::new(std::io::Cursor::new(archive)).expect("read zip");
+        let mut names: Vec<String> = reader.file_names().map(str::to_string).collect();
+        names.sort();
+        assert_eq!(names, ["skills/a/SKILL.md", "skills/a/discovery.yaml"]);
+        assert_eq!(files.len(), 2);
     }
 
     #[test]

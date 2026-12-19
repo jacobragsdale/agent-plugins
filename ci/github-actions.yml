@@ -1,45 +1,101 @@
-# Agent Plugins for a skills repository on GitHub Actions. Copy this file to
-# .github/workflows/agent-plugins.yml and set NAMESPACE.
+# Agent Plugins for a team plugins repository on GitHub Actions.
+# Copy to .github/workflows/agent-plugins.yml and configure NAMESPACE,
+# PLUGINS_ROOT, and CLI_VERSION / CLI_SHA256.
 #
-# Pull requests validate with no credentials at all. Merges to main publish
-# with either a scoped team publish token (secret AGENT_PLUGINS_TOKEN, created
-# by a team Owner on the team's CI settings page) or, with no secret, GitHub's
-# OIDC token for a repository bound to the team as a machine publisher.
+# Pull requests run in a separate job with NO marketplace credentials.
+# Merges to `main` validate again, preview a server-bound planId, and release
+# with `--if-plan` using GitHub OIDC (preferred) or a binding-pinned secret
+# `AGENT_PLUGINS_TOKEN`.
 name: Agent Plugins
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
 
 env:
   NAMESPACE: my-team
+  PLUGINS_ROOT: plugins
+  CLI_VERSION: '2.1.0'
+  CLI_SHA256: ''
   AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
 
 jobs:
-  skills:
+  validate:
+    name: Validate plugins (no credentials)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and verify pinned agent-plugins CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/releases/$CLI_VERSION/linux-x64/agent-plugins" \
+            || curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          if [ -n "$CLI_SHA256" ]; then
+            echo "$CLI_SHA256  /usr/local/bin/agent-plugins" | sha256sum -c -
+          fi
+          chmod +x /usr/local/bin/agent-plugins
+          agent-plugins --version
+      - name: Validate offline
+        run: |
+          set -euo pipefail
+          agent-plugins validate --repo "$PLUGINS_ROOT" \
+            --namespace "$NAMESPACE" \
+            --audience shared \
+            --output validation-report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-report
+          path: validation-report.json
+
+  publish:
+    name: Preview and publish from protected main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install the agent-plugins CLI
+      - name: Install and verify pinned agent-plugins CLI
         run: |
-          curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          set -euo pipefail
+          curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/releases/$CLI_VERSION/linux-x64/agent-plugins" \
+            || curl -fsSL -o /usr/local/bin/agent-plugins "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          if [ -n "$CLI_SHA256" ]; then
+            echo "$CLI_SHA256  /usr/local/bin/agent-plugins" | sha256sum -c -
+          fi
           chmod +x /usr/local/bin/agent-plugins
-      - name: Validate
-        if: github.event_name == 'pull_request'
-        run: agent-plugins validate --repo . >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish
-        if: github.event_name == 'push'
+      - name: Preview bound plan and publish
         env:
           AGENT_PLUGINS_TOKEN: ${{ secrets.AGENT_PLUGINS_TOKEN }}
         run: |
+          set -euo pipefail
           if [ -z "$AGENT_PLUGINS_TOKEN" ]; then
             AGENT_PLUGINS_TOKEN=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AGENT_PLUGINS_MARKETPLACE_URL" | jq -r .value)
             echo "::add-mask::$AGENT_PLUGINS_TOKEN"
             export AGENT_PLUGINS_TOKEN
           fi
-          agent-plugins publish-repo . --namespace "$NAMESPACE" >> "$GITHUB_STEP_SUMMARY"
+          agent-plugins validate --repo "$PLUGINS_ROOT" --namespace "$NAMESPACE" --audience shared --json >/dev/null
+          PLAN_ID=$(agent-plugins publish-repo "$PLUGINS_ROOT" \
+            --namespace "$NAMESPACE" \
+            --source-root "$PLUGINS_ROOT" \
+            --dry-run \
+            --json | jq -r '.data.planId')
+          test -n "$PLAN_ID" && test "$PLAN_ID" != "null"
+          agent-plugins publish-repo "$PLUGINS_ROOT" \
+            --namespace "$NAMESPACE" \
+            --source-root "$PLUGINS_ROOT" \
+            --if-plan "$PLAN_ID" \
+            --output release-report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report
+          path: release-report.json

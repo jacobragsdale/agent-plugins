@@ -1,36 +1,56 @@
 # Publish from Git
 
-A team that keeps its skills and MCP servers in a Git repository lets its pipeline publish them. Every pull request runs `agent-plugins validate --repo .` with no credentials, and every merge to `main` runs `agent-plugins publish-repo . --namespace <team>`, which publishes each package whose files changed as its next version. It works the same on GitHub Actions, Azure Pipelines, Jenkins, GitLab CI, Bitbucket, or any runner that can run a Linux binary.
+A team that keeps its skills and MCP servers in a Git repository lets its pipeline publish them. Every pull request runs `agent-plugins validate --repo plugins --namespace <team> --audience shared --json` with **no credentials**. Every merge to `main` validates again, runs `agent-plugins publish-repo plugins --namespace <team> --source-root plugins --dry-run --json` to obtain a bound `planId`, and applies it with `--if-plan "$PLAN_ID"`. It works the same on Azure Pipelines, GitHub Actions, GitLab CI, Jenkins, or any runner that can execute a Linux binary.
 
-## Make a guide discoverable
+## Listing metadata (`discovery.yaml`)
 
-The server reads optional fields under `metadata` in each SKILL.md. Direct uploads and CI use the same validator. Use a concise description, specific aliases and a few realistic requests. The four new lists after `tags` each keep up to eight distinct values of at most 160 UTF-8 bytes each. Use lowercase component IDs for dependencies.
+Keep portable instructions in `SKILL.md` and connection settings in the closed MCP JSON format, and put discovery and review metadata in a versioned sidecar file alongside each component:
+
+- Skills: `discovery.yaml` next to `SKILL.md`
+- MCP documents: `<name>.discovery.yaml` next to `<name>.json` (e.g., `mcp/warehouse.discovery.yaml` next to `mcp/warehouse.json`; multi-server documents key entries under `servers.<server-id>`)
+
+[`schemas/v2/discovery.schema.json`](../schemas/v2/discovery.schema.json) and `agent-plugins author schema --json` are generated from the shared Rust types in `crates/agent-plugins-package/src/listing.rs`. Sidecar listing files are **never** copied into installed skill folders or agent prompt context.
 
 ```yaml
----
-name: overnight
-description: Investigate a failed overnight processing run and identify the responsible team.
-metadata:
-  tags: [operations, processing]
-  aliases: [nightly batch]
-  examples: [what went wrong overnight, investigate a failed batch]
-  negativeExamples: [schedule a batch, explain batch processing]
-  dependsOnMcp: [operations/tools/job-status]
----
+version: 1
+summary: Investigate a failed overnight processing run and identify the responsible team.
+category: operations
+capabilities: [diagnose-job-failure, locate-owner]
+systems: [batch-processing]
+audience:
+  roles: [on-call-engineer, support-analyst]
+discovery:
+  aliases: [nightly batch, overnight jobs]
+  examples:
+    - Which step broke last night's processing?
+    - Who owns the failed settlement job?
+    - Why didn't the overnight load finish?
+  negativeExamples:
+    - Restart the overnight load.
+    - Change the settlement schedule.
+  prerequisites: [Read access to job history]
+dependencies:
+  required: [operations/tools/job-status]
+  optional: []
+behavior:
+  sideEffects: [read]
+  invocation: manual
 ```
 
-`disable-model-invocation: true` keeps a skill from running automatically unless invoked by name. Put optional reading under `references/` in the same directory. Use Markdown or UTF-8 plain text. Put executable helpers in separate components. A changed file anywhere in the skill directory changes its fingerprint.
+Existing `SKILL.md` frontmatter `metadata` fields (`tags`, `aliases`, `examples`, `negativeExamples`, `dependsOnMcp`) are imported as defaults; explicit sidecar fields win and disagreements produce warnings. Skills default to manual invocation (`disable-model-invocation: true`) until a user explicitly opts into automatic use.
 
 ## Choose who owns a package
 
-Every package has one source of truth, so CI never overwrites an edit someone made in the portal.
+Every package has one source of truth, so CI never silently overwrites a direct package and direct publishes never overwrite Git-managed packages.
 
 | Mode               | Where it changes                                                                                                                                          | Versions                                                                         |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| **Portal-managed** | The web portal (skill editor, MCP server editor, folder upload) or `agent-plugins publish`. Team publishers edit it directly; anyone else sends feedback. | The server takes the next patch unless the publisher names a version.            |
-| **Git-managed**    | The repository. The package page shows **Managed in Git** with a link to the repository folder, and the server refuses any other publish with `409`.      | The server takes the next patch whenever the files differ from the live version. |
+| **Directly managed** | The web portal or `agent-plugins publish`. Team publishers edit it directly; anyone else sends feedback. | The server takes the next patch unless the publisher names a version (or updates `listingRevision` only on `discovery.yaml`-only changes). |
+| **Git-managed**    | The bound repository. The package page shows **Edit in Git** (branch link) and **View exact revision** (commit link), and direct publishes are refused with `409` pointing to the owning source. | The server takes the next patch when installed content changes, or increments `listingRevision` (`metadata-only`) when only `discovery.yaml` changes. |
 
-A package becomes Git-managed the first time `publish-repo` publishes it, including a package the team first published from the portal under the same ID: the repository takes it over and publishes the next patch if its files differ. To hand it back to the portal, for example when a team retires the repository, an owner uses **Detach from Git** on the package page (`POST /api/v2/packages/{ns}/{pkg}/detach-git`).
+- **Repository bindings**: A team owner registers each trusted `(repoUrl, protectedRef, sourceRoot)` binding once in the team's **Git & CI Bindings** tab (`POST /api/v2/teams/{ns}/bindings`). New items default to team-private. Multiple teams can share one monorepo by registering disjoint source roots (overlapping roots return `409`), and publish tokens can be pinned to a specific `bindingId` so one root's credential can never publish or prune another.
+- **Owner-approved adoption (no silent takeover)**: `publish-repo` refuses to hijack an existing directly managed or previously detached package. A team owner approves adoption explicitly (`POST /api/v2/packages/{ns}/{pkg}/adopt-git`), preserving history, access rules, and installs. Collisions from another repository or binding are rejected with `409`.
+- **Audited Detach from Git**: To hand a package back to direct editing, an owner runs **Detach from Git** on the package page (`POST /api/v2/packages/{ns}/{pkg}/detach-git`), which invalidates outstanding CI plans and prevents the old pipeline from silently reclaiming it.
 
 ## Lay out the repository
 
@@ -91,7 +111,7 @@ An MCP document uses the closed `mcp.json` 1.0.0 shape: a `$schema` of exactly `
 
 | Field                | Applies to               | Rules                                                                                                                                                                                                                                                                                  |
 | -------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`               | all                      | `streamable-http` (preferred) or `sse`. Local `stdio` MCP servers are refused on publish; use a Skill for local workflows. Every MCP-capable AI app reaches `streamable-http` servers through `mcp-bridge`.                                                                            |
+| `type`               | all                      | `streamable-http` (preferred) or `sse`. Local `stdio` MCP servers are refused on publish; use a Skill for local workflows. Every MCP-capable AI agent reaches `streamable-http` servers through `mcp-bridge`.                                                                            |
 | `url`                | `streamable-http`, `sse` | `https` (plain `http` only for `localhost`), with a host and no user name or password.                                                                                                                                                                                                 |
 | `headers`            | `streamable-http`, `sse` | `Authorization`, `Proxy-Authorization`, `X-API-Key`, and `API-Key` must be an environment reference, `${NAME}` or `Bearer ${NAME}`; a literal secret is refused.                                                                                                                       |
 | `auth`               | `streamable-http`, `sse` | `none` (default), `negotiate` (Windows Kerberos), or `entra` (an Entra access token). `mcp-bridge` attaches the user's sign-in only to hosts in the IT allowlist ([`AllowedAuthDomains`](rollout.md#let-mcp-servers-sign-in-as-the-user)), so the user has no key to paste.            |
@@ -147,23 +167,21 @@ Every package is staged the way `agent-plugins publish` stages it, then validate
 - an MCP `env` or `headers` entry whose name says token, secret, password, key, auth, or cookie, with a literal value instead of `${NAME}`;
 - a symbolic link, a path outside the package, or more than 2,000 files or 50 MB.
 
-## Versions and provenance
+## Two digests, bound previews, and safe pruning
 
-The server picks every version, so the repository holds no version numbers.
+1. **Narrow deterministic uploads**: `publish-repo` stages only declared/discovered component inputs, `agent-plugins.json`, and sidecar listing files — never `.git`, `evals/`, pipeline YAML, `AGENTS.md`, or unrelated application code — and scans those exact staged bytes locally before upload.
+2. **Two digests**: Installed runtime files (`contentDigest`) are hashed separately from normalized listing metadata (`listingDigest`):
 
-| The package in the repository          | What `publish-repo` does                                                    |
-| -------------------------------------- | --------------------------------------------------------------------------- |
-| Isn't in the marketplace yet           | Publishes `1.0.0`.                                                          |
-| Has the same files as the live version | Nothing. Running the same commit again changes nothing.                     |
-| Has different files                    | Publishes the patch after the highest version ever used: `1.2.0` → `1.2.1`. |
+| The package in the repository | What `publish-repo` does |
+| --- | --- |
+| Isn't in the marketplace yet | Publishes `1.0.0` (listing rev `1`). |
+| Both `contentDigest` and `listingDigest` match live | `unchanged` (no-op). |
+| `contentDigest` matches, `listingDigest` changed | `metadata-only`: updates listing metadata, search index, and `listingRevision` without bumping the runtime version or causing client reinstalls. |
+| `contentDigest` changed | Publishes the next unused patch (`1.2.0` → `1.2.1`) with fresh approvals where required. |
 
-`publish-repo` checks every package before it publishes any, and publishes nothing if one fails a check, so a broken package never ships beside its neighbours. A failure after the checks is different: if another publish takes the same version at the same moment, that one package fails, the others still go out, and a rerun publishes what is still different.
-
-Each version records where it came from: the repository URL, branch, the package's folder, and the commit. The package page links to the exact folder, and the audit log shows the commit.
-
-### Packages that left the repository
-
-When a package this repository published before is no longer in it, `publish-repo` lists it as **no longer in the repository** and leaves it published. The templates don't prune; add `--prune` to the `publish-repo` line to archive such packages instead: every version is withdrawn, so it leaves the catalog, but machines that installed it keep it until an owner revokes it. A package counts as this repository's when its newest version records the same repository URL.
+3. **Bound preview plans (`--if-plan`)**: `--dry-run` returns a server-issued `planId` bound to the actor, destination, input digests, live revisions, removal list, and policy. Pass `--if-plan "$PLAN_ID"` on the apply step. Stale or drifted plans fail with `409`; replaying an already-applied `planId` after a timeout returns its recorded result; `agent-plugins publish-status <plan-id> --json` checks the recorded status read-only.
+4. **Preflight and partial failures**: Any preflight failure blocks all writes. If an apply step partially fails, the CLI exits `8` and reports the exact counts of `published`, `metadata-only`, `unchanged`, `failed`, and `skipped` packages (never falsely claiming nothing was published when some packages went out).
+5. **Safe `--prune`**: Missing packages stay live and are reported by default. `--prune` requires an explicit `agent-plugins.json` manifest, verifies the approved removal list matches the bound plan, scopes strictly to `(sourceRepoUrl, sourceRoot)`, and skips archival on empty discovery, conflicts, or any apply failure.
 
 ### The report
 

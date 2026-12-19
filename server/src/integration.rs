@@ -275,7 +275,8 @@ async fn multi_device_me_and_profile_headers() {
             "environment": "windows-vdi",
             "device": "WORKSTATION-01:windows-vdi",
             "agents": ["cursor"],
-            "installed": ["official/sql-review"]
+            "installed": ["official/sql-review"],
+            "setup":{"detected":["cursor","opencode","cursor"],"repair":["cursor"],"packages":{"official/sql-review":{"apps":["cursor"],"connectors":[]},"other/hidden":{"apps":["opencode"]}}}
         }]
     });
     let hb_wsl = json!({
@@ -322,6 +323,24 @@ async fn multi_device_me_and_profile_headers() {
     assert_eq!(devices[1]["device"], "WORKSTATION-01:windows");
     assert_eq!(devices[1]["environment"], "windows-vdi");
     assert_eq!(me["app"]["device"], "WORKSTATION-01:wsl");
+    assert_eq!(
+        devices[1]["setup"]["detected"],
+        json!(["cursor", "opencode"])
+    );
+    assert_eq!(
+        devices[1]["setup"]["packages"],
+        json!({"official/sql-review":{"apps":["cursor"],"connectors":[]}})
+    );
+    let disconnect = json!({"events":[{"kind":"disconnect","occurredAt":chrono::Utc::now(),"device":"WORKSTATION-01:windows","clientVersion":"2.3.0"}]});
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &bearer, disconnect)
+            .await
+            .status(),
+        202
+    );
+    let remaining = doc(call(&app, "GET", "/api/v2/me", &bearer, Value::Null).await).await;
+    assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["app"]["device"], "WORKSTATION-01:wsl");
 
     h.cleanup().await;
 }
@@ -740,7 +759,10 @@ async fn migration_merges_legacy_windows_vdi_heartbeats_into_windows() {
         .await
         .unwrap();
     // Apply every migration up to the one right before 20261219000000_EventDevice.
-    let before_count = db::MIGRATIONS.len() - 1;
+    let before_count = db::MIGRATIONS
+        .iter()
+        .position(|(id, _)| *id == "20261219000000_EventDevice")
+        .expect("EventDevice migration present");
     for &(_, sql) in &db::MIGRATIONS[..before_count] {
         sqlx::raw_sql(sql).execute(pool).await.unwrap();
     }
@@ -1217,4 +1239,773 @@ async fn admin_endpoints_rbac_official_override_audit_and_seed() {
     assert_eq!(missing.status(), 404);
 
     h.cleanup().await;
+}
+
+#[tokio::test]
+async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let pool = &h.state.db;
+    let admin = [
+        ("x-dev-user", r"TEST\admin"),
+        ("x-dev-admin", "true"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let alice = [
+        ("x-dev-user", r"TEST\alice"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+
+    // 1. Seed a directory-linked team (AD group bound, NOT admin-verified).
+    let _ = call(&app, "GET", "/api/v2/me", &alice, Value::Null).await;
+    let alice_id: i32 =
+        sqlx::query_scalar(r#"SELECT "Id" FROM "Users" WHERE "Key" = 'test\alice'"#)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "FirstSeenAt", "LastPublishedAt", "Kind")
+           VALUES ('finops', 'FinOps', now(), now(), 'Team')"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "TeamMembers" ("Namespace", "UserId", "Role", "JoinedAt")
+           VALUES ('finops', $1, 'Owner', now())"#,
+    )
+    .bind(alice_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "TeamGroupBindings" ("Namespace", "Group", "Role", "AddedBy", "AddedAt")
+           VALUES ('finops', 'GRP-FINOPS', 'Member', 'TEST\alice', now())"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Publish a public package under finops (with full shared listing).
+    let finops_pkg = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "finops", "name": "FinOps", "description": "FinOps team" },
+                "packages": [{
+                    "id": "cost-audit",
+                    "name": "Cost Audit",
+                    "description": "Audit monthly cloud costs.",
+                    "components": [{ "kind": "skill", "path": "skills/cost-audit" }]
+                }]
+            }"#,
+        ),
+        (
+            "skills/cost-audit/SKILL.md",
+            b"---\nname: cost-audit\ndescription: Audit monthly cloud costs.\n---\nCheck spend.\n",
+        ),
+        (
+            "skills/cost-audit/discovery.yaml",
+            b"version: 1\nsummary: Audit monthly cloud spend anomalies for finance teams.\ncategory: operations\ncapabilities:\n  - audit-cloud-spend\nsystems:\n  - billing\naudience:\n  roles:\n    - analyst\ndiscovery:\n  aliases:\n    - cloud cost audit\n  examples:\n    - Audit last month cloud spend anomalies\n    - Check unexpected cloud billing spikes\n    - Compare quarterly cloud spend by cost center\n  negativeExamples:\n    - Reset my laptop password\n    - Provision a new virtual machine\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
+        ),
+    ]);
+    let publish_finops = send_multipart(
+        &app,
+        "/api/v2/packages/finops/cost-audit/versions",
+        &alice,
+        &[
+            ("archive", Some("pkg.zip"), finops_pkg.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"public".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(publish_finops.status(), 201);
+
+    // Directory-linked team has directoryLinked=true, teamVerified=false -> excluded from nudge!
+    let cat = doc(call(&app, "GET", "/api/v2/catalog", &alice, Value::Null).await).await;
+    let entry = cat["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "finops/cost-audit")
+        .expect("finops/cost-audit in catalog");
+    assert_eq!(entry["directoryLinked"], true);
+    assert_eq!(entry["teamVerified"], false);
+
+    let nudge_before = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=cloud+cost+audit&mode=nudge",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert!(
+        !nudge_before["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["package"]["id"] == "finops/cost-audit"),
+        "directory-linked-only team must NOT be nudged before admin verification: {nudge_before}"
+    );
+
+    // Admin verifies finops -> teamVerified=true -> now eligible for nudge!
+    let verify = call(
+        &app,
+        "PUT",
+        "/api/v2/admin/teams/finops/verify",
+        &admin,
+        json!({ "note": "Verified FinOps publishers" }),
+    )
+    .await;
+    assert_eq!(verify.status(), 204);
+
+    let nudge_after = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=cloud+cost+audit&mode=nudge",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert!(
+        nudge_after["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["package"]["id"] == "finops/cost-audit"),
+        "admin-verified team should appear in nudge: {nudge_after}"
+    );
+
+    // 2. User decline preference hides finops/cost-audit from search even after new version!
+    let decline = call(
+        &app,
+        "POST",
+        "/api/v2/preferences/decline",
+        &alice,
+        json!({ "packageId": "finops/cost-audit" }),
+    )
+    .await;
+    assert_eq!(decline.status(), 200);
+
+    let search_declined = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=cloud+cost+audit&mode=explicit",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert!(
+        !search_declined["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["package"]["id"] == "finops/cost-audit"),
+        "declined package should be hidden from user search: {search_declined}"
+    );
+
+    // Restore declined package -> visible again!
+    let restore = call(
+        &app,
+        "DELETE",
+        "/api/v2/preferences/decline/finops/cost-audit",
+        &alice,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(restore.status(), 200);
+    let search_restored = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=cloud+cost+audit&mode=explicit",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert!(search_restored["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["package"]["id"] == "finops/cost-audit"));
+
+    // 3. Taxonomy: admin stores approvedGroups server-side; public /api/v2/taxonomy omits them.
+    let put_tax = call(
+        &app,
+        "PUT",
+        "/api/v2/admin/taxonomy/systems/sap-finance",
+        &admin,
+        json!({
+            "name": "SAP Finance",
+            "aliases": ["sap-fi"],
+            "owningTeam": "finops",
+            "approvedGroups": ["CN=GRP-FIN-SECRET,DC=contoso,DC=internal"]
+        }),
+    )
+    .await;
+    assert_eq!(put_tax.status(), 200);
+
+    let public_tax = doc(call(&app, "GET", "/api/v2/taxonomy", &alice, Value::Null).await).await;
+    let public_str = serde_json::to_string(&public_tax).unwrap();
+    assert!(public_str.contains("sap-finance"));
+    assert!(
+        !public_str.contains("GRP-FIN-SECRET"),
+        "public taxonomy must never expose raw AD group IDs: {public_str}"
+    );
+
+    let admin_tax =
+        doc(call(&app, "GET", "/api/v2/admin/taxonomy", &admin, Value::Null).await).await;
+    assert!(serde_json::to_string(&admin_tax)
+        .unwrap()
+        .contains("GRP-FIN-SECRET"));
+
+    // 4. Sharing a thin personal package via PUT /api/v2/access returns 422; completing discovery.yaml allows it.
+    let thin_personal = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "alice", "name": "Alice", "description": "Alice personal" },
+                "packages": [{
+                    "id": "scratch",
+                    "name": "Scratch",
+                    "description": "Quick personal notes.",
+                    "components": [{ "kind": "skill", "path": "skills/scratch" }]
+                }]
+            }"#,
+        ),
+        (
+            "skills/scratch/SKILL.md",
+            b"---\nname: scratch\ndescription: Quick personal notes.\n---\nJust for me.\n",
+        ),
+    ]);
+    let pub_thin = send_multipart(
+        &app,
+        "/api/v2/packages/alice/scratch/versions",
+        &alice,
+        &[
+            ("archive", Some("pkg.zip"), thin_personal.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"private".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(pub_thin.status(), 201);
+
+    // Widening access to public fails with 422 because discovery listing is incomplete for shared!
+    let widen_fail = call(
+        &app,
+        "PUT",
+        "/api/v2/access/alice/scratch",
+        &alice,
+        json!({ "visibility": "public", "entries": [] }),
+    )
+    .await;
+    assert_eq!(widen_fail.status(), 422);
+    let err_body = doc(widen_fail).await;
+    assert!(
+        err_body["title"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("shared"),
+        "expected shared floor error: {err_body}"
+    );
+    assert!(
+        err_body["errors"]
+            .as_array()
+            .is_some_and(|e| e.iter().any(|i| i["field"] == "discovery.examples")),
+        "expected structured missing-field diagnostics: {err_body}"
+    );
+
+    // Metadata-only update adding complete discovery.yaml keeps runtime version 1.0.0, bumps listingRevision!
+    let complete_personal = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "alice", "name": "Alice", "description": "Alice personal" },
+                "packages": [{
+                    "id": "scratch",
+                    "name": "Scratch",
+                    "description": "Quick personal notes.",
+                    "components": [{ "kind": "skill", "path": "skills/scratch" }]
+                }]
+            }"#,
+        ),
+        (
+            "skills/scratch/SKILL.md",
+            b"---\nname: scratch\ndescription: Quick personal notes.\n---\nJust for me.\n",
+        ),
+        (
+            "skills/scratch/discovery.yaml",
+            b"version: 1\nsummary: Summarize personal scratch notes for standup.\ncategory: docs\ncapabilities:\n  - summarize-notes\nsystems:\n  - wiki\naudience:\n  roles:\n    - engineer\ndiscovery:\n  examples:\n    - Summarize my standup notes\n    - Turn scratch bullets into status update\n    - Condense weekly engineering highlights\n  negativeExamples:\n    - Deploy production infrastructure\n    - Reset database passwords\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
+        ),
+    ]);
+    let meta_update = send_multipart(
+        &app,
+        "/api/v2/packages/alice/scratch/versions",
+        &alice,
+        &[
+            ("archive", Some("pkg.zip"), complete_personal.as_slice()),
+            ("visibility", None, b"private".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(meta_update.status(), 200);
+    let meta_body = doc(meta_update).await;
+    assert_eq!(meta_body["metadataOnly"], true);
+    assert_eq!(meta_body["version"], "1.0.0");
+    assert_eq!(meta_body["listingRevision"], 2);
+
+    // Now widening to public succeeds!
+    let widen_ok = call(
+        &app,
+        "PUT",
+        "/api/v2/access/alice/scratch",
+        &alice,
+        json!({ "visibility": "public", "entries": [] }),
+    )
+    .await;
+    assert_eq!(widen_ok.status(), 200);
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn findings_regression_rbac_atomic_groups_declines_mixed_and_bindings() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let pool = &h.state.db;
+    let owner = [
+        ("x-dev-user", r"TEST\team-owner"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let publisher = [
+        ("x-dev-user", r"TEST\team-pub"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let other_owner = [
+        ("x-dev-user", r"TEST\team-b-owner"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+
+    let _ = call(&app, "GET", "/api/v2/me", &owner, Value::Null).await;
+    let _ = call(&app, "GET", "/api/v2/me", &publisher, Value::Null).await;
+    let _ = call(&app, "GET", "/api/v2/me", &other_owner, Value::Null).await;
+
+    let owner_id: i32 =
+        sqlx::query_scalar(r#"SELECT "Id" FROM "Users" WHERE "Key" = 'test\team-owner'"#)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let pub_id: i32 =
+        sqlx::query_scalar(r#"SELECT "Id" FROM "Users" WHERE "Key" = 'test\team-pub'"#)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let other_id: i32 =
+        sqlx::query_scalar(r#"SELECT "Id" FROM "Users" WHERE "Key" = 'test\team-b-owner'"#)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+    for (ns, title, uid) in [
+        ("alpha", "Alpha Team", owner_id),
+        ("beta", "Beta Team", other_id),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "FirstSeenAt", "LastPublishedAt", "Kind")
+               VALUES ($1, $2, now(), now(), 'Team')"#,
+        )
+        .bind(ns)
+        .bind(title)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO "TeamMembers" ("Namespace", "UserId", "Role", "JoinedAt")
+               VALUES ($1, $2, 'Owner', now())"#,
+        )
+        .bind(ns)
+        .bind(uid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        r#"INSERT INTO "TeamMembers" ("Namespace", "UserId", "Role", "JoinedAt")
+           VALUES ('alpha', $1, 'Publisher', now())"#,
+    )
+    .bind(pub_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Finding #4 + #21: team publisher publishes a mixed (skill + MCP) package.
+    let mixed_zip = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "alpha", "name": "Alpha", "description": "Alpha team" },
+                "packages": [{
+                    "id": "hybrid-ops",
+                    "name": "Hybrid Ops",
+                    "description": "Skill and MCP server for hybrid operations.",
+                    "components": [
+                        { "kind": "skill", "id": "hybrid-ops", "path": "skills/hybrid-ops" },
+                        { "kind": "mcpServer", "id": "ops-api", "path": "mcp/ops.json" }
+                    ]
+                }]
+            }"#,
+        ),
+        (
+            "skills/hybrid-ops/SKILL.md",
+            b"---\nname: hybrid-ops\ndescription: Hybrid operations checklist.\n---\nRun checklist.\n",
+        ),
+        (
+            "mcp/ops.json",
+            br#"{
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+                "mcpServers": {
+                    "ops-api": {
+                        "type": "streamable-http",
+                        "url": "https://ops.contoso.internal/mcp",
+                        "auth": "negotiate"
+                    }
+                }
+            }"#,
+        ),
+    ]);
+
+    // Non-owner team publisher cannot attach security groups on publish (403, nothing committed).
+    let pub_groups_denied = send_multipart(
+        &app,
+        "/api/v2/packages/alpha/hybrid-ops/versions",
+        &publisher,
+        &[
+            ("archive", Some("pkg.zip"), mixed_zip.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"private".as_slice()),
+            ("groups", None, b"SG-Alpha-Extra".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(pub_groups_denied.status(), 403);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/v2/packages/alpha/hybrid-ops",
+            &owner,
+            Value::Null
+        )
+        .await
+        .status(),
+        404
+    );
+
+    // Non-owner team publisher CAN publish without groups, and PackageDetail reports owned=true, canManage=false.
+    let pub_ok = send_multipart(
+        &app,
+        "/api/v2/packages/alpha/hybrid-ops/versions",
+        &publisher,
+        &[
+            ("archive", Some("pkg.zip"), mixed_zip.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"public".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(pub_ok.status(), 201);
+
+    let detail_pub = doc(call(
+        &app,
+        "GET",
+        "/api/v2/packages/alpha/hybrid-ops",
+        &publisher,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(detail_pub["owned"], true);
+    assert_eq!(detail_pub["canManage"], false);
+
+    let detail_owner = doc(call(
+        &app,
+        "GET",
+        "/api/v2/packages/alpha/hybrid-ops",
+        &owner,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(detail_owner["owned"], true);
+    assert_eq!(detail_owner["canManage"], true);
+
+    // Finding #21: mixed package appears in BOTH kind=skill and kind=mcp explicit search & countsByKind.
+    let search_skill = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=hybrid+ops&kind=skill&mode=explicit",
+        &owner,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(
+        search_skill["countsByKind"],
+        json!({"all": 1, "skill": 1, "mcp": 1})
+    );
+    assert_eq!(
+        search_skill["results"][0]["package"]["id"],
+        "alpha/hybrid-ops"
+    );
+
+    let search_mcp = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=hybrid+ops&kind=mcp&mode=explicit",
+        &owner,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(
+        search_mcp["results"][0]["package"]["id"],
+        "alpha/hybrid-ops"
+    );
+
+    // Finding #15: personal private publish with groups and incomplete discovery.yaml fails atomically with 422.
+    let thin_personal = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "team-owner", "name": "Owner", "description": "Personal" },
+                "packages": [{
+                    "id": "shared-note",
+                    "name": "Shared Note",
+                    "description": "Personal notes.",
+                    "components": [{ "kind": "skill", "path": "skills/shared-note" }]
+                }]
+            }"#,
+        ),
+        (
+            "skills/shared-note/SKILL.md",
+            b"---\nname: shared-note\ndescription: Personal notes.\n---\nBody.\n",
+        ),
+    ]);
+    let atomic_fail = send_multipart(
+        &app,
+        "/api/v2/packages/team-owner/shared-note/versions",
+        &owner,
+        &[
+            ("archive", Some("pkg.zip"), thin_personal.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"private".as_slice()),
+            ("groups", None, b"SG-Friends".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(atomic_fail.status(), 422);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/v2/packages/team-owner/shared-note",
+            &owner,
+            Value::Null,
+        )
+        .await
+        .status(),
+        404,
+        "failed personal publish with groups must not partially commit"
+    );
+
+    // Completing discovery.yaml allows atomic private publish with security group grant.
+    let complete_personal = make_zip_bytes(&[
+        (
+            "agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "team-owner", "name": "Owner", "description": "Personal" },
+                "packages": [{
+                    "id": "shared-note",
+                    "name": "Shared Note",
+                    "description": "Personal notes.",
+                    "components": [{ "kind": "skill", "path": "skills/shared-note" }]
+                }]
+            }"#,
+        ),
+        (
+            "skills/shared-note/SKILL.md",
+            b"---\nname: shared-note\ndescription: Personal notes.\n---\nBody.\n",
+        ),
+        (
+            "skills/shared-note/discovery.yaml",
+            b"version: 1\nsummary: Share structured notes with invited groups.\ncategory: docs\ncapabilities:\n  - share-notes\nsystems:\n  - wiki\naudience:\n  roles:\n    - engineer\ndiscovery:\n  examples:\n    - Summarize team notes for weekly sync\n    - Draft meeting recap for my group\n    - Format design review action items\n  negativeExamples:\n    - Reboot production database\n    - Reset Windows password\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
+        ),
+    ]);
+    let atomic_ok = send_multipart(
+        &app,
+        "/api/v2/packages/team-owner/shared-note/versions",
+        &owner,
+        &[
+            ("archive", Some("pkg.zip"), complete_personal.as_slice()),
+            ("version", None, b"1.0.0".as_slice()),
+            ("visibility", None, b"private".as_slice()),
+            ("groups", None, b"SG-Friends".as_slice()),
+        ],
+    )
+    .await;
+    assert_eq!(atomic_ok.status(), 201);
+    let access_view = doc(call(
+        &app,
+        "GET",
+        "/api/v2/access/team-owner/shared-note",
+        &owner,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(access_view["visibility"], "private");
+    assert_eq!(access_view["groups"], json!(["SG-Friends"]));
+
+    // Finding #8: concurrent decline requests preserve both exclusions without lost updates.
+    let (d1, d2) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            "/api/v2/preferences/decline",
+            &owner,
+            json!({ "packageId": "alpha/hybrid-ops" }),
+        ),
+        call(
+            &app,
+            "POST",
+            "/api/v2/preferences/decline",
+            &owner,
+            json!({ "packageId": "team-owner/shared-note" }),
+        ),
+    );
+    assert_eq!(d1.status(), 200);
+    assert_eq!(d2.status(), 200);
+    let prefs = doc(call(&app, "GET", "/api/v2/preferences", &owner, Value::Null).await).await;
+    let exclusions: Vec<&str> = prefs["exclusions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(exclusions.contains(&"alpha/hybrid-ops"));
+    assert!(exclusions.contains(&"team-owner/shared-note"));
+
+    // Finding #28: binding defaultVisibility uses lowercase wire casing and cross-team overlaps serialize.
+    let (b1, b2) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            "/api/v2/teams/alpha/bindings",
+            &owner,
+            json!({
+                "repoUrl": "https://git.contoso.internal/org/shared-repo",
+                "protectedRef": "main",
+                "sourceRoot": "plugins",
+                "defaultVisibility": "private"
+            }),
+        ),
+        call(
+            &app,
+            "POST",
+            "/api/v2/teams/beta/bindings",
+            &other_owner,
+            json!({
+                "repoUrl": "https://git.contoso.internal/org/shared-repo",
+                "protectedRef": "main",
+                "sourceRoot": "plugins/sub",
+                "defaultVisibility": "public"
+            }),
+        ),
+    );
+    let statuses = [b1.status().as_u16(), b2.status().as_u16()];
+    assert!(
+        statuses == [201, 409] || statuses == [409, 201],
+        "expected one 201 and one 409 for concurrent overlapping cross-team bindings, got {statuses:?}"
+    );
+    let winner_body = if b1.status() == 201 {
+        doc(b1).await
+    } else {
+        doc(b2).await
+    };
+    assert!(
+        winner_body["defaultVisibility"] == "private"
+            || winner_body["defaultVisibility"] == "public",
+        "expected lowercase wire defaultVisibility, got {winner_body}"
+    );
+
+    h.cleanup().await;
+}
+
+fn make_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, opts).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+async fn send_multipart(
+    app: &axum::Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+    parts: &[(&str, Option<&str>, &[u8])],
+) -> axum::response::Response {
+    let boundary = "----testboundary7890";
+    let mut body = Vec::new();
+    for (name, filename, bytes) in parts {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match filename {
+            Some(file) => body.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                )
+                .as_bytes(),
+            ),
+            None => body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+            ),
+        }
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let mut builder = axum::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        );
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    app.clone()
+        .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
+        .await
+        .unwrap()
 }

@@ -1,0 +1,331 @@
+{
+  "$defs": {
+    "ComponentListingFile": {
+      "additionalProperties": false,
+      "description": "Schema for a single-component `discovery.yaml` (skill or single-server MCP).",
+      "properties": {
+        "audience": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingAudience"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "behavior": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingBehavior"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependencies": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingDependencies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingDiscovery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systems": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "int64",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "InvocationPreference": {
+      "enum": [
+        "manual",
+        "auto"
+      ],
+      "type": "string"
+    },
+    "ListingAudience": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ListingBehavior": {
+      "additionalProperties": false,
+      "properties": {
+        "invocation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvocationPreference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sideEffects": {
+          "default": null,
+          "items": {
+            "$ref": "#/$defs/SideEffect"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ListingDependencies": {
+      "additionalProperties": false,
+      "properties": {
+        "optional": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "required": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ListingDiscovery": {
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "examples": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "negativeExamples": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "prerequisites": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MultiServerListingFile": {
+      "additionalProperties": false,
+      "description": "Multi-server MCP `*.discovery.yaml` keyed by server ID.",
+      "properties": {
+        "servers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ServerListingEntry"
+          },
+          "type": "object"
+        },
+        "version": {
+          "format": "int64",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "servers"
+      ],
+      "type": "object"
+    },
+    "ServerListingEntry": {
+      "additionalProperties": false,
+      "description": "Entry under `servers.<server-id>` in a multi-server MCP `*.discovery.yaml`.",
+      "properties": {
+        "audience": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingAudience"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "behavior": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingBehavior"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependencies": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingDependencies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListingDiscovery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systems": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SideEffect": {
+      "description": "Small, closed vocabulary for declared component effects.",
+      "enum": [
+        "read",
+        "unknown",
+        "write",
+        "execute",
+        "delete"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ComponentListingFile"
+    },
+    {
+      "$ref": "#/$defs/MultiServerListingFile"
+    }
+  ],
+  "description": "Unified schema type for `discovery.yaml` and `<name>.discovery.yaml`.",
+  "title": "ListingDocument"
+}

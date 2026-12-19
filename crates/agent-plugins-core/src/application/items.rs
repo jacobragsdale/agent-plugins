@@ -300,7 +300,7 @@ pub(super) fn forget_choices(paths: &SystemPaths, id: &str) {
     choices.forget(id);
     if choices != before {
         if let Err(error) = crate::choices::write(paths, &choices) {
-            eprintln!("Could not forget the app choices of {id}: {error}");
+            eprintln!("Could not forget the agent choices of {id}: {error}");
         }
     }
 }
@@ -378,7 +378,7 @@ pub async fn set_manual_invocation(
     .await
 }
 
-/// Keeps a component out of some apps and applies it at once. Leaving an app
+/// Keeps a component out of some agents and applies it at once. Leaving an app
 /// only removes what it had; adding one back installs there, which for an MCP
 /// server needs the approval the window asked for.
 pub async fn set_excluded_apps(
@@ -392,18 +392,18 @@ pub async fn set_excluded_apps(
     let id = id.to_string();
     let component_id = component_id.to_string();
     let shown = shown.cloned();
-    locked(runtime, "App choice", move || {
+    locked(runtime, "Agent choice", move || {
         let paths = SystemPaths::from_system()?;
         let package = known_package(&paths, &id)?;
         let item = &package.item;
         check_shown(&package, trust_approved, shown.as_ref())?;
         planner::validate_component_id(item, &component_id)?;
-        // Skills share one folder across apps, so only a connector can be kept out of some (ADR 0008).
+        // Skills share one folder across agents, so only a connector can be kept out of some (ADR 0008).
         if item.components.iter().any(|component| {
             component.id == component_id && component.kind != CatalogComponentKind::McpServer
         }) {
             return Err(format!(
-                "{component_id} is a skill; only a connector can be kept out of some apps."
+                "{component_id} is a skill; only a connector can be kept out of some agents."
             ));
         }
         if let Some(unknown) = excluded.iter().find(|id| {
@@ -411,7 +411,7 @@ pub async fn set_excluded_apps(
                 .iter()
                 .any(|target| target.as_str() == id.as_str())
         }) {
-            return Err(format!("{unknown} is not an app Agent Plugins knows."));
+            return Err(format!("{unknown} is not an agent Agent Plugins knows."));
         }
         let previous = crate::choices::read(&paths)?;
         let before = previous.excluded(&item.id, &component_id);
@@ -424,7 +424,7 @@ pub async fn set_excluded_apps(
         crate::choices::write(&paths, &next)?;
         let restore = |_: &String| {
             if let Err(error) = crate::choices::write(&paths, &previous) {
-                eprintln!("Could not restore the app choices: {error}");
+                eprintln!("Could not restore the agent choices: {error}");
             }
         };
         let installed = crate::executor::read_ledger(&paths)?
@@ -457,7 +457,7 @@ pub async fn set_excluded_apps(
     .await
 }
 
-/// Saves connector settings such as API keys where the person's AI apps read
+/// Saves connector settings such as API keys where the person's AI agents read
 /// environment variables.
 pub async fn save_connector_settings(values: BTreeMap<String, String>) -> Result<(), String> {
     let values = values
@@ -725,7 +725,7 @@ pub struct ResolvedMcpServer {
     /// `namespace/package`.
     pub installation_id: String,
     pub component_id: String,
-    /// The name the apps list it under, `<ns>-<server>`.
+    /// The name the agents list it under, `<ns>-<server>`.
     pub name: String,
     pub server: crate::mcp::McpServer,
     /// Every `${NAME}` the server reads, declared in `envMetadata` or not.

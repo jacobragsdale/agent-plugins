@@ -1,4 +1,4 @@
-//! `mcp env`, `mcp env set`, `mcp test`, and the stdio bridge AI apps start.
+//! `mcp env`, `mcp env set`, `mcp test`, and the stdio bridge AI agents start.
 //!
 //! Nothing here ever prints a variable's value: `mcp env` says only whether
 //! each is set, and `mcp env set` takes the value from standard input or the
@@ -170,7 +170,7 @@ fn set(
     })?;
     Report::new(
         json!({ "name": name, "isSet": true }),
-        format!("Saved {name}. AI apps started from now on see it; restart one that is running.\n"),
+        format!("Saved {name}. Reopen any running AI agents to use it.\n"),
     )
 }
 

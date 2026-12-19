@@ -212,7 +212,7 @@ where
                     closing.as_mut().reset(Instant::now() + context.options.drain);
                 }
                 Err(error) => {
-                    eprintln!("{LOG}: {}: could not read the AI app's input: {error}", connection.server_id);
+                    eprintln!("{LOG}: {}: could not read the AI agent's input: {error}", connection.server_id);
                     input_open = false;
                     listener.clear();
                     closing.as_mut().reset(Instant::now() + context.options.drain);
@@ -496,7 +496,7 @@ impl Connection<'_> {
             StatusCode::NOT_FOUND if had_session => (
                 ErrorClass::RpcError,
                 CODE_SESSION_EXPIRED,
-                format!("The session with {name} expired (HTTP 404). Reconnect the server in your AI app to start a new one."),
+                format!("The session with {name} expired (HTTP 404). Reconnect the server in your AI agent to start a new one."),
             ),
             status if status.is_server_error() => (
                 ErrorClass::Http5xx,

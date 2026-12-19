@@ -11,8 +11,8 @@ import {
 import { Link } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 
-import type { CatalogPackage, QualityTier } from "#api/client.ts";
-import { isMcpServer, publisher, qualityTierOf } from "#catalog.ts";
+import type { CatalogPackage, MatchedTerm, QualityTier } from "#api/client.ts";
+import { isMcpServer, isMixedPackage, publisher, qualityTierOf } from "#catalog.ts";
 import { InstallAction } from "./setup-banner.tsx";
 
 export function shouldShowPublisher(
@@ -28,10 +28,12 @@ export function shouldShowPublisher(
 export function QualityTierBadge({
   tier,
   teamVerified = false,
+  directoryLinked = false,
   verbose = false,
 }: {
   readonly tier: QualityTier;
   readonly teamVerified?: boolean | undefined;
+  readonly directoryLinked?: boolean | undefined;
   readonly verbose?: boolean | undefined;
 }): ReactElement {
   if (tier === "official") {
@@ -44,7 +46,7 @@ export function QualityTierBadge({
   if (tier === "team") {
     if (teamVerified) {
       return (
-        <Badge variant="secondary" className="gap-1" title="Team-Verified">
+        <Badge variant="secondary" className="gap-1" title="Team-Verified (admin verified)">
           <CheckCircle2Icon className="size-3" aria-hidden="true" />
           {verbose ? (
             "Team-Verified"
@@ -54,6 +56,13 @@ export function QualityTierBadge({
               <span className="sr-only">Team-Verified</span>
             </>
           )}
+        </Badge>
+      );
+    }
+    if (directoryLinked) {
+      return (
+        <Badge variant="outline" title="Linked to a directory group (not yet admin-verified)">
+          {verbose ? "Directory linked" : "Team · Directory linked"}
         </Badge>
       );
     }
@@ -125,18 +134,28 @@ export function PackageCard({
   installed,
   department,
   reason,
+  matchedTerms,
+  onDecline,
+  hiding = false,
 }: {
   readonly pkg: CatalogPackage;
   readonly installed: boolean;
   readonly department?: string | null | undefined;
   readonly reason?: string | null | undefined;
+  readonly matchedTerms?: readonly MatchedTerm[] | undefined;
+  readonly onDecline?: (() => void) | undefined;
+  readonly hiding?: boolean | undefined;
 }): ReactElement {
   const server = isMcpServer(pkg);
+  const mixed = isMixedPackage(pkg);
   const tier = qualityTierOf(pkg);
   const peerCount =
     pkg.peerUsersInDepartment != null && pkg.peerUsersInDepartment >= 5
       ? pkg.peerUsersInDepartment
       : null;
+  const distinctTerms = matchedTerms
+    ? [...new Map(matchedTerms.map((t) => [`${t.field}:${t.term}`, t])).values()].slice(0, 4)
+    : [];
 
   return (
     <article className="relative flex flex-col gap-3.5 rounded-[12px] border border-edge/85 bg-card p-[22px] transition-shadow hover:border-primary/40 hover:shadow-[0_6px_22px_#1e396510]">
@@ -153,7 +172,11 @@ export function PackageCard({
                 {pkg.name}
               </Link>
             </h3>
-            <QualityTierBadge tier={tier} teamVerified={pkg.teamVerified} />
+            <QualityTierBadge
+              tier={tier}
+              teamVerified={pkg.teamVerified}
+              directoryLinked={pkg.directoryLinked}
+            />
           </div>
           {shouldShowPublisher(pkg, tier) && (
             <p className="mt-1 text-[13px] text-muted-foreground">{publisher(pkg)}</p>
@@ -161,9 +184,9 @@ export function PackageCard({
         </div>
       </div>
       <p className="line-clamp-3 text-[14.5px] leading-[1.55] text-muted-foreground">
-        {pkg.description}
+        {pkg.summary || pkg.description}
       </p>
-      {(peerCount !== null || reason) && (
+      {(peerCount !== null || reason || distinctTerms.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {peerCount !== null && (
             <span className="inline-flex items-center gap-1.5">
@@ -176,15 +199,36 @@ export function PackageCard({
               {reason}
             </span>
           )}
+          {distinctTerms.map((m) => (
+            <span
+              key={`${m.field}:${m.term}`}
+              className="rounded-md border border-edge/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px]"
+              title={`Matched ${m.field}`}
+            >
+              {m.field}: {m.term}
+            </span>
+          ))}
         </div>
       )}
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2 text-[13px] font-medium">
         <span className="flex items-center gap-1.5 text-muted-foreground [&_svg]:size-[16px]">
           {server ? <PlugIcon /> : <SparklesIcon aria-hidden="true" />}
-          {server ? "MCP server" : "Skill"}
+          {mixed ? "Skill + MCP" : server ? "MCP server" : "Skill"}
           {pkg.restricted && <span className="text-xs">· Restricted</span>}
         </span>
-        <div className="relative z-10">
+        <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-2">
+          {onDecline && !installed && (
+            <button
+              type="button"
+              disabled={hiding}
+              onClick={onDecline}
+              className="cursor-pointer rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50"
+              aria-label={`Hide ${pkg.name} from suggestions and search`}
+              title="Hide from suggestions and search. Restore in My setup."
+            >
+              {hiding ? "Hiding…" : "Hide"}
+            </button>
+          )}
           {installed ? (
             <Link
               to="/installed"

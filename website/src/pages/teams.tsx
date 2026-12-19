@@ -31,7 +31,7 @@ import { useCreateTeam, useTeams } from "#api/client.ts";
 import type { Visibility } from "#api/client.ts";
 
 export function TeamsPage(): ReactElement {
-  const { data: teams, isLoading } = useTeams();
+  const { data: teams, isLoading, isError, refetch, isFetching } = useTeams();
   const createTeam = useCreateTeam();
   const navigate = useNavigate();
 
@@ -59,7 +59,7 @@ export function TeamsPage(): ReactElement {
       toast.add({ title: errMsg, type: "destructive" });
       return;
     }
-    toast.add({ title: `Created team ${ns}.`, type: "success" });
+    toast.add({ title: `Created team ${label}.`, type: "success" });
     setOpen(false);
     setNamespace("");
     setDisplayName("");
@@ -76,7 +76,7 @@ export function TeamsPage(): ReactElement {
             render={
               <Button size="sm">
                 <PlusIcon aria-hidden="true" data-icon="inline-start" />
-                New Team
+                New team
               </Button>
             }
           />
@@ -92,17 +92,20 @@ export function TeamsPage(): ReactElement {
                 <Label htmlFor="team-ns">Team ID</Label>
                 <Input
                   id="team-ns"
+                  minLength={2}
+                  maxLength={16}
+                  pattern="[a-z][a-z0-9]*(-[a-z0-9]+)*"
+                  title="Use 2 to 16 lowercase letters, digits and single hyphens. Start with a letter."
                   required
                   placeholder="e.g. quant-research"
                   value={namespace}
-                  onChange={(e) => setNamespace(e.target.value)}
+                  onChange={(e) => setNamespace(e.target.value.toLowerCase())}
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="team-name">Display name</Label>
+                <Label htmlFor="team-name">Display name (optional)</Label>
                 <Input
                   id="team-name"
-                  required
                   placeholder="e.g. Quantitative Research"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
@@ -128,7 +131,7 @@ export function TeamsPage(): ReactElement {
                   Cancel
                 </Button>
                 <Button type="submit" disabled={createTeam.isPending}>
-                  {createTeam.isPending ? "Creating..." : "Create Team"}
+                  {createTeam.isPending ? "Creating..." : "Create team"}
                 </Button>
               </div>
             </form>
@@ -136,7 +139,14 @@ export function TeamsPage(): ReactElement {
         </Dialog>
       }
     >
-      {isLoading ? (
+      {isError ? (
+        <div role="alert">
+          Couldn’t load teams.{" "}
+          <Button disabled={isFetching} onClick={() => void refetch()}>
+            {isFetching ? "Loading…" : "Try again"}
+          </Button>
+        </div>
+      ) : isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           <Skeleton className="h-36 rounded-md" />
           <Skeleton className="h-36 rounded-md" />

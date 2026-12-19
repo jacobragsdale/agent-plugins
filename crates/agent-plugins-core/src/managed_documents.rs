@@ -30,19 +30,19 @@ pub fn app_names<'a>(adapter_ids: impl IntoIterator<Item = &'a str>) -> String {
         let name = crate::agent_profiles::TargetId::ALL
             .into_iter()
             .find(|target| target.as_str() == adapter_id)
-            .map_or("An agent app", |target| target.display_name());
+            .map_or("An agent", |target| target.display_name());
         if !names.contains(&name) {
             names.push(name);
         }
     }
     if names.is_empty() {
-        "An agent app".to_string()
+        "An agent".to_string()
     } else {
         names.join(" and ")
     }
 }
 
-/// A settings-file failure that names the app and the file and says what to do.
+/// A settings-file failure that names the agent and the file and says what to do.
 pub fn document_error<'a>(
     path: &Path,
     adapter_ids: impl IntoIterator<Item = &'a str>,

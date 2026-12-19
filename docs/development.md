@@ -20,6 +20,12 @@ Use stable Rust, Node 26 and pnpm 12. Follow the [portal build instructions](../
 
 The tracked pre-commit hook checks Rust formatting. The CI workflow covers the Rust workspace, portal, PostgreSQL integration tests and server image.
 
+### Windows marketplace links
+
+Cargo builds the windowless link launcher from `crates/agent-plugins-cli/windows_link.rs` and embeds it in the CLI. For signed releases, compile that file for the same Windows target with `rustc --edition=2021 -Copt-level=z -Clto -Cpanic=abort -Cstrip=symbols windows_link.rs -o agent-plugins-link.exe`, sign the launcher and set `AGENT_PLUGINS_SIGNED_LAUNCHER` to its absolute path before building and signing the CLI. Verify both signatures after setup.
+
+Setup registers the launcher for marketplace links. It starts the adjacent CLI without a console and passes exactly one URL to `handle-link`. Terminal commands keep their normal input and output. Portable setups outside the managed bin directory keep their own CLI registration.
+
 ### Keep builds small on shared hosts
 
 A full workspace build runs many `rustc` processes at once and can exhaust a shared machine's memory. Cap it, as CI does:
@@ -51,17 +57,17 @@ A debug build honours `AGENT_PLUGINS_QA_ROOT`, which relocates the home, config,
 AGENT_PLUGINS_QA_ROOT="$(mktemp -d)" CARGO_BUILD_JOBS=4 cargo run -p agent-plugins-cli --bin agent-plugins -- setup
 ```
 
-Use it whenever a change writes files: it is the only safe way to exercise install, restore, rollback, and reset without touching your own AI apps. To talk to a local server, a debug build takes `AGENT_PLUGINS_MARKETPLACE_URL`, and `AGENT_PLUGINS_DEV_USER` (with optional `AGENT_PLUGINS_DEV_GROUPS`) signs in with the development header that only a Development server trusts.
+Use it whenever a change writes files: it is the only safe way to exercise install, restore, rollback, and reset without touching your own AI agents. To talk to a local server, a debug build takes `AGENT_PLUGINS_MARKETPLACE_URL`, and `AGENT_PLUGINS_DEV_USER` (with optional `AGENT_PLUGINS_DEV_GROUPS`) signs in with the development header that only a Development server trusts.
 
 ## Add or change a target adapter
 
 An adapter is a pure planner. It may inspect a validated component and the detected profile; it may not write files, start processes, change the ledger, download anything, or swallow an error.
 
-1. Add the target and its pinned dialect (`<target>-<yyyy-mm>`) to `adapters.rs` and `agent_profiles.rs` in `agent-plugins-core`, and its detection to `agent_profiles.rs`. Detection is the configuration set: an installed app is configured, a removed one is dropped, and a probe that times out keeps the app as it was. Make detection conservative: leftover editor config from an uninstalled IDE is not an install. The one exception a person makes, keeping a package out of an app, lives in `choices.rs` and is applied before your adapter runs.
+1. Add the target and its pinned dialect (`<target>-<yyyy-mm>`) to `adapters.rs` and `agent_profiles.rs` in `agent-plugins-core`, and its detection to `agent_profiles.rs`. Detection is the configuration set: an installed agent is configured, a removed one is dropped, and a probe that times out keeps the agent as it was. Make detection conservative: leftover editor config from an uninstalled IDE is not an install. The one exception a person makes, keeping a package out of an agent, lives in `choices.rs` and is applied before your adapter runs.
 2. Return a capability result for every component kind: `native`, `losslessTranslation`, `lossyTranslation`, `unsupported`, or `blocked`. A lossy result lists each lost semantic; `unsupported` and `blocked` carry an actionable reason and are never collapsed into success. An unknown dialect may use only the shared `~/.agents/skills` folder.
-3. Emit desired resources and let the planner coalesce them. Every target except Claude Code shares one namespaced skill in `~/.agents/skills`. An MCP entry uses the app's own key, `type` values, and `${NAME}` spelling (`EnvSyntax` in `adapters.rs`); return `unsupported` with the plain reason for anything the app cannot express.
+3. Emit desired resources and let the planner coalesce them. Every target except Claude Code shares one namespaced skill in `~/.agents/skills`. An MCP entry uses the agent's own key, `type` values, and `${NAME}` spelling (`EnvSyntax` in `adapters.rs`); return `unsupported` with the plain reason for anything the agent cannot express.
 4. Add fixtures for the desired resources and for coalescing, plus transaction and drift coverage for every resource type you emit.
-5. Verify on the real client in a disposable home. Record the app version, the OS, the reload boundary, and whether the evidence is file-only or observed runtime discovery. A file on disk is not proof the app loaded it.
+5. Verify on the real client in a disposable home. Record the agent version, the OS, the reload boundary, and whether the evidence is file-only or observed runtime discovery. A file on disk is not proof the agent loaded it.
 
 Current MCP spellings:
 
@@ -127,4 +133,4 @@ For a REST change, update the [portal client](../website/src/api/client.ts) and 
 | A CI template or `publish-repo` behavior           | [docs/ci.md](ci.md)                           |
 | A server setting, policy value, or upgrade step    | [docs/rollout.md](rollout.md)                 |
 | A server endpoint                                  | `website/src/api/client.ts`                         |
-| A supported app, tier, or guardrail                | [README.md](../README.md)                     |
+| A supported agent, tier, or guardrail                | [README.md](../README.md)                     |

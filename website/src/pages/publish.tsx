@@ -1,608 +1,602 @@
+import { connectedAgents, agentList } from "#agent-choices.ts";
 import {
-  Badge,
   Button,
+  fieldErrors,
+  isApiError,
   Card,
   CardContent,
-  CardHeader,
-  CardTitle,
   Input,
   Label,
   NativeSelect,
   NativeSelectOption,
   Page,
-  PlusIcon,
+  Skeleton,
   Tabs,
+  TextLink,
   TabsContent,
   TabsList,
   TabsTrigger,
-  Textarea,
-  toast,
   UploadIcon,
-  XIcon,
+  toast,
 } from "@basis/ui";
-
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, ReactElement } from "react";
+import {
+  canManageNamespace,
+  keys,
+  publishPackageFiles,
+  useMe,
+  useCatalog,
+} from "#api/client.ts";
+import type { Visibility, Me } from "#api/client.ts";
+import { primaryDevice } from "#components/setup-banner.tsx";
+import { RefreshButton } from "#components/feedback.tsx";
 
-import { keys, publishPackageFiles, getAccess, useMe, useSaveAccess } from "#api/client.ts";
-import type { Visibility } from "#api/client.ts";
-
-const STARTER_SKILL_MD = `---
-name: my-skill
-description: Describe when an AI assistant should use this skill and what outcome it produces.
----
-
-# My Skill
-
-## When to use
-
-- Explain the situations where this skill applies.
-
-## Steps
-
-1. Inspect the inputs and confirm prerequisites.
-2. Follow the team checklist below.
-
-> [!TIP]
-> You can also attach \`references/\` and \`scripts/\` by uploading a folder or \`.zip\`.
-`;
-
-interface EnvVarRow {
-  name: string;
-  description: string;
-  helpUrl: string;
+function publishError(error: unknown): string {
+  if (isApiError(error)) {
+    const issues = [...fieldErrors(error.problem).values()].flat();
+    if (issues.length) return issues.join("\n");
+  }
+  return error instanceof Error
+    ? error.message
+    : "Couldn’t publish. Check the files and try again.";
 }
 
-async function submitPublishPayload(args: {
-  readonly tab: "skill" | "mcp";
-  readonly skillSource: "editor" | "upload";
-  readonly ns: string;
-  readonly packageId: string;
-  readonly displayName: string;
-  readonly description: string;
-  readonly tags: string;
-  readonly version: string;
-  readonly changelog: string;
-  readonly visibility: Visibility | "";
-  readonly skillMd: string;
-  readonly zipFile: File | null;
-  readonly folderFiles: readonly { readonly path: string; readonly content: File }[];
-  readonly mcpUrl: string;
-  readonly mcpAuth: "negotiate" | "entra" | "none";
-  readonly envRows: readonly EnvVarRow[];
-}): Promise<string | null> {
-  const base = {
-    changelog: args.changelog.trim() || undefined,
-    description: args.description.trim() || undefined,
-    name: args.displayName.trim() || undefined,
-    ns: args.ns,
-    packageId: args.packageId,
-    tags: args.tags.trim() || undefined,
-    version: args.version.trim() || undefined,
-    visibility: args.visibility || undefined,
-  };
-
-  if (args.tab === "skill") {
-    if (args.skillSource === "editor") {
-      await publishPackageFiles({ ...base, files: [{ content: args.skillMd, path: "SKILL.md" }] });
-      return null;
-    }
-    if (args.zipFile) {
-      await publishPackageFiles({ ...base, archive: args.zipFile });
-      return null;
-    }
-    if (args.folderFiles.length > 0) {
-      await publishPackageFiles({ ...base, files: args.folderFiles });
-      return null;
-    }
-    return "Choose a .zip archive or skill folder to upload.";
-  }
-
-  const cleanUrl = args.mcpUrl.trim();
-  const endpoint = URL.parse(cleanUrl);
-  if (
-    !endpoint ||
-    (endpoint.protocol !== "https:" &&
-      !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1"))
-  ) {
-    return "Remote MCP servers must use an https:// URL.";
-  }
-  const envConfig: Record<
-    string,
-    { required: boolean; secret: boolean; description?: string; helpUrl?: string }
-  > = {};
-  const headers: Record<string, string> = {};
-  for (const row of args.envRows) {
-    const k = row.name.trim();
-    if (!k) continue;
-    const entry: { required: boolean; secret: boolean; description?: string; helpUrl?: string } = {
-      required: true,
-      secret: true,
-    };
-    if (row.description.trim()) entry.description = row.description.trim();
-    if (row.helpUrl.trim()) entry.helpUrl = row.helpUrl.trim();
-    envConfig[k] = entry;
-    if (args.mcpAuth === "none" && Object.keys(headers).length === 0) {
-      headers["Authorization"] = `Bearer \${${k}}`;
+function AgentDraft({ me }: { readonly me: Me }): ReactElement {
+  const apps = connectedAgents(primaryDevice(me));
+  const app = agentList(apps, "disjunction") || "your AI agent";
+  const prompt =
+    "Help me turn the workflow we just finished into a reusable skill with agent-plugins. Check for existing plugins first. Draft and validate it locally, remove sensitive details, and show me the files and who would have access. Ask before uploading a preview and get my approval before publishing. If the team manages it in Git, prepare a pull request instead.";
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopied(true);
+    } catch {
+      toast.add({
+        title: "Clipboard unavailable. Select the prompt and copy it manually.",
+        type: "warning",
+      });
     }
   }
-  const serverDef: Record<string, unknown> = {
-    type: "streamable-http",
-    url: cleanUrl,
-  };
-  if (args.mcpAuth !== "none") serverDef["auth"] = args.mcpAuth;
-  if (Object.keys(headers).length > 0) serverDef["headers"] = headers;
-  if (Object.keys(envConfig).length > 0) serverDef["envMetadata"] = envConfig;
-
-  const mcpJson = JSON.stringify(
-    {
-      $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-      mcpServers: { [args.packageId]: serverDef },
-    },
-    null,
-    2,
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardContent>
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold">Turn a conversation into a skill</h2>
+            <p className="text-sm text-muted-foreground">
+              Paste this into the conversation in {app} where you worked through the task.
+            </p>
+            <blockquote className="rounded-lg border-l-2 border-primary bg-primary/5 p-4 text-sm leading-relaxed">
+              {prompt}
+            </blockquote>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={() => void copy()}>
+                {copied
+                  ? "Copy again"
+                  : apps.length === 1
+                    ? "Copy prompt for " + app
+                    : "Copy prompt"}
+              </Button>
+              <output className="text-sm text-success">
+                {copied ? `Copied. Paste into your conversation in ${app}.` : ""}
+              </output>
+              {!apps.length && (
+                <TextLink render={<Link to="/installed" />}>Connect an agent</TextLink>
+              )}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+      <section className="space-y-2 px-1 text-sm text-muted-foreground">
+        <h2 className="font-semibold text-foreground">Publishing from Git?</h2>
+        <p>
+          Update the source in a pull request. Team owners can connect a repository in Git &amp; CI.{" "}
+          <TextLink render={<Link to="/teams" />}>Manage teams</TextLink>
+        </p>
+      </section>
+    </div>
   );
-  await publishPackageFiles({
-    ...base,
-    files: [{ content: mcpJson, path: "mcp.json" }],
-    name: args.displayName.trim() || args.packageId,
-  });
-  return null;
+}
+
+const slug = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .slice(0, 64)
+    .replace(/^-|-$/gu, "");
+
+type Upload = { archive?: File; files?: { path: string; content: File }[]; suggestion: string };
+export function parseSelection(files: File[]): Upload {
+  const first = files[0];
+  if (!first) throw new Error("Choose a file or folder.");
+  const folder = first.webkitRelativePath?.split("/")[0];
+  if (!folder && files.length === 1 && /\.zip$/iu.test(first.name))
+    return { archive: first, suggestion: slug(first.name.slice(0, -4)) };
+  const entries = files.map((content) => ({
+    path: content.webkitRelativePath?.split("/").slice(1).join("/") || content.name,
+    content,
+  }));
+  if (!folder && files.length === 1 && /\.json$/iu.test(first.name))
+    return { files: entries, suggestion: slug(first.name.slice(0, -5)) };
+  if (!entries.some((entry) => ["SKILL.md", "agent-plugins.json"].includes(entry.path)))
+    throw new Error(
+      "Choose a folder containing SKILL.md or agent-plugins.json, an MCP JSON file, or a ZIP archive.",
+    );
+  if (
+    entries.some((entry) => /(^|\/)(\.git|\.env(?:\.[^/]*)?|node_modules)(\/|$)/iu.test(entry.path))
+  )
+    throw new Error(
+      "This folder contains local settings, source history or dependencies. Choose a clean plugin folder.",
+    );
+  return { files: entries, suggestion: slug(folder || "") };
+}
+
+function DirectPublish({
+  me,
+  remote,
+}: {
+  readonly me: Me;
+  readonly remote: boolean;
+}): ReactElement {
+  const prefix = remote ? "remote" : "pub";
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const catalog = useCatalog();
+  const namespaces = me.namespaces;
+  const [ns, setNs] = useState(
+    namespaces.includes(me.namespace) ? me.namespace : (namespaces[0] ?? ""),
+  );
+  const [upload, setUpload] = useState<Upload | null>(null);
+  const [pluginId, setPluginId] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [visibility, setVisibility] = useState<Visibility | "">("");
+  const [auth, setAuth] = useState("negotiate");
+  const file = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
+  const id = pluginId.trim().toLowerCase();
+  const canManageNs = canManageNamespace(me, ns);
+  const existing = catalog.data?.packages.find((pkg) => pkg.id === `${ns}/${id}`);
+  function select(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    if (!files.length) return;
+    e.target.value = "";
+    setError("");
+    try {
+      const next = parseSelection(files);
+      setUpload(next);
+      setPluginId(next.suggestion);
+    } catch (err) {
+      setUpload(null);
+      setError(err instanceof Error ? err.message : "Couldn’t read the selection.");
+    }
+  }
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (submitting) return;
+    const data = new FormData(e.currentTarget);
+    const value = (key: string) => {
+      const field = data.get(key);
+      return typeof field === "string" ? field.trim() : "";
+    };
+    setError("");
+    let source: Pick<Parameters<typeof publishPackageFiles>[0], "archive" | "files">;
+    if (remote) {
+      const endpoint = URL.parse(value("url"));
+      if (!endpoint || endpoint.protocol !== "https:" || endpoint.password || endpoint.username) {
+        setError("Use an HTTPS endpoint without credentials.");
+        return;
+      }
+      const server: Record<string, unknown> = { type: "streamable-http", url: endpoint.href };
+      if (auth === "key") {
+        const variable = value("variable");
+        server["headers"] = { Authorization: "Bearer ${" + variable + "}" };
+        server["envMetadata"] = {
+          [variable]: {
+            secret: true,
+            required: true,
+            description: value("hint") || "API key",
+            helpUrl: value("help") || undefined,
+          },
+        };
+      } else if (auth !== "none") server["auth"] = auth;
+      source = {
+        files: [
+          {
+            path: "mcp.json",
+            content: JSON.stringify(
+              {
+                $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+                mcpServers: { [id]: server },
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    } else if (upload) {
+      source = upload;
+    } else {
+      setError("Choose your plugin files first.");
+      return;
+    }
+    setSubmitting(true);
+    const groups =
+      canManageNs && visibility === "private"
+        ? value("groups")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const payload = {
+      ...source,
+      ns,
+      packageId: id,
+      name: value("name") || (remote ? id : undefined),
+      description: value("description") || undefined,
+      tags: value("tags") || undefined,
+      version: value("version") || undefined,
+      changelog: value("changelog") || undefined,
+      visibility: visibility || undefined,
+      groups: groups.length ? groups : undefined,
+    };
+    let result;
+    try {
+      result = await publishPackageFiles(payload);
+    } catch (err) {
+      setError(publishError(err));
+      setSubmitting(false);
+      return;
+    }
+    await Promise.all(
+      [
+        keys.catalog,
+        keys.pkg(ns, id),
+        keys.access(ns, id),
+        keys.recommendations,
+        keys.admin,
+        ["search"],
+      ].map((queryKey) => qc.invalidateQueries({ queryKey })),
+    );
+    const pending = result.waitingForPublicReview || result.approval === "pending";
+    toast.add({
+      title: `${pending ? "Submitted for review" : "Published"} ${ns}/${id} ${result.version ?? ""}`,
+      type: pending ? "warning" : "success",
+    });
+    for (const warning of result.warnings ?? []) toast.add({ title: warning, type: "warning" });
+    void navigate({
+      params: { ns, pkg: id },
+      to: "/p/$ns/$pkg",
+    });
+    setSubmitting(false);
+  }
+  if (!ns)
+    return (
+      <p role="alert">
+        You need publishing access. Ask a <Link to="/teams">team owner</Link> for the publisher
+        role.
+      </p>
+    );
+  return (
+    <form onSubmit={submit}>
+      <fieldset disabled={submitting} className="min-w-0 space-y-4">
+        <Card>
+          <CardContent>
+            <div className="space-y-4">
+              {remote ? (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label htmlFor={`${prefix}-url`} className="space-y-1.5 text-sm font-medium">
+                    MCP endpoint
+                    <Input
+                      id={`${prefix}-url`}
+                      name="url"
+                      type="url"
+                      required
+                      placeholder="https://mcp.contoso.test/tools"
+                    />
+                  </label>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="auth">Authentication</Label>
+                    <NativeSelect id="auth" value={auth} onChange={(e) => setAuth(e.target.value)}>
+                      <NativeSelectOption value="negotiate">Windows SSO</NativeSelectOption>
+                      <NativeSelectOption value="entra">Entra ID</NativeSelectOption>
+                      <NativeSelectOption value="key">Bearer token</NativeSelectOption>
+                      <NativeSelectOption value="none">None</NativeSelectOption>
+                    </NativeSelect>
+                  </div>
+                  {auth === "key" && (
+                    <>
+                      <p className="text-sm text-muted-foreground sm:col-span-2">
+                        Enter the variable name only. Each user supplies their own token during
+                        installation.
+                      </p>
+                      <label htmlFor={`${prefix}-variable`} className="text-sm">
+                        Variable name
+                        <Input
+                          id={`${prefix}-variable`}
+                          name="variable"
+                          required
+                          pattern="[A-Z_][A-Z0-9_]*"
+                          placeholder="SERVICE_TOKEN"
+                        />
+                      </label>
+                      <label htmlFor={`${prefix}-hint`} className="text-sm">
+                        Prompt for users
+                        <Input id={`${prefix}-hint`} name="hint" placeholder="API key" />
+                      </label>
+                      <label htmlFor={`${prefix}-help`} className="text-sm sm:col-span-2">
+                        Link to get a key (optional)
+                        <Input
+                          id={`${prefix}-help`}
+                          type="url"
+                          name="help"
+                          pattern="https://.+"
+                          placeholder="https://…"
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <h2 className="font-semibold">Choose an existing plugin</h2>
+                    <p className="text-sm text-muted-foreground">
+                      Choose a skill folder to keep scripts and references together, or select
+                      SKILL.md, an MCP JSON file or a ZIP.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      hidden
+                      type="file"
+                      ref={folder}
+                      {...{ webkitdirectory: "" }}
+                      onChange={select}
+                      aria-label="Plugin folder"
+                    />
+                    <input
+                      hidden
+                      type="file"
+                      ref={file}
+                      accept=".md,.json,.zip"
+                      onChange={select}
+                      aria-label="Plugin file"
+                    />
+                    <Button variant="outline" type="button" onClick={() => folder.current?.click()}>
+                      <UploadIcon data-icon="inline-start" />
+                      Choose folder
+                    </Button>
+                    <Button variant="outline" type="button" onClick={() => file.current?.click()}>
+                      Choose file
+                    </Button>
+                  </div>
+                  {upload && (
+                    <div
+                      aria-live="polite"
+                      className="space-y-1 rounded-md bg-muted/50 p-3 text-sm"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="wrap-anywhere">
+                          {upload.archive?.name ??
+                            `${upload.files?.length} file${upload.files?.length === 1 ? "" : "s"} selected`}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setUpload(null);
+                            setPluginId("");
+                            setError("");
+                          }}
+                        >
+                          Clear
+                        </Button>
+                      </div>
+                      <ul className="max-h-36 overflow-y-auto text-xs text-muted-foreground">
+                        {upload.files?.map((f) => (
+                          <li key={f.path} className="wrap-anywhere">
+                            {f.path}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="grid gap-4 border-t pt-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${prefix}-ns`}>Publish as</Label>
+                  <NativeSelect
+                    id={`${prefix}-ns`}
+                    value={ns}
+                    onChange={(e) => setNs(e.target.value)}
+                  >
+                    {namespaces.map((n) => (
+                      <NativeSelectOption key={n} value={n}>
+                        {n === me.namespace ? `${n} (personal)` : n}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${prefix}-id`}>Plugin ID</Label>
+                  <Input
+                    id={`${prefix}-id`}
+                    required
+                    maxLength={64}
+                    pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                    title="Use lowercase letters, numbers and single hyphens."
+                    value={pluginId}
+                    placeholder="release-checklist"
+                    onChange={(e) => setPluginId(e.target.value.toLowerCase())}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${prefix}-vis`}>Who can use it?</Label>
+                  <NativeSelect
+                    id={`${prefix}-vis`}
+                    disabled={catalog.isLoading}
+                    value={visibility}
+                    onChange={(e) =>
+                      setVisibility(
+                        e.target.value === "private" ||
+                          e.target.value === "public" ||
+                          e.target.value === "inherit"
+                          ? e.target.value
+                          : "",
+                      )
+                    }
+                  >
+                    <NativeSelectOption value="">
+                      {catalog.isLoading
+                        ? "Loading access…"
+                        : existing
+                          ? "Keep current access"
+                          : "Use publisher default"}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="private">
+                      {ns === me.namespace ? "Private" : "Team and invited groups"}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="public">Everyone at the company</NativeSelectOption>
+                    {existing && (
+                      <NativeSelectOption value="inherit">Use publisher default</NativeSelectOption>
+                    )}
+                  </NativeSelect>
+                </div>
+                <label htmlFor={`${prefix}-changelog`} className="space-y-1.5 text-sm font-medium">
+                  Release notes (optional)
+                  <Input id={`${prefix}-changelog`} name="changelog" placeholder="What changed?" />
+                </label>
+                {canManageNs && visibility === "private" && (
+                  <label htmlFor={`${prefix}-groups`} className="text-sm sm:col-span-2">
+                    Additional security groups (comma-separated)
+                    {ns === me.namespace && (
+                      <span className="block text-muted-foreground">
+                        Sharing a personal plugin requires a complete discovery.yaml listing.
+                      </span>
+                    )}
+                    <Input
+                      id={`${prefix}-groups`}
+                      name="groups"
+                      placeholder="Existing grants stay in place"
+                    />
+                  </label>
+                )}
+              </div>
+              <details>
+                <summary className="cursor-pointer text-sm font-medium">
+                  Listing details and version (optional)
+                </summary>
+                <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+                  <label htmlFor={`${prefix}-name`}>
+                    Display name
+                    <Input id={`${prefix}-name`} name="name" />
+                  </label>
+                  <label htmlFor={`${prefix}-tags`}>
+                    Tags (comma-separated)
+                    <Input id={`${prefix}-tags`} name="tags" />
+                  </label>
+                  <label htmlFor={`${prefix}-description`}>
+                    Short description
+                    <Input id={`${prefix}-description`} name="description" />
+                  </label>
+                  <label htmlFor={`${prefix}-version`}>
+                    Version
+                    <Input id={`${prefix}-version`} name="version" placeholder="Automatic" />
+                  </label>
+                </div>
+              </details>
+            </div>
+          </CardContent>
+        </Card>
+        {error && (
+          <p role="alert" className="text-sm whitespace-pre-line text-destructive wrap-anywhere">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1 text-sm text-muted-foreground wrap-anywhere">
+            {existing ? (
+              <Link to="/p/$ns/$pkg" params={{ ns, pkg: id }}>
+                {existing.name} · v{existing.version}
+              </Link>
+            ) : id ? (
+              `${ns}/${id}`
+            ) : (
+              ""
+            )}
+          </div>
+          <Button
+            type="submit"
+            className="min-w-44"
+            disabled={catalog.isLoading || submitting || (!remote && !upload)}
+          >
+            {submitting
+              ? "Publishing…"
+              : existing
+                ? "Publish new version"
+                : remote
+                  ? "Publish MCP server"
+                  : "Publish plugin"}
+          </Button>
+        </div>
+      </fieldset>
+    </form>
+  );
 }
 
 export function PublishPage(): ReactElement {
-  const { data: me } = useMe();
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-
-  const namespaces = me?.namespaces ?? (me?.namespace ? [me.namespace] : ["official"]);
-  const [ns, setNs] = useState("");
-  const activeNs = ns || namespaces[0] || "official";
-
-  const [tab, setTab] = useState<"skill" | "mcp">("skill");
-  const [packageId, setPackageId] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [description, setDescription] = useState("");
-  const [tags, setTags] = useState("");
-  const [version, setVersion] = useState("");
-  const [changelog, setChangelog] = useState("");
-
-  // RBAC
-  const [visibility, setVisibility] = useState<Visibility | "">("");
-  const [groups, setGroups] = useState<string[]>([]);
-  const [groupDraft, setGroupDraft] = useState("");
-
-  // Skill authoring vs upload
-  const [skillSource, setSkillSource] = useState<"editor" | "upload">("editor");
-  const [skillMd, setSkillMd] = useState(STARTER_SKILL_MD);
-  const [zipFile, setZipFile] = useState<File | null>(null);
-  const [folderFiles, setFolderFiles] = useState<{ path: string; content: File }[]>([]);
-
-  // Remote MCP
-  const [mcpUrl, setMcpUrl] = useState("https://");
-  const [mcpAuth, setMcpAuth] = useState<"negotiate" | "entra" | "none">("negotiate");
-  const [envRows, setEnvRows] = useState<EnvVarRow[]>([]);
-
-  const [submitting, setSubmitting] = useState(false);
-  const cleanId = packageId.trim().toLowerCase();
-  const saveAccess = useSaveAccess(activeNs, cleanId);
-
-  const addGroup = () => {
-    const clean = groupDraft.trim();
-    if (clean && !groups.includes(clean)) setGroups([...groups, clean]);
-    setGroupDraft("");
-  };
-
-  const onFilePick = (e: ChangeEvent<HTMLInputElement>) => {
-    const picked = Array.from(e.target.files ?? []);
-    if (picked.length === 0) return;
-    if (picked.length === 1 && picked[0]?.name.toLowerCase().endsWith(".zip")) {
-      setZipFile(picked[0]);
-      setFolderFiles([]);
-    } else {
-      setZipFile(null);
-      setFolderFiles(
-        picked.map((f) => {
-          const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-          const parts = rel.split("/");
-          const stripped = parts.length > 1 ? parts.slice(1).join("/") : rel;
-          return { content: f, path: stripped };
-        }),
-      );
-    }
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!cleanId) {
-      toast.add({
-        title: "Package ID is required (lowercase letters, digits, hyphens).",
-        type: "destructive",
-      });
-      return;
-    }
-
-    setSubmitting(true);
-    const requestedGroups = [...groups, groupDraft.trim()].filter(Boolean);
-    const shouldSaveGroups = visibility === "private" && requestedGroups.length > 0;
-    let sharingFailed = false;
-    let validationError: string | null = null;
-    let failedMessage: string | null = null;
-    try {
-      validationError = await submitPublishPayload({
-        changelog,
-        description,
-        displayName,
-        envRows,
-        folderFiles,
-        mcpAuth,
-        mcpUrl,
-        ns: activeNs,
-        packageId: cleanId,
-        skillMd,
-        skillSource,
-        tab,
-        tags,
-        version,
-        visibility,
-        zipFile,
-      });
-      if (validationError === null) {
-        if (shouldSaveGroups) {
-          // The access endpoint replaces the whole list, including users and teams.
-          try {
-            const rule = await getAccess(activeNs, cleanId);
-            await saveAccess.mutateAsync({
-              visibility,
-              groups: [...new Set([...rule.groups, ...requestedGroups])],
-              teams: rule.teams.map((team) => team.namespace),
-              users: rule.users.map((user) => user.account),
-            });
-          } catch {
-            sharingFailed = true;
-          }
-        }
-        await Promise.all([
-          qc.invalidateQueries({ queryKey: keys.catalog }),
-          qc.invalidateQueries({ queryKey: keys.pkg(activeNs, cleanId) }),
-          qc.invalidateQueries({ queryKey: keys.access(activeNs, cleanId) }),
-        ]);
-      }
-    } catch (error) {
-      failedMessage = error instanceof Error ? error.message : "Publish failed.";
-    }
-    setSubmitting(false);
-
-    if (validationError !== null) {
-      toast.add({ title: validationError, type: "destructive" });
-      return;
-    }
-    if (failedMessage !== null) {
-      toast.add({ title: failedMessage, type: "destructive" });
-      return;
-    }
-    if (sharingFailed) {
-      toast.add({
-        title:
-          "Plugin published, but group access couldn’t be saved. Open About this plugin to review access.",
-        type: "destructive",
-      });
-    } else {
-      toast.add({ title: `Published ${activeNs}/${cleanId}`, type: "success" });
-    }
-    void navigate({ params: { ns: activeNs, pkg: cleanId }, to: "/p/$ns/$pkg" });
-  };
-
+  const me = useMe();
+  const [tab, setTab] = useState("agent");
+  const agents = connectedAgents(primaryDevice(me.data));
   return (
-    <Page title="Publish a plugin" description="Share a skill or connect a tool for your team.">
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as "skill" | "mcp")}>
-          <TabsList>
-            <TabsTrigger value="skill">Skill</TabsTrigger>
-            <TabsTrigger value="mcp">MCP server</TabsTrigger>
-          </TabsList>
-
-          {/* Shared Identity & RBAC card */}
-          <Card className="mt-4">
-            <CardHeader>
-              <CardTitle className="text-base">About your plugin</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-ns">Publish as</Label>
-                <NativeSelect id="pub-ns" value={activeNs} onChange={(e) => setNs(e.target.value)}>
-                  {namespaces.map((n) => (
-                    <NativeSelectOption key={n} value={n}>
-                      {n}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-id">Plugin ID</Label>
-                <Input
-                  id="pub-id"
-                  required
-                  placeholder={tab === "skill" ? "e.g. sql-migration-review" : "e.g. jira-remote"}
-                  value={packageId}
-                  onChange={(e) => setPackageId(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-name">Display name</Label>
-                <Input
-                  id="pub-name"
-                  placeholder={
-                    tab === "skill" ? "e.g. SQL Migration Review" : "e.g. Jira Cloud (SSO)"
-                  }
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-tags">Tags (comma-separated)</Label>
-                <Input
-                  id="pub-tags"
-                  placeholder="e.g. sql, database, review"
-                  value={tags}
-                  onChange={(e) => setTags(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5 md:col-span-2">
-                <Label htmlFor="pub-desc">Short description</Label>
-                <Input
-                  id="pub-desc"
-                  placeholder="One sentence explaining what this helps employees do."
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-vis">Who can use this?</Label>
-                <NativeSelect
-                  id="pub-vis"
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value as Visibility | "")}
-                >
-                  <NativeSelectOption value="">
-                    Keep current access (team default for new plugins)
-                  </NativeSelectOption>
-                  <NativeSelectOption value="public">
-                    Public (everyone at company)
-                  </NativeSelectOption>
-                  <NativeSelectOption value="private">Role-restricted (private)</NativeSelectOption>
-                  <NativeSelectOption value="inherit">Inherit from team default</NativeSelectOption>
-                </NativeSelect>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="pub-ver">Version (optional — auto-bumps if blank)</Label>
-                <Input
-                  id="pub-ver"
-                  placeholder="e.g. 1.0.0"
-                  value={version}
-                  onChange={(e) => setVersion(e.target.value)}
-                />
-              </div>
-              {visibility === "private" && (
-                <div className="space-y-1.5 md:col-span-2">
-                  <Label htmlFor="pub-group">Add security groups to existing access</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="pub-group"
-                      placeholder="e.g. SG-Research-Analysts"
-                      value={groupDraft}
-                      onChange={(e) => setGroupDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          addGroup();
-                        }
-                      }}
-                    />
-                    <Button type="button" variant="outline" onClick={addGroup}>
-                      Add Group
-                    </Button>
-                  </div>
-                  {groups.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {groups.map((g) => (
-                        <Badge key={g} variant="secondary" className="gap-1 font-mono">
-                          {g}
-                          <button
-                            type="button"
-                            aria-label={`Remove ${g}`}
-                            onClick={() => setGroups(groups.filter((x) => x !== g))}
-                          >
-                            <XIcon className="size-3" />
-                          </button>
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Skill Tab Content */}
-          <TabsContent value="skill" className="mt-4 space-y-4">
-            <Card>
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between space-y-0">
-                <CardTitle className="text-base">Skill content</CardTitle>
-                <div className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={skillSource === "editor" ? "secondary" : "ghost"}
-                    onClick={() => setSkillSource("editor")}
-                  >
-                    Write
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={skillSource === "upload" ? "secondary" : "ghost"}
-                    onClick={() => setSkillSource("upload")}
-                  >
-                    Upload files
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {skillSource === "editor" ? (
-                  <div className="space-y-2">
-                    <Label htmlFor="instructions">Skill instructions (Markdown)</Label>
-                    <Textarea
-                      id="instructions"
-                      value={skillMd}
-                      rows={14}
-                      onChange={(event) => setSkillMd(event.target.value)}
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-3 rounded-md border border-dashed border-border p-6 text-center">
-                    <UploadIcon className="mx-auto size-6 text-muted-foreground" />
-                    <p className="text-sm text-muted-foreground">
-                      Select a <code className="font-mono">.zip</code> package or multiple files
-                      including <code className="font-mono">SKILL.md</code>.
-                    </p>
-                    <input
-                      type="file"
-                      multiple
-                      accept=".zip,.md,.py,.sh,.ps1,.sql,.json,.yaml,.yml,.txt,.png,.jpg"
-                      onChange={onFilePick}
-                      aria-label="Choose skill files"
-                      className="mx-auto block max-w-full text-xs"
-                    />
-                    {zipFile && (
-                      <Badge variant="info">
-                        Archive: {zipFile.name} ({(zipFile.size / 1024).toFixed(1)} KB)
-                      </Badge>
-                    )}
-                    {folderFiles.length > 0 && (
-                      <Badge variant="info">{folderFiles.length} file(s) selected</Badge>
-                    )}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* Remote MCP Server Tab Content */}
-          <TabsContent value="mcp" className="mt-4 space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Remote HTTPS MCP Endpoint</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid gap-4 md:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mcp-url">Streamable HTTP Endpoint URL</Label>
-                    <Input
-                      id="mcp-url"
-                      placeholder="https://mcp.contoso.internal/jira"
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mcp-auth">Authentication Mode</Label>
-                    <NativeSelect
-                      id="mcp-auth"
-                      value={mcpAuth}
-                      onChange={(e) => setMcpAuth(e.target.value as "negotiate" | "entra" | "none")}
-                    >
-                      <NativeSelectOption value="negotiate">
-                        Windows SSO (Negotiate)
-                      </NativeSelectOption>
-                      <NativeSelectOption value="entra">Entra ID (OAuth)</NativeSelectOption>
-                      <NativeSelectOption value="none">
-                        User API Key / Header Variable
-                      </NativeSelectOption>
-                    </NativeSelect>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label>User Environment Variables (optional)</Label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        setEnvRows([...envRows, { description: "", helpUrl: "", name: "" }])
-                      }
-                    >
-                      <PlusIcon aria-hidden="true" data-icon="inline-start" />
-                      Add Variable
-                    </Button>
-                  </div>
-                  {envRows.map((row, idx) => (
-                    <div key={idx} className="grid gap-2 md:grid-cols-[180px_1fr_1fr_auto]">
-                      <Input
-                        placeholder="WAREHOUSE_TOKEN"
-                        value={row.name}
-                        onChange={(e) => {
-                          const next = [...envRows];
-                          next[idx] = { ...row, name: e.target.value };
-                          setEnvRows(next);
-                        }}
-                      />
-                      <Input
-                        placeholder="Short description for users"
-                        value={row.description}
-                        onChange={(e) => {
-                          const next = [...envRows];
-                          next[idx] = { ...row, description: e.target.value };
-                          setEnvRows(next);
-                        }}
-                      />
-                      <Input
-                        placeholder="Help URL (https://...)"
-                        value={row.helpUrl}
-                        onChange={(e) => {
-                          const next = [...envRows];
-                          next[idx] = { ...row, helpUrl: e.target.value };
-                          setEnvRows(next);
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`Remove variable ${idx + 1}`}
-                        onClick={() => setEnvRows(envRows.filter((_, i) => i !== idx))}
-                      >
-                        <XIcon className="size-4" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
-
-        <div className="flex items-center justify-between gap-4">
-          <Input
-            className="max-w-md"
-            aria-label="What changed"
-            placeholder="Optional changelog note for this version..."
-            value={changelog}
-            onChange={(e) => setChangelog(e.target.value)}
-          />
-          <Button type="submit" disabled={submitting}>
-            {submitting
-              ? "Publishing..."
-              : tab === "skill"
-                ? "Publish Skill"
-                : "Publish MCP Server"}
-          </Button>
-        </div>
-      </form>
-    </Page>
+    <div className="mx-auto max-w-3xl">
+      <Page
+        title="Publish a plugin"
+        description="Start with a conversation or share something you’ve already built."
+      >
+        {me.isLoading ? (
+          <Skeleton className="h-52" />
+        ) : !me.data ? (
+          <div role="alert">
+            Couldn’t check your publishing access.
+            <RefreshButton checks={{ account: me.refetch }} />
+          </div>
+        ) : (
+          <Tabs
+            value={tab}
+            onValueChange={(v) => {
+              if (v) setTab(v);
+            }}
+          >
+            <TabsList className="h-auto max-w-full flex-wrap justify-start">
+              <TabsTrigger value="agent">
+                {agents.length === 1 ? "Ask " + agentList(agents) : "Ask your agent"}
+              </TabsTrigger>
+              <TabsTrigger value="upload">Upload files</TabsTrigger>
+              <TabsTrigger value="remote">Connect MCP server</TabsTrigger>
+            </TabsList>
+            <div className="mt-4">
+              <TabsContent value="agent">
+                <AgentDraft me={me.data} />
+              </TabsContent>
+              <TabsContent value="upload" keepMounted>
+                <DirectPublish me={me.data} remote={false} />
+              </TabsContent>
+              <TabsContent value="remote" keepMounted>
+                <DirectPublish me={me.data} remote />
+              </TabsContent>
+            </div>
+          </Tabs>
+        )}
+      </Page>
+    </div>
   );
 }

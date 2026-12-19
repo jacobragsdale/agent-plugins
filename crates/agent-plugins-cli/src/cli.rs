@@ -1,82 +1,98 @@
 //! The command line, as clap reads it.
 
+use crate::cli_meta;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
-
-const AFTER_HELP: &str = "\
-Setup & discovery: setup, whoami, search, show, list, agents, doctor
-Install & runtime: install, update, uninstall, sync, export, config, mcp, mcp-bridge,
-  mcp-marketplace, handle-link
-Authoring & CI: validate, publish, publish-repo
-
---json prints one envelope on stdout: {\"ok\":true,\"data\":...} or
-{\"ok\":false,\"error\":{\"code\",\"message\",\"hint\",\"details\"}}.
-Exit status: 0 ok, 1 internal, 2 usage, 3 approval required, 4 not found,
-5 offline, 6 conflict, 7 auth, 8 validation.
-
-Environment: AGENT_PLUGINS_TOKEN signs in with a scoped token (ap_pub_..., ap_read_...)
-or an OIDC JWT; AGENT_PLUGINS_MARKETPLACE_URL names the marketplace.";
 
 #[derive(Debug, Parser)]
 #[command(
     name = "agent-plugins",
     version,
     about = "Find, install, and publish skills, MCP servers, and bundles from the company marketplace.",
-    after_help = AFTER_HELP
+    after_help = cli_meta::ROOT_AFTER_HELP
 )]
 pub struct Cli {
     /// Print one JSON envelope on stdout instead of words.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Select specific dot-separated fields in --json output (comma-separated, e.g. valid,packages.packageId).
+    #[arg(long, global = true, value_delimiter = ',', value_name = "FIELDS")]
+    pub fields: Vec<String>,
+    /// Override the marketplace request deadline in seconds.
+    #[arg(long, global = true, value_name = "SECS")]
+    pub timeout: Option<u64>,
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Guided setup wizard: connect your detected AI apps to the marketplace.
+    /// Guided setup wizard: connect your detected AI agents to the marketplace.
+    #[command(after_help = cli_meta::HELP_SETUP)]
     Setup(SetupArgs),
     /// Handle an agent-plugins:// link from the web portal.
+    #[command(after_help = cli_meta::HELP_HANDLE_LINK)]
     HandleLink(HandleLinkArgs),
-    /// Run the 3-tool marketplace MCP server over stdio (AI apps start this).
+    /// Run the 3-tool marketplace MCP server over stdio (AI agents start this).
     McpMarketplace,
 
     /// Who the marketplace thinks you are, and how this computer signs in.
+    #[command(after_help = cli_meta::HELP_WHOAMI)]
     Whoami,
     /// Search the marketplace catalog.
+    #[command(after_help = cli_meta::HELP_SEARCH)]
     Search(SearchArgs),
     /// A package or bundle in detail: components, SKILL.md, MCP servers, and compatibility.
+    #[command(after_help = cli_meta::HELP_SHOW)]
     Show(ShowArgs),
     /// What is installed on this computer.
+    #[command(after_help = cli_meta::HELP_LIST)]
     List(ListArgs),
-    /// The AI apps on this computer and whether Agent Plugins configures them.
+    /// The AI agents on this computer and whether Agent Plugins configures them.
+    #[command(after_help = cli_meta::HELP_AGENTS)]
     Agents,
-    /// Check PATH, optional uv availability, and detected AI apps.
+    /// Check PATH, optional uv availability, and detected AI agents.
+    #[command(after_help = cli_meta::HELP_DOCTOR)]
     Doctor(DoctorArgs),
 
-    /// Install a package, one of its skills, or a bundle into every detected AI app.
+    /// Install a package, one of its skills, or a bundle into every detected AI agent.
+    #[command(after_help = cli_meta::HELP_INSTALL)]
     Install(InstallArgs),
     /// Write a package or bundle out for a container or custom agent runtime.
+    #[command(after_help = cli_meta::HELP_EXPORT)]
     Export(ExportArgs),
     /// Update installed packages to the marketplace's current versions.
+    #[command(after_help = cli_meta::HELP_UPDATE)]
     Update(UpdateArgs),
-    /// Remove a package, or one of its components, from every app.
+    /// Remove a package, or one of its components, from every agent.
+    #[command(after_help = cli_meta::HELP_UNINSTALL)]
     Uninstall(UninstallArgs),
     /// Fetch the catalog and bring every installed package in line with it.
+    #[command(after_help = cli_meta::HELP_SYNC)]
     Sync,
-    /// Local settings: when skills run, and which apps get an MCP server.
+    /// Local settings: skill invocation, agent targets, proactive suggestions, and declined packages.
     Config(ConfigArgs),
     /// MCP server variables and connection tests.
     Mcp(McpArgs),
-    /// Run an installed MCP server for an AI app over stdio (apps start this).
+    /// Run an installed MCP server for an AI agent over stdio (agents start this).
     McpBridge(BridgeArgs),
 
-    /// Check a package (or with --repo, a repository) the way the marketplace will.
+    /// Authoring helpers: scaffold starter files, read the offline schema, and inspect taxonomy.
+    Author(AuthorArgs),
+    /// Test how a draft listing matches example prompts offline or against your visible catalog.
+    Discovery(DiscoveryArgs),
+    /// Check a package (or with --repo, a repository) offline the way the marketplace will.
+    #[command(after_help = cli_meta::HELP_VALIDATE)]
     Validate(ValidateArgs),
     /// Publish a skill, skill pack, MCP document, or source tree as a new version.
+    #[command(after_help = cli_meta::HELP_PUBLISH)]
     Publish(PublishArgs),
     /// Publish every changed package of a repository (for CI on the main branch).
+    #[command(after_help = cli_meta::HELP_PUBLISH_REPO)]
     PublishRepo(PublishRepoArgs),
+    /// Check the recorded status of a server-issued publish plan after a timeout or retry.
+    #[command(after_help = cli_meta::HELP_PUBLISH_STATUS)]
+    PublishStatus(PublishStatusArgs),
 
     /// Take this program's folder off the user PATH (the uninstaller runs it).
     #[command(hide = true)]
@@ -85,10 +101,10 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
-    /// Connect apps without opening the browser wizard.
+    /// Connect agents without opening the browser wizard.
     #[arg(long)]
     pub non_interactive: bool,
-    /// Specific AI apps to connect when running with --non-interactive.
+    /// Specific AI agents to connect when running with --non-interactive.
     #[arg(long, value_delimiter = ',')]
     pub apps: Vec<String>,
     /// Local port for the one-shot browser wizard (0 picks an ephemeral port).
@@ -175,11 +191,11 @@ pub struct InstallArgs {
     /// Back up and replace files or settings Agent Plugins didn't install.
     #[arg(long)]
     pub replace: bool,
-    /// Configure MCP servers only for these apps (by id, such as claude-desktop).
-    #[arg(long = "target", value_name = "APP", num_args = 1..)]
+    /// Configure MCP servers only for these agents (by id, such as claude-desktop).
+    #[arg(long = "target", value_name = "AGENT", num_args = 1..)]
     pub targets: Vec<String>,
-    /// Keep MCP servers out of these apps.
-    #[arg(long = "exclude-app", value_name = "APP", num_args = 1..)]
+    /// Keep MCP servers out of these agents.
+    #[arg(long = "exclude-app", value_name = "AGENT", num_args = 1..)]
     pub exclude_apps: Vec<String>,
 }
 
@@ -237,29 +253,57 @@ pub struct ConfigArgs {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Whether a package's skills run on their own or only when asked by name.
-    #[command(group(ArgGroup::new("mode").required(true).args(["manual", "auto"])))]
+    #[command(
+        group(ArgGroup::new("mode").required(true).args(["manual", "auto"])),
+        after_help = cli_meta::HELP_CONFIG_INVOCATION
+    )]
     Invocation {
         /// <ns>/<package>[/<skill>]
         target: String,
-        /// Only when asked for by name.
+        /// Only when asked for by name (default for new installs).
         #[arg(long)]
         manual: bool,
-        /// Whenever the app judges it useful.
+        /// Whenever the agent judges it useful.
         #[arg(long)]
         auto: bool,
     },
-    /// Which apps get a package's MCP servers.
-    #[command(group(ArgGroup::new("change").required(true).multiple(true).args(["exclude", "include"])))]
+    /// Which agents get a package's MCP servers.
+    #[command(
+        group(ArgGroup::new("change").required(true).multiple(true).args(["exclude", "include"])),
+        after_help = cli_meta::HELP_CONFIG_APPS
+    )]
     Apps {
         /// <ns>/<package>[/<server>]
         target: String,
-        #[arg(long, value_name = "APP", num_args = 1..)]
+        #[arg(long, value_name = "AGENT", num_args = 1..)]
         exclude: Vec<String>,
-        #[arg(long, value_name = "APP", num_args = 1..)]
+        #[arg(long, value_name = "AGENT", num_args = 1..)]
         include: Vec<String>,
-        /// Allow the MCP server in the apps it is added to.
+        /// Allow the MCP server in the agents it is added to.
         #[arg(long)]
         approve_mcp: bool,
+    },
+    /// Enable or disable proactive marketplace suggestions in MCP (default off).
+    #[command(
+        group(ArgGroup::new("toggle").required(true).args(["on", "off"])),
+        after_help = cli_meta::HELP_CONFIG_SUGGESTIONS
+    )]
+    Suggestions {
+        /// Opt into proactive suggestions for official and admin-verified team packages.
+        #[arg(long)]
+        on: bool,
+        /// Disable proactive suggestions (explicit search remains available).
+        #[arg(long)]
+        off: bool,
+    },
+    /// Decline a package from future suggestions (persists across package updates).
+    #[command(after_help = cli_meta::HELP_CONFIG_DECLINE)]
+    Decline {
+        /// <ns>/<package>
+        target: String,
+        /// Restore a previously declined package.
+        #[arg(long)]
+        undo: bool,
     },
 }
 
@@ -272,12 +316,14 @@ pub struct McpArgs {
 #[derive(Debug, Subcommand)]
 pub enum McpCommand {
     /// Which variables a package's MCP servers read and whether each is set (never values).
+    #[command(after_help = cli_meta::HELP_MCP_ENV)]
     Env(EnvArgs),
     /// Start an installed MCP server, list its tools, and stop it.
+    #[command(after_help = cli_meta::HELP_MCP_TEST)]
     Test {
         /// <ns>/<package>[/<server>]
         target: String,
-        /// The AI app to test as.
+        /// The AI agent to test as.
         #[arg(long, default_value = "claude-desktop")]
         app: String,
     },
@@ -294,8 +340,11 @@ pub struct EnvArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum EnvCommand {
-    /// Save a variable where your AI apps read it. The value never goes on the command line.
-    #[command(group(ArgGroup::new("source").args(["from_stdin", "prompt"])))]
+    /// Save a variable where your AI agents read it. The value never goes on the command line.
+    #[command(
+        group(ArgGroup::new("source").args(["from_stdin", "prompt"])),
+        after_help = cli_meta::HELP_MCP_ENV_SET
+    )]
     Set {
         /// The variable, such as WAREHOUSE_TOKEN.
         name: String,
@@ -318,9 +367,114 @@ pub struct BridgeArgs {
     /// <ns>/<package>[/<server>]
     #[arg(long)]
     pub server: String,
-    /// The AI app that started it, for usage counts.
+    /// The AI agent that started it, for usage counts.
     #[arg(long, default_value = "claude-desktop")]
     pub app: String,
+}
+
+#[derive(Debug, Args)]
+pub struct AuthorArgs {
+    #[command(subcommand)]
+    pub command: AuthorCommand,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum ScaffoldKind {
+    Skill,
+    Mcp,
+    Repo,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthorCommand {
+    /// Write missing starter files for a skill, MCP server, or team repository.
+    #[command(after_help = cli_meta::HELP_AUTHOR_INIT)]
+    Init(AuthorInitArgs),
+    /// Return the versioned discovery.yaml schema, audience floors, allowed values, and examples offline.
+    #[command(after_help = cli_meta::HELP_AUTHOR_SCHEMA)]
+    Schema,
+    /// Read approved system IDs, aliases, categories, capabilities, and roles with a revision.
+    #[command(after_help = cli_meta::HELP_AUTHOR_TAXONOMY)]
+    Taxonomy(AuthorTaxonomyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AuthorInitArgs {
+    /// What to scaffold: skill, mcp, or repo.
+    #[arg(long, value_enum)]
+    pub kind: ScaffoldKind,
+    /// Target directory (or MCP JSON file path for --kind mcp).
+    pub path: PathBuf,
+    /// Team namespace placeholder when scaffolding a repo.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AuthorTaxonomyArgs {
+    /// Read taxonomy from a local exported JSON snapshot instead of calling the marketplace.
+    #[arg(long, value_name = "FILE")]
+    pub snapshot: Option<PathBuf>,
+    /// Export the fetched taxonomy snapshot to a JSON file for offline CI.
+    #[arg(long, value_name = "FILE")]
+    pub export: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DiscoveryArgs {
+    #[command(subcommand)]
+    pub command: DiscoveryCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DiscoveryCommand {
+    /// Score local discovery examples and near misses offline, or against your visible catalog with --live.
+    #[command(after_help = cli_meta::HELP_DISCOVERY_TEST)]
+    Test(DiscoveryTestArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DiscoveryTestArgs {
+    /// Path to a skill folder, MCP document, or source tree.
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+    /// Optional YAML fixture file containing additional positive/negative/abstain queries.
+    #[arg(long, value_name = "FILE")]
+    pub fixtures: Option<PathBuf>,
+    /// Compare the local candidate in memory against your visible marketplace catalog (never publishes or sends draft prompts to telemetry).
+    #[arg(long)]
+    pub live: bool,
+    /// Namespace used when constructing the local candidate's canonical ID.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+    /// Package ID when a source tree declares several packages.
+    #[arg(long, value_name = "ID")]
+    pub package_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum AudienceArg {
+    Personal,
+    Shared,
+    Official,
+}
+
+impl AudienceArg {
+    pub fn to_floor(self) -> agent_plugins_core::listing::AudienceFloor {
+        match self {
+            AudienceArg::Personal => agent_plugins_core::listing::AudienceFloor::Personal,
+            AudienceArg::Shared => agent_plugins_core::listing::AudienceFloor::Shared,
+            AudienceArg::Official => agent_plugins_core::listing::AudienceFloor::Official,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AudienceArg::Personal => "personal",
+            AudienceArg::Shared => "shared",
+            AudienceArg::Official => "official",
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -336,6 +490,15 @@ pub struct ValidateArgs {
     /// Which package of a source tree that declares several.
     #[arg(long, value_name = "ID")]
     pub package_id: Option<String>,
+    /// Enforce local listing checks for this intended reach (personal, shared, or official).
+    #[arg(long, value_enum)]
+    pub audience: Option<AudienceArg>,
+    /// Optional exported taxonomy snapshot JSON to check system IDs and categories offline.
+    #[arg(long, value_name = "FILE")]
+    pub taxonomy: Option<PathBuf>,
+    /// Write the full redacted validation report as JSON to FILE while keeping stdout concise.
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -378,9 +541,12 @@ pub struct PublishArgs {
     pub changelog: Option<String>,
     #[arg(long, value_name = "PATH")]
     pub changelog_file: Option<PathBuf>,
-    /// Check everything and show what would change, without publishing.
+    /// Upload files to check server state and get a bound planId, without publishing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Bind this release to a server-issued planId returned by --dry-run.
+    #[arg(long, value_name = "PLAN_ID", conflicts_with = "dry_run")]
+    pub if_plan: Option<String>,
     /// Publish without asking.
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -392,9 +558,13 @@ pub struct PublishRepoArgs {
     pub path: PathBuf,
     #[arg(long, value_name = "NS")]
     pub namespace: String,
+    /// Stage narrow component inputs, upload preview, and get a bound planId without publishing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Archive packages this repository published before and no longer holds.
+    /// Bind this release to a server-issued planId returned by --dry-run.
+    #[arg(long, value_name = "PLAN_ID", conflicts_with = "dry_run")]
+    pub if_plan: Option<String>,
+    /// Archive packages this repository published before and no longer holds (requires manifest).
     #[arg(long)]
     pub prune: bool,
     #[arg(long)]
@@ -406,6 +576,21 @@ pub struct PublishRepoArgs {
     pub source_branch: Option<String>,
     #[arg(long, value_name = "SHA")]
     pub source_commit: Option<String>,
+    /// Source root within the repository (for monorepos with disjoint team bindings).
+    #[arg(long, value_name = "PATH")]
+    pub source_root: Option<String>,
+    /// CI run URL recorded for provenance (defaults to CI environment variables).
+    #[arg(long, value_name = "URL")]
+    pub run_url: Option<String>,
+    /// Write the full redacted repository publish report as JSON to FILE.
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PublishStatusArgs {
+    /// The server-issued planId returned by --dry-run.
+    pub plan_id: String,
 }
 
 #[cfg(test)]
@@ -416,5 +601,112 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_help_example_parses_cleanly() {
+        for example in cli_meta::ALL_HELP_EXAMPLES {
+            let tokens = split_shell_words(example);
+            Cli::try_parse_from(&tokens)
+                .unwrap_or_else(|err| panic!("help example failed to parse `{example}`: {err}"));
+        }
+    }
+
+    #[test]
+    fn every_skill_document_command_parses_cleanly() {
+        let docs = [
+            (
+                "marketplace/skills/publish/SKILL.md",
+                include_str!("../../../marketplace/skills/publish/SKILL.md"),
+            ),
+            (
+                "marketplace/skills/agent-plugins/SKILL.md",
+                include_str!("../../../marketplace/skills/agent-plugins/SKILL.md"),
+            ),
+        ];
+        let mut checked = 0usize;
+        for (file, content) in docs {
+            for (cmd, is_block) in extract_cli_commands(content) {
+                if cmd.contains("--version") || cmd.contains("--help") {
+                    continue;
+                }
+                let normalized = cmd
+                    .replace("<path>", "skills/sample")
+                    .replace("<dir>", "plugins")
+                    .replace("<ns>", "contoso")
+                    .replace("<id>", "sample")
+                    .replace("<PLAN_ID>", "00000000-0000-0000-0000-000000000000")
+                    .replace("<NAME>", "WAREHOUSE_TOKEN")
+                    .replace("<topic>", "overnight")
+                    .replace("<words>", "overnight");
+                let tokens = split_shell_words(&normalized);
+                if !is_block && tokens.len() == 2 {
+                    // Inline prose naming a verb like `agent-plugins publish`: verify verb exists.
+                    assert!(
+                        Cli::command().find_subcommand(&tokens[1]).is_some(),
+                        "unknown verb referenced in {file}: `{cmd}`"
+                    );
+                } else {
+                    Cli::try_parse_from(&tokens).unwrap_or_else(|err| {
+                        panic!("skill command in {file} failed to parse `{cmd}` -> `{normalized}`: {err}")
+                    });
+                }
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 15,
+            "expected at least 15 skill commands, checked {checked}"
+        );
+    }
+
+    fn extract_cli_commands(markdown: &str) -> Vec<(String, bool)> {
+        let mut commands = Vec::new();
+        let mut in_fence = false;
+        for line in markdown.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence && trimmed.starts_with("agent-plugins ") {
+                let without_comment = trimmed.split(" # ").next().unwrap_or(trimmed).trim();
+                commands.push((without_comment.to_string(), true));
+            } else if !in_fence {
+                // Also check inline backtick commands starting with `agent-plugins `.
+                let mut rest = trimmed;
+                while let Some(start) = rest.find("`agent-plugins ") {
+                    let after = &rest[start + 1..];
+                    if let Some(end) = after.find('`') {
+                        commands.push((after[..end].trim().to_string(), false));
+                        rest = &after[end + 1..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        commands
+    }
+
+    fn split_shell_words(cmd: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        for ch in cmd.chars() {
+            match ch {
+                '"' => in_quotes = !in_quotes,
+                c if c.is_whitespace() && !in_quotes => {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                c => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
     }
 }

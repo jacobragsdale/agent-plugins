@@ -5,23 +5,32 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Plugins</title>
 <style>
-  :root { color-scheme: light dark; --bg:#e8effb; --card:white; --ink:#172641; --muted:#455671; --line:#d3dcea; --accent:#284fa7; --selected:#f0f5ff; }
-  @media(prefers-color-scheme:dark) { :root { --bg:#132540; --card:#111d31; --ink:#faf9ff; --muted:#c1cde0; --line:#394d68; --selected:#1c3358; } }
+  :root {
+    color-scheme: __SCHEME__;
+    --bg: light-dark(#e8effb, #132540);
+    --card: light-dark(white, #111d31);
+    --ink: light-dark(#172641, #faf9ff);
+    --muted: light-dark(#455671, #c1cde0);
+    --line: light-dark(#d3dcea, #394d68);
+    --accent: light-dark(#284fa7, #a7c4ff);
+    --selected: light-dark(#f0f5ff, #1c3358);
+  }
   * { box-sizing:border-box }
   body { margin:0; font:16px/1.5 system-ui,sans-serif; background:linear-gradient(130deg,var(--bg),var(--card)); color:var(--ink); padding:20px; display:grid; min-height:100dvh; place-items:center }
   main { width:min(540px,100%); padding:clamp(22px,5vw,40px); border:1px solid var(--line); background:var(--card); border-radius:14px; box-shadow:0 12px 45px #1726410d; overflow-wrap:anywhere }
   header { display:flex; gap:10px; align-items:center; font-weight:700; letter-spacing:-.03em }
   h1 { font-size:clamp(24px,5vw,30px); line-height:1.2; letter-spacing:-.04em; margin:28px 0 10px }
-  p,summary { color:var(--muted); font-size:15px; margin:0 0 20px }
-  summary { cursor:pointer; margin:16px 0 10px }
+  p { color:var(--muted); font-size:15px; margin:0 0 20px }
+  #scope { margin:14px 0 0; font-size:14px }
+  #scan { padding:5px 0; border:0; color:var(--accent); margin-right:auto; background:none }
   label { display:flex; align-items:center; gap:14px; border:1px solid var(--line); padding:14px; margin-bottom:10px; border-radius:12px; cursor:pointer; font-weight:500 }
   label:has(:checked) { background:var(--selected) }
   input { width:19px; height:19px; margin:0; accent-color:var(--accent) }
   input[type="password"] { display:block; width:100%; height:38px; margin-top:6px; border:1px solid var(--line); border-radius:8px; padding:6px }
   label:has(input[type="password"]) { display:block }
   footer:not([hidden]) { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px; margin-top:26px }
-  button { font:inherit; font-size:15px; font-weight:600; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; cursor:pointer; padding:10px 21px }
-  button.primary { color:white; background:var(--accent); border-color:var(--accent) }
+  button { overflow-wrap:anywhere; max-width:100%; font:inherit; font-size:15px; font-weight:600; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; cursor:pointer; padding:10px 21px }
+  button.primary { color:var(--card); background:var(--accent); border-color:var(--accent) }
   button:disabled { opacity:.55; cursor:default }
   #message { margin-top:18px; font-weight:500; white-space:pre-line }
 </style>
@@ -38,8 +47,10 @@
   <h1 id="title" tabindex="-1">Getting ready…</h1>
   <p id="intro"></p>
   <div id="choices"></div>
+  <p id="scope" hidden></p>
   <p id="message" role="status"></p>
   <footer>
+    <button id="scan" hidden>Scan again</button>
     <button id="cancel">Cancel</button>
     <button class="primary" id="confirm" disabled>Continue</button>
   </footer>
@@ -49,7 +60,24 @@ const token = "__TOKEN__";
 const el = id => document.getElementById(id);
 const confirmButton = el("confirm");
 const choices = el("choices");
-const checked = () => [...choices.querySelectorAll("input:checked")].map(input=>input.value);
+const checked = () => state?.action==="setup" && state.apps.length===1
+  ? [state.apps[0].id]
+  : [...choices.querySelectorAll("input:checked")].map(input=>input.value);
+const list = (names,type="conjunction") => new Intl.ListFormat("en",{type}).format(names);
+function selectionLabel(){
+  const ids=checked();
+  return ids.length===1 ? state.apps.find(a=>a.id===ids[0]).name : ids.length+" agents";
+}
+function updateSelection(){
+  const ids=checked();
+  confirmButton.disabled=!ids.length;
+  confirmButton.textContent=!ids.length?"Select an agent":state.desktop?"Update Agent Plugins":"Connect "+selectionLabel();
+  const sharing=state.apps.filter(a=>a.shared);
+  el("scope").hidden=!sharing.some(a=>ids.includes(a.id));
+  el("scope").textContent=sharing.length>1
+    ? list(sharing.map(a=>a.name))+" share a skills folder. Leaving an agent unchecked won’t hide shared skills."
+    : "Other agents that read the shared skills folder can also use these skills.";
+}
 let state;
 let pending;
 let busy = false;
@@ -81,21 +109,31 @@ async function request(path,body) {
   if (!response.ok) throw new Error(data.error || "Try again.");
   return data;
 }
-function addApp(app,parent) {
+function addApp(app) {
   const label = document.createElement("label");
   const checkbox = document.createElement("input");
   checkbox.type="checkbox";
   checkbox.value=app.id;
   checkbox.checked=app.selected;
-  checkbox.onchange=()=>{confirmButton.disabled=!checked().length};
+  checkbox.onchange=updateSelection;
   label.append(checkbox,app.name);
-  parent.append(label);
+  choices.append(label);
 }
 function message(error) {
   el("message").textContent=error instanceof TypeError
     ? "This window lost its connection. Open Agent Plugins again." : error.message;
 }
-async function load(){
+el("scan").onclick=()=>load(true);
+async function load(rescan=false){
+  const before=rescan?state.apps:[];
+  const previous=before.length?new Set(checked()):null;
+  el("scan").hidden=true;
+  el("scope").hidden=true;
+  if(rescan){
+    el("title").textContent="Looking for agents…";
+    el("intro").textContent="";
+    confirmButton.textContent="Scanning…";
+  }
   confirmButton.disabled=true;
   choices.replaceChildren();
   el("message").textContent="";
@@ -107,27 +145,41 @@ async function load(){
       return;
     }
     if(state.action==="setup"){
-      el("title").textContent="Choose your AI apps";
-      el("intro").textContent=state.pendingInstall
-        ?"We’ll save Agent Plugins on this computer, connect the apps you select, then let you review and install "+state.pendingInstall.name+"."
-        :"We’ll save Agent Plugins on this computer and connect the apps you select. You can then find and install plugins from the marketplace.";
+      const agents=state.apps;
+      if(!agents.length){
+        el("title").textContent="No supported agents found";
+        el("intro").textContent="Install a supported AI agent, then scan again. If you just installed one, open it once first.";
+        if(rescan)el("message").textContent="Scan complete. No agents detected yet.";
+        confirmButton.textContent="Scan again";
+        confirmButton.onclick=()=>load(true);
+        confirmButton.disabled=false;
+        return;
+      }
+      const single=agents.length===1;
+      el("title").textContent=single?"Connect "+agents[0].name+"?":"Choose your AI agents";
+      el("intro").textContent=single
+        ?"Install Agent Plugins on this computer to use skills and tools from the marketplace."
+        :"Select the agents you want to connect to the marketplace on this computer.";
       if(state.desktop){
         el("title").textContent="Update Agent Plugins";
-        el("intro").textContent="We’ll keep your installed skills, replace the desktop app, and connect the apps below. Quit Agent Plugins from its tray icon before continuing. Confirm removal if Windows asks.";
+        el("intro").textContent="We’ll keep your installed skills and replace the desktop app. Quit Agent Plugins from its tray icon before continuing. Confirm removal if Windows asks.";
+        if(single)el("intro").textContent+=" We’ll connect "+agents[0].name+".";
       }
-      if(state.desktop && state.pendingInstall) el("intro").textContent+=" Then review and install "+state.pendingInstall.name+".";
-      const more=document.createElement("details");
-      const summary=document.createElement("summary");
-      summary.textContent="Other supported apps";
-      more.append(summary);
-      for(const app of state.apps) addApp(app,app.detected||app.selected?choices:more);
-      if(!choices.childElementCount){
-        el("message").textContent="We didn’t find any supported apps. Select one you already use or install an AI app first.";
-        more.open=true;
+      if(state.pendingInstall) el("intro").textContent+=" Then review and install "+state.pendingInstall.name+".";
+      if(!single)for(const agent of agents){
+        if(previous) agent.selected=previous.has(agent.id);
+        addApp(agent);
       }
-      if(more.childElementCount>1) choices.append(more);
-      confirmButton.textContent=state.desktop?"Update Agent Plugins":"Connect apps";
-      confirmButton.disabled=!checked().length;
+      if(rescan){
+        const added=agents.filter(a=>!before.some(b=>b.id===a.id));
+        const removed=before.filter(a=>!agents.some(b=>b.id===a.id));
+        el("message").textContent=[
+          added.length?"Found "+list(added.map(a=>a.name))+".":"",
+          removed.length?"No longer detected: "+list(removed.map(a=>a.name))+".":""
+        ].filter(Boolean).join(" ") || (single?agents[0].name+" is still the only agent detected.":"No changes. The same "+agents.length+" agents were detected.");
+      }
+      el("scan").hidden=false;
+      updateSelection();
     } else {
       const action={install:"Install",uninstall:"Uninstall",configure:"Set up"}[state.action];
       el("title").textContent=action+" "+state.name+"?";
@@ -155,7 +207,7 @@ async function load(){
         label.append(description?description+" ("+name+")":name,input);
         choices.append(label);
       }
-      confirmButton.textContent=state.action==="configure"?"Continue":action;
+      confirmButton.textContent=state.action==="configure"?(fields.length?"Save settings":"Done"):action+" "+state.name;
       confirmButton.disabled=false;
     }
     confirmButton.onclick=apply;
@@ -165,7 +217,7 @@ async function load(){
     const url = pending && portalLink(pending.portalUrl,pending.pendingInstall);
     confirmButton.textContent=url?"Return to "+pending.pendingInstall.name+" and select Install":"Try again";
     confirmButton.disabled=false;
-    confirmButton.onclick=url?()=>finish(url):load;
+    confirmButton.onclick=url?()=>finish(url):()=>load();
   }
 }
 async function apply(){
@@ -174,10 +226,15 @@ async function apply(){
     if(!input.reportValidity())return;
     settings[input.name]=input.value;
   }
+  el("scan").disabled=true;
   busy=true;
   const original=confirmButton.textContent;
   confirmButton.disabled=el("cancel").disabled=true;
-  confirmButton.textContent="Working…";
+  confirmButton.textContent=state.action==="setup"
+    ? (state.desktop?"Updating Agent Plugins…":"Connecting "+selectionLabel()+"…")
+    : ({install:"Installing ",uninstall:"Removing ",configure:"Saving settings for "})[state.action]+state.name+"…";
+  for(const checkbox of choices.querySelectorAll('input[type="checkbox"]'))checkbox.disabled=true;
+  el("message").textContent="";
   try{
     const data=await request(pending?"pending-apply":"apply",{apps:checked(),settings,replace:state.desktop===true});
     showResult(data);
@@ -185,23 +242,34 @@ async function apply(){
     message(error);
     confirmButton.textContent=original;
   }finally{
+    for(const checkbox of choices.querySelectorAll('input[type="checkbox"]'))checkbox.disabled=false;
+    el("scan").disabled=false;
     busy=false;
     confirmButton.disabled=el("cancel").disabled=false;
   }
 }
 function showResult(data){
-  const names=data.connected?.map(app=>app.name).join(", ");
+  el("scope").hidden=el("scan").hidden=true;
+  const names=list(data.connected?.map(app=>app.name)||[]);
+  const apps=list(data.apps||[],"disjunction");
   const warnings=[...(data.warnings||[])];
-  let title=({install:"Plugin installed",uninstall:"Plugin uninstalled",configure:"Settings saved"})[data.action];
-  let intro="Restart your AI apps to see the change.";
+  const name=state.name || data.target || "Plugin";
+  let title=({install:name+" installed",uninstall:name+" uninstalled",configure:"Settings saved for "+name})[data.action];
+  let intro=data.action==="uninstall"
+    ?"Removed from this computer."
+    :"Try "+name+" in a new chat"+(apps?" in "+apps:"")+".";
   if(names){
-    title=data.synced?(data.upgraded?"Agent Plugins updated":"Your apps are connected"):"Apps configured";
-    intro="Restart "+names+" to use Agent Plugins.";
-    if(data.kept)intro="Your "+data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. "+intro;
+    const subject=data.connected.length===1?names+" is":data.connected.length+" agents are";
+    title=data.synced?(data.upgraded?"Agent Plugins updated":subject+" connected"):subject+" configured locally";
+    intro=data.synced
+      ? (data.pendingInstall?"Review "+data.pendingInstall.name+" before installing it.":"Return to the marketplace to choose a plugin.")
+      : "Your settings were saved on this computer.";
+    if(data.kept && !data.pendingInstall)intro=data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place.";
+    if(data.connected.length>1 || data.upgraded)intro=(data.synced?"Connected to ":"Configured ")+names+". "+intro;
   }else if(data.isBundle){
-    title=data.failed.length?"Bundle partially installed":"Bundle installed";
     const count=data.completed.length;
-    intro=count+(count===1?" plugin is":" plugins are")+" ready. "+intro;
+    title=data.failed.length?(count?name+" partially installed":name+" installation failed"):name+" installed";
+    intro=count+" of "+(count+data.failed.length)+" plugins ready on this computer.";
     for(const failure of data.failed) warnings.push(failure.id+" — "+failure.message);
   }
   el("title").textContent=title;
@@ -220,11 +288,14 @@ function showResult(data){
       load();
     };
   }else{
-    intro+=" Close this tab to return to the marketplace.";
+    if(data.action==="configure" && apps) intro+=" If a tool is missing, check the MCP settings in "+apps+".";
     el("cancel").hidden=true;
-    const url=portalLink(data.portalUrl);
-    confirmButton.textContent=url?"Open my setup":"Finish";
-    confirmButton.onclick=()=>finish(url);
+    confirmButton.textContent="Done";
+    confirmButton.onclick=()=>finish();
+    // Keep warnings and setup results visible. The portal reports clean installs.
+    if (!warnings.length && ["install","uninstall"].includes(data.action)) {
+      setTimeout(()=>{ if(!doneSent) window.close(); },2500);
+    }
   }
   el("intro").textContent=intro;
 }
@@ -234,12 +305,13 @@ async function finish(url){
   doneSent=true;
   confirmButton.disabled=el("cancel").disabled=true;
   document.querySelector("footer").remove();
-  el("title").textContent="You can close this tab.";
-  el("intro").textContent="Close this tab to return to the marketplace.";
+  el("title").textContent="You can close this window.";
+  el("intro").textContent="Return to the marketplace to see your setup.";
   el("message").textContent="";
   choices.replaceChildren();
   await request("done",{}).catch(()=>{});
   if(url)location.replace(url);
+  else window.close();
 }
 el("cancel").onclick=()=>finish();
 load();

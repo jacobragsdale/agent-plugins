@@ -9,9 +9,9 @@
 Agent Plugins has **three parts** — not four, and not two competing UIs:
 
 1. **Web Portal (`website/`) — the single human interface.**
-   Browse skills, MCP servers, and bundles; see what is installed on your PC and which AI apps are connected; click **Install**; publish skills/MCPs; manage team ownership and role-based access.
+   Browse skills, MCP servers, and bundles; see what is installed on your PC and which AI agents are connected; click **Install**; publish skills/MCPs; manage team ownership and role-based access.
 2. **Local Client (`agent-plugins.exe` / static Linux `agent-plugins`) — one small signed Rust binary (~5–8 MB, no WebView2).**
-   - Guided **First-Run Setup Wizard** (downloaded from the web portal) that explains what it does, detects AI apps, and lets the user choose which apps to connect.
+   - Guided **First-Run Setup Wizard** (downloaded from the web portal) that explains what it does, detects AI agents, and lets the user choose which agents to connect.
    - Tiny **3-tool local MCP server** (`search_marketplace`, `read_skill`, `install_skill`) so agents can find skills, read/install them, and link users straight to the portal.
    - **`mcp-bridge`** for remote HTTPS MCP servers with corporate Windows/Entra auth.
    - **`agent-plugins://` link handler** + **tiny headless tray / scheduled sync** (~3 MB RAM, keeps skills synced and removes revoked packages).
@@ -29,7 +29,7 @@ Most users are non-technical and have never heard of an "MCP server" or a "skill
 
 1. **Entry point — Web Portal (`/setup` or top banner when PC isn't connected yet):**
    - User visits `https://marketplace.contoso.internal` in Edge/Chrome (Windows SSO logs them in with zero password prompt).
-   - The portal checks `GET /api/v2/me` — if no recent client heartbeat exists for this user, a clear card appears: **"Connect your AI apps (2 min)"** with a plain-English explainer and a single **Download Setup** button.
+   - The portal checks `GET /api/v2/me` — if no recent client heartbeat exists for this user, a clear card appears: **"Connect your AI agents (2 min)"** with a plain-English explainer and a single **Download Setup** button.
    - Even before installing, users can browse every skill and MCP server they have access to.
 
 2. **First-Run Setup Wizard (launched automatically when the installer finishes, or anytime via `agent-plugins://setup`):**
@@ -39,16 +39,16 @@ Most users are non-technical and have never heard of an "MCP server" or a "skill
    - **Screen 1 — What this does (plain English, zero jargon):**
      - _"Agent Plugins connects your AI assistants (like Claude, Copilot, or Cursor) to the company marketplace."_
      - Explains the two concrete changes it makes on their PC:
-       1. Adds one company helper (**an MCP server**) to the AI apps you choose, so your assistant can search for and pull company skills when you ask.
+       1. Adds one company helper (**an MCP server**) to the AI agents you choose, so your assistant can search for and pull company skills when you ask.
        2. Keeps your installed skills up to date in the background.
-     - Explicit reassurance: _"It never reads your chats or files, and it only changes the apps you pick on the next screen."_
-   - **Screen 2 — Choose your AI apps:**
-     - Live list of **detected AI apps** on this machine (e.g., `Claude Desktop`, `GitHub Copilot (VS Code)`, `Cursor`, `Grok Build`) with checkboxes pre-checked for detected apps, plus greyed-out undetected apps with a short note (_"Not found on this PC — you can connect it later"_).
-     - Clear preview line under each checked app (e.g., _"Will add the Company Marketplace helper and sync skills"_).
-     - User clicks **Connect Selected Apps**.
+     - Explicit reassurance: _"It never reads your chats or files, and it only changes the agents you pick on the next screen."_
+   - **Screen 2 — Choose your AI agents:**
+     - Live list of **detected AI agents** on this machine (e.g., `Claude Desktop`, `GitHub Copilot (VS Code)`, `Cursor`, `Grok Build`) with checkboxes pre-checked for detected agents, plus greyed-out undetected agents with a short note (_"Not found on this PC — you can connect it later"_).
+     - Clear preview line under each checked agent (e.g., _"Will add the Company Marketplace helper and sync skills"_).
+     - User clicks **Connect agents**.
    - **Screen 3 — Connecting & verifying:**
-     - Registers `agent-plugins://`, enables background sync (tray/scheduled task), writes the marketplace MCP server into the selected apps, verifies Windows SSO to the marketplace server, and sends an initial heartbeat so the web portal immediately knows this PC is connected.
-     - Reminds user to restart any currently open AI app (e.g., _"Restart Claude Desktop to activate"_).
+     - Registers `agent-plugins://`, enables background sync (tray/scheduled task), writes the marketplace MCP server into the selected agents, verifies Windows SSO to the marketplace server, and sends an initial heartbeat so the web portal immediately knows this PC is connected.
+     - Reminds user to restart any currently open AI agent (e.g., _"Restart Claude Desktop to activate"_).
    - **Screen 4 — "Try it right now" (teaching the new mental model):**
      - Shows two ways to work going forward:
        1. **Ask your assistant directly** — 2–3 one-click copyable example prompts:
@@ -63,10 +63,10 @@ Because the Tauri desktop app is removed, the web portal must cover the few loca
 
 | User Task                                      | How It Works with Web Portal + Local Helper                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **See what's installed on my PC**              | Portal **`/installed`** (or **"My Setup"**) tab powered by client heartbeats + immediate post-action sync to `GET /api/v2/me`. Shows connected AI apps, installed skills/MCPs, and last-synced timestamp.                                                                                                                                                                                                                                                                   |
+| **See what's installed on my PC**              | Portal **`/installed`** (or **"My Setup"**) tab powered by client heartbeats + immediate post-action sync to `GET /api/v2/me`. Shows connected AI agents, installed skills/MCPs, and last-synced timestamp.                                                                                                                                                                                                                                                                   |
 | **Install a skill**                            | Click **Install** on any card → triggers `agent-plugins://install/ns/pkg` → installs in <1s → Windows toast notification (_"Installed sql-review into Claude & Copilot"_) → portal button updates to **Installed ✓**.                                                                                                                                                                                                                                                       |
 | **Install a remote MCP server**                | Portal shows the server's endpoint & trust badge before clicking Install. Clicking **Install** opens `agent-plugins://install/ns/pkg`: if it uses corporate Windows/Entra SSO (the default), installs with a quick native confirm box; if it requires a personal API key (`${MY_KEY}`), opens the same one-shot local form (`127.0.0.1` with nonce) to enter and save the secret directly to Windows user env (`HKCU\Environment`) — secrets never touch the portal server. |
-| **Uninstall / update / change connected apps** | Click **Uninstall** (`agent-plugins://uninstall/ns/pkg`) or **"Manage Connected Apps"** (`agent-plugins://setup`, re-opens Screen 2 of the wizard). Right-clicking the tiny system tray icon also offers **Open Marketplace**, **Check for Updates**, **Manage Connected Apps**, and **Quit**.                                                                                                                                                                              |
+| **Uninstall / update / change connected agents** | Click **Uninstall** (`agent-plugins://uninstall/ns/pkg`) or **"Manage Connected Agents"** (`agent-plugins://setup`, re-opens Screen 2 of the wizard). Right-clicking the tiny system tray icon also offers **Open Marketplace**, **Check for Updates**, **Manage Connected Agents**, and **Quit**.                                                                                                                                                                              |
 | **Claude Cowork export**                       | Keep a single client/CLI download or portal `.zip` button only if Cowork users actively need manual `.zip` upload; otherwise agents use `read_skill` over MCP.                                                                                                                                                                                                                                                                                                              |
 
 ---
@@ -133,7 +133,7 @@ Since `website/` is now the single UI for non-technical users, tighten its navig
 
 1. **`/` (Home / Discover):** Search bar, connection status banner ("Set up your PC" or "Connected to Claude & Copilot"), featured starter bundle, top skills & MCP servers.
 2. **`/skills` & `/mcp` (Catalog):** Fast search + filter by team, tag, and "Installed on my PC."
-3. **`/installed` (My Setup — replaces the desktop app):** Connected AI apps (with **"Manage apps"** button → `agent-plugins://setup`), installed skills & MCPs with one-click **Uninstall** / **Test MCP** / **Sync Now**, and last-sync status.
+3. **`/installed` (My Setup — replaces the desktop app):** Connected AI agents (with **"Manage agents"** button → `agent-plugins://setup`), installed skills & MCPs with one-click **Uninstall** / **Test MCP** / **Sync Now**, and last-sync status.
 4. **`/p/$ns/$pkg` (Package Detail):** Rich skill folder & markdown preview powered by `@basis/ui`'s upcoming **Monaco editor** (or remote MCP endpoint/trust badge), one-click **Install / Installed ✓**, version list, who has access (role badges), and owner actions (upload new version, yank/revoke, edit allowed roles).
 5. **`/publish` (Simple Publish):** Drag-and-drop skill `.zip`/folder upload OR a clean **remote-MCP form** (HTTPS URL + optional `${VAR}` names + visibility/roles — **no dead `stdio` option**).
 6. **`/teams` & `/teams/$ns` (Teams & Access):** Team members, AD/Entra group bindings, allowed roles, and CI/API tokens.
@@ -191,7 +191,7 @@ Each cut leaves the repo compiling, formatted, clippy-clean, and passing tests.
 ### Cut 4 — Replace Tauri Desktop App & WAL Executor (**~-14,000 LOC**)
 
 - Delete `src/` (8,874L), `src-tauri/` (1,632L), `preflight.rs` (1,635L), `ipc_error.rs` (168L), and the root Node/Vite/ESLint/Vitest/Tauri stack.
-- Ship the **~500L First-Run Setup Wizard** (embedded one-shot local setup page opened in Edge/Chrome: plain-English explainer → detected AI app checkboxes → connect & verify → "Try asking your agent" prompts + Open Marketplace) + **~350L pure-Rust headless tray / scheduled sync / `agent-plugins://` handler**.
+- Ship the **~500L First-Run Setup Wizard** (embedded one-shot local setup page opened in Edge/Chrome: plain-English explainer → detected AI agent checkboxes → connect & verify → "Try asking your agent" prompts + Open Marketplace) + **~350L pure-Rust headless tray / scheduled sync / `agent-plugins://` handler**.
 - Replace `executor/` WAL journal + parked cleanup + `install_batch` + 3-table refcounted `Installation → Binding → Resource` ledger with **idempotent desired-state sync** (one `installations` table + atomic temp-rename skill swap + `managed_documents` + `fs_retry::replace_file`). Drop `set_manual_invocation`, per-component `set_excluded_apps`, and the JetBrains Copilot scanner.
 
 ---

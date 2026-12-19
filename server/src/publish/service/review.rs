@@ -1,4 +1,4 @@
-use super::{find_version, reviewed_version, PackageRow, VersionRow};
+use super::{find_version, package_cols, reviewed_version, version_cols, PackageRow, VersionRow};
 use crate::publish::model::{
     blank, format_commas, trust_tier, McpServerFacts, PublicReview, ReviewRequest,
     APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, APPROVAL_PENDING, APPROVAL_REJECTED, MAX_REVIEW_NOTE,
@@ -13,18 +13,18 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
     if !user.is_admin {
         return Err(Error::forbidden("Admin access required."));
     }
-    let packages: Vec<PackageRow> = sqlx::query_as(
-        r#"SELECT p."Id", p."Namespace", p."PackageId", p."Name", p."Description", p."Tags",
-                  p."CreatedAt", p."RevokedAt", p."RevokedByAdmin", p."ManagedByGit"
-           FROM "Packages" p
-           WHERE p."RevokedAt" IS NULL
+    let packages: Vec<PackageRow> = sqlx::query_as(concat!(
+        r#"SELECT "#,
+        package_cols!(),
+        r#" FROM "Packages"
+           WHERE "RevokedAt" IS NULL
              AND EXISTS (
                  SELECT 1 FROM "PackageVersions" v
-                 WHERE v."PackageId" = p."Id"
+                 WHERE v."PackageId" = "Packages"."Id"
                    AND NOT v."Yanked"
                    AND v."McpApproval" = 'Pending'
-             )"#,
-    )
+             )"#
+    ))
     .fetch_all(&state.db)
     .await?;
 
@@ -33,14 +33,12 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
     }
 
     let pkg_ids: Vec<i32> = packages.iter().map(|p| p.id).collect();
-    let versions: Vec<VersionRow> = sqlx::query_as(
-        r#"SELECT "Id", "PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes",
-                  "ManifestJson", "ComponentKinds", "Tags", "PublishedBy", "PublishedAt",
-                  "Changelog", "Yanked", "McpServersJson", "McpApproval", "McpReviewedBy",
-                  "PurgedAt", "SourceRepoUrl"
-           FROM "PackageVersions"
-           WHERE "PackageId" = ANY($1) AND NOT "Yanked""#,
-    )
+    let versions: Vec<VersionRow> = sqlx::query_as(concat!(
+        r#"SELECT "#,
+        version_cols!(),
+        r#" FROM "PackageVersions"
+           WHERE "PackageId" = ANY($1) AND NOT "Yanked""#
+    ))
     .bind(&pkg_ids)
     .fetch_all(&state.db)
     .await?;
@@ -78,6 +76,25 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
         {
             let servers = McpServerFacts::from_json(ver.mcp_servers_json.as_ref().map(|j| &j.0));
             let tier = trust_tier(&servers, &allowed_domains);
+            let listing_val = ver
+                .listing_json
+                .as_ref()
+                .or(pkg.listing_json.as_ref())
+                .map(|j| &j.0);
+            let side_effects = listing_val
+                .and_then(|v| v.get("sideEffects"))
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let contradictions = servers
+                .iter()
+                .filter_map(|s| s.review.as_ref())
+                .flat_map(|r| r.contradictions.iter().cloned())
+                .collect();
             reviews.push(PublicReview {
                 id: canonical.clone(),
                 namespace: pkg.namespace.clone(),
@@ -93,6 +110,8 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
                 trust_tier: tier,
                 audience: audience.clone(),
                 installed_base,
+                side_effects,
+                contradictions,
             });
         }
     }
@@ -144,7 +163,7 @@ pub async fn decide_review(
 
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (_, versions, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
+    let (pkg, versions, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
     let ver = &versions[target_idx];
     if ver.mcp_approval == APPROVAL_NOT_REQUIRED {
         return Err(Error::not_found(&format!(
@@ -168,6 +187,20 @@ pub async fn decide_review(
     .bind(now)
     .bind(&note)
     .bind(ver.id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ApprovalRecords" ("PackageId", "Version", "ListingRevision", "Scope", "Decision", "Reviewer", "Evidence", "CreatedAt")
+           VALUES ($1, $2, $3, 'mcp', $4, $5, $6, $7)"#,
+    )
+    .bind(pkg.id)
+    .bind(&ver.version)
+    .bind(ver.listing_revision)
+    .bind(if approve { "approved" } else { "rejected" })
+    .bind(&user.account)
+    .bind(&note)
+    .bind(now)
     .execute(&mut *tx)
     .await?;
 

@@ -128,6 +128,9 @@ fn bundle_summary(
 }
 
 pub fn run(args: &HandleLinkArgs) -> Result<Report, CliError> {
+    if let Some(pair) = args.url.strip_prefix("agent-plugins://review/") {
+        return super::review::run(pair);
+    }
     let parsed = parse_link(&args.url)?;
     let (action, id) = match parsed {
         ParsedLink::Setup { pending_install } => {
@@ -194,6 +197,7 @@ pub(super) fn approval(
                     "action": action,
                     "id": id,
                     "name": item.name,
+                    "hasSkills": item.components.iter().any(|c| c.kind == "skill"),
                     "risks": item.risk_details,
                     "required": required,
                 }));
@@ -209,8 +213,13 @@ pub(super) fn approval(
                         return Err("This bundle has no available plugins for your account.".into());
                     }
                     let mut risks = vec![format!(
-                        "Includes {} plugin(s): {}",
+                        "Includes {} {}: {}",
                         members.len(),
+                        if members.len() == 1 {
+                            "plugin"
+                        } else {
+                            "plugins"
+                        },
                         members
                             .iter()
                             .map(|item| item.name.as_str())
@@ -240,6 +249,7 @@ pub(super) fn approval(
                         "action": action,
                         "id": id,
                         "name": bundle.name,
+                        "hasSkills": members.iter().any(|item| item.components.iter().any(|c| c.kind == "skill")),
                         "risks": risks,
                         "required": required,
                     }));
@@ -269,7 +279,7 @@ pub(super) fn approval(
                 ))
                 .map_err(|err| {
                     eprintln!("{}", err.problem().message);
-                    "Couldn’t finish installing this bundle. Check your connection and app settings, then try again."
+                    "Couldn’t finish installing this bundle. Check your connection and agent settings, then try again."
                 })?;
                 let paths = agent_plugins_core::paths::SystemPaths::from_system()?;
                 let ledger = agent_plugins_core::executor::read_ledger(&paths)?;
@@ -307,28 +317,35 @@ pub(super) fn approval(
                 ))
                 .map_err(|err| {
                     eprintln!("{}", err.problem().message);
-                    "Couldn’t finish this change. Check your connection and app settings, then try again."
+                    "Couldn’t finish this change. Check your connection and agent settings, then try again."
                 })?;
                 if !outcome.warnings.is_empty() {
                     warnings
-                        .push("Some apps couldn’t be updated. Check their settings.".to_string());
+                        .push("Some agents couldn’t be updated. Check their settings.".to_string());
                 }
             }
         } else if action == "uninstall" {
             let outcome = super::block_on(application::uninstall_item(&runtime, &id, None))
                 .map_err(|err| {
                     eprintln!("{}", err.problem().message);
-                    "Couldn’t finish this change. Check your connection and app settings, then try again."
+                    "Couldn’t finish this change. Check your connection and agent settings, then try again."
                 })?;
             if !outcome.warnings.is_empty() {
-                warnings.push("Some apps couldn’t be updated. Check their settings.".to_string());
+                warnings.push("Some agents couldn’t be updated. Check their settings.".to_string());
             }
         }
         if !input.settings.is_empty() {
             super::block_on(application::save_connector_settings(input.settings))
-                .map_err(|_|"Plugin installed, but the settings couldn’t be saved. Open the plugin page and choose Finish setup.")?;
+                .map_err(|_|"Plugin installed, but the settings couldn’t be saved. Open the plugin page and choose Check local settings.")?;
         }
         agent_plugins_core::marketplace::flush_events();
+        if let Ok(paths) = agent_plugins_core::paths::SystemPaths::from_system() {
+            let apps = agent_plugins_core::agent_profiles::saved_setup_apps(&paths);
+            result["apps"] = json!(apps
+                .into_iter()
+                .map(|id| id.display_name())
+                .collect::<Vec<_>>());
+        }
         result["action"] = json!(action);
         result["target"] = json!(id);
         if !warnings.is_empty() {

@@ -133,6 +133,12 @@ fn stage_in(
                     .map_err(|error| error.to_string())?;
                 std::fs::copy(&from, &to)
                     .map_err(|error| format!("{}: {error}", component.path()))?;
+                if matches!(
+                    component,
+                    crate::manifest::ManifestComponent::McpServer { .. }
+                ) {
+                    copy_adjacent_mcp_listing(&input, &from, &to)?;
+                }
             }
         }
         manifest.source.id = namespace.to_string();
@@ -174,8 +180,11 @@ fn stage_in(
             .to_lowercase();
         let id = request.package_id.map(str::to_string).unwrap_or(stem);
         std::fs::create_dir_all(root.join("mcp")).map_err(|error| error.to_string())?;
-        std::fs::copy(&input, root.join("mcp").join(format!("{id}.json")))
-            .map_err(|error| error.to_string())?;
+        let target_mcp = root.join("mcp").join(format!("{id}.json"));
+        std::fs::copy(&input, &target_mcp).map_err(|error| error.to_string())?;
+        if let Some(parent) = input.parent() {
+            copy_adjacent_mcp_listing(parent, &input, &target_mcp)?;
+        }
         write_manifest(
             &root,
             namespace,
@@ -989,6 +998,187 @@ pub fn zip_tree(root: &Path) -> Result<Vec<u8>, String> {
     }
     let cursor = writer.finish().map_err(|error| error.to_string())?;
     Ok(cursor.into_inner())
+}
+
+/// Copies an adjacent `<stem>.discovery.yaml` beside an MCP document, if one exists,
+/// refusing symlinks and paths that escape `boundary`.
+fn copy_adjacent_mcp_listing(
+    boundary: &Path,
+    mcp_source: &Path,
+    mcp_dest: &Path,
+) -> Result<(), String> {
+    let Some(source_name) = mcp_source.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let Some(sidecar_name) = crate::listing::mcp_listing_filename(source_name) else {
+        return Ok(());
+    };
+    let Some(src_dir) = mcp_source.parent() else {
+        return Ok(());
+    };
+    let candidate = src_dir.join(&sidecar_name);
+    let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "{} is a symbolic link; packages cannot contain links.",
+            candidate.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Ok(());
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", candidate.display()))?;
+    let canonical_boundary = boundary
+        .canonicalize()
+        .unwrap_or_else(|_| boundary.to_path_buf());
+    if !canonical.starts_with(&canonical_boundary) {
+        return Err(format!(
+            "{} points outside the folder being published.",
+            candidate.display()
+        ));
+    }
+    let dest_name = mcp_dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(crate::listing::mcp_listing_filename)
+        .unwrap_or(sidecar_name);
+    let dest = mcp_dest
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(dest_name);
+    std::fs::copy(&canonical, &dest)
+        .map_err(|error| format!("Could not copy {}: {error}", candidate.display()))?;
+    Ok(())
+}
+
+/// Deterministic narrow archive for `publish-repo`, containing only declared/discovered
+/// package inputs, the manifest (when present), and sidecar listing files — never fixtures,
+/// evals, pipeline templates, or unrelated application code.
+pub struct NarrowRepoArchive {
+    pub archive: Vec<u8>,
+    pub files: Vec<String>,
+    pub has_manifest: bool,
+    pub package_ids: Vec<String>,
+}
+
+pub fn stage_repository_narrow(
+    input: &Path,
+    namespace: &str,
+    staging: &Path,
+) -> Result<NarrowRepoArchive, String> {
+    let canonical = input
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", input.display()))?;
+    let staged_root = staging.join("repo");
+    std::fs::create_dir_all(&staged_root).map_err(|error| error.to_string())?;
+
+    let manifest_path = canonical.join(crate::manifest::SOURCE_MANIFEST_FILE);
+    let has_manifest = manifest_path.is_file();
+    let mut package_ids = Vec::new();
+
+    if has_manifest {
+        let bytes = std::fs::read(&manifest_path).map_err(|error| error.to_string())?;
+        let crate::manifest::SourceManifest::V2(manifest) =
+            crate::manifest::SourceManifest::from_slice(&bytes)?;
+        std::fs::copy(
+            &manifest_path,
+            staged_root.join(crate::manifest::SOURCE_MANIFEST_FILE),
+        )
+        .map_err(|error| error.to_string())?;
+
+        for package in &manifest.packages {
+            package_ids.push(package.id.clone());
+            for component in &package.components {
+                let relative =
+                    crate::catalog::validate_relative_path(component.path(), "component")?;
+                let from = canonical
+                    .join(&relative)
+                    .canonicalize()
+                    .map_err(|error| format!("{}: {error}", component.path()))?;
+                if !from.starts_with(&canonical) {
+                    return Err(format!(
+                        "{} points outside the repository root.",
+                        component.path()
+                    ));
+                }
+                let to = staged_root.join(&relative);
+                if from.is_dir() {
+                    std::fs::create_dir_all(to.parent().unwrap_or(&staged_root))
+                        .map_err(|error| error.to_string())?;
+                    copy_publishable(&from, &to)?;
+                } else {
+                    std::fs::create_dir_all(to.parent().unwrap_or(&staged_root))
+                        .map_err(|error| error.to_string())?;
+                    std::fs::copy(&from, &to)
+                        .map_err(|error| format!("{}: {error}", component.path()))?;
+                    if matches!(
+                        component,
+                        crate::manifest::ManifestComponent::McpServer { .. }
+                    ) {
+                        copy_adjacent_mcp_listing(&canonical, &from, &to)?;
+                    }
+                }
+            }
+        }
+    } else {
+        let discovery = discover(&canonical, namespace);
+        let mut skill_paths = Vec::new();
+        if let Ok(disc) = discovery {
+            if !disc.errors.is_empty() {
+                let (path, msg) = &disc.errors[0];
+                return Err(format!("{path}: {msg}"));
+            }
+            for pkg in disc.packages {
+                package_ids.push(pkg.package_id);
+                skill_paths.push(pkg.path.clone());
+                let from = if pkg.path.is_empty() {
+                    canonical.clone()
+                } else {
+                    canonical.join(&pkg.path)
+                };
+                let to = if pkg.path.is_empty() {
+                    staged_root.clone()
+                } else {
+                    staged_root.join(&pkg.path)
+                };
+                copy_publishable(&from, &to)?;
+            }
+        }
+        let mcp_docs = discover_mcp_documents(&canonical, &skill_paths)?;
+        for (rel, pkg_id) in mcp_docs {
+            package_ids.push(pkg_id);
+            let from = canonical.join(&rel);
+            let to = staged_root.join(&rel);
+            std::fs::create_dir_all(to.parent().unwrap_or(&staged_root))
+                .map_err(|error| error.to_string())?;
+            std::fs::copy(&from, &to).map_err(|error| format!("{rel}: {error}"))?;
+            copy_adjacent_mcp_listing(&canonical, &from, &to)?;
+        }
+        if package_ids.is_empty() {
+            return Err(
+                "Nothing to publish: the repository has no skills, MCP documents, or agent-plugins.json."
+                    .to_string(),
+            );
+        }
+    }
+
+    let files = walk(&staged_root)?
+        .into_iter()
+        .map(|p| crate::catalog::relative_path(&staged_root, &p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let archive = zip_tree(&staged_root)?;
+    package_ids.sort();
+    package_ids.dedup();
+    Ok(NarrowRepoArchive {
+        archive,
+        files,
+        has_manifest,
+        package_ids,
+    })
 }
 
 /// Finds MCP documents outside discovered skill folders: every `*.json` directly inside an `mcp/`

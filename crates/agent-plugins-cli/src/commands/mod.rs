@@ -1,11 +1,17 @@
 //! Command implementations, each returning a [`Report`] or a [`CliError`].
 
 mod author;
+mod author_tools;
 mod discover;
+mod discovery;
+pub(crate) mod effects;
 mod handle_link;
 mod install;
+mod manage;
 mod mcp;
 pub(crate) mod mcp_marketplace;
+mod remove_helper;
+mod review;
 mod setup;
 
 use crate::cli::Command;
@@ -35,13 +41,16 @@ pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError>
         Command::Update(args) => install::update(&args, session),
         Command::Uninstall(args) => install::uninstall(&args, session),
         Command::Sync => install::sync(),
-        Command::Config(args) => install::config(args.command),
+        Command::Config(args) => install::config(args.command, session),
         Command::Mcp(args) => mcp::mcp(args.command),
         // main.rs runs the bridge before anything else can print.
         Command::McpBridge(_) => Err(CliError::internal("mcp-bridge runs on its own.")),
+        Command::Author(args) => author_tools::dispatch(args.command, session),
+        Command::Discovery(args) => discovery::dispatch(args.command, session),
         Command::Validate(args) => author::validate(&args, session),
         Command::Publish(args) => author::publish(&args, session),
         Command::PublishRepo(args) => author::publish_repo(&args, session),
+        Command::PublishStatus(args) => author::publish_status(&args, session),
         Command::RemoveFromPath => remove_from_path(),
     }
 }

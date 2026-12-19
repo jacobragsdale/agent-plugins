@@ -54,8 +54,11 @@ pub async fn seed_if_empty(state: &AppState) -> Result<()> {
         ("research", "Investment Research", "SG-Research-Analysts"),
     ] {
         sqlx::query(
-            r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt")
-               VALUES ($1, $2, 'Team', now(), '0001-01-01T00:00:00Z'::timestamptz)
+            r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt", "AdminVerifiedAt", "AdminVerifiedBy", "AdminVerificationNote")
+               VALUES ($1, $2, 'Team', now(), '0001-01-01T00:00:00Z'::timestamptz,
+                       CASE WHEN $1 = 'data-team' THEN now() ELSE NULL END,
+                       CASE WHEN $1 = 'data-team' THEN 'system' ELSE NULL END,
+                       CASE WHEN $1 = 'data-team' THEN 'Seeded verified team' ELSE NULL END)
                ON CONFLICT ("Namespace") DO NOTHING"#,
         )
         .bind(ns)
@@ -509,7 +512,9 @@ async fn publish_files(
         changelog: Some("Initial release".to_string()),
         archive,
         visibility: Some(visibility),
+        groups: Vec::new(),
         provenance: None,
+        if_plan: None,
     };
     crate::publish::publish_seeded(state, user, input).await
 }

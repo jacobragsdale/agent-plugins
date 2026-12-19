@@ -1,33 +1,79 @@
-// Agent Plugins for a skills repository on Jenkins. Set NAMESPACE, and store
-// a scoped team publish token (created by a team Owner on the team's CI
-// settings page) as the secret-text credential `agent-plugins-token`.
-// Pull requests (change requests) validate with no credentials.
+// Agent Plugins for a team plugins repository on Jenkins.
+// Set NAMESPACE, PLUGINS_ROOT, and CLI_VERSION / CLI_SHA256, and store a
+// binding-pinned scoped team publish token in credential `agent-plugins-token`.
+// Pull requests validate in a credential-free stage; merges to `main` preview
+// a bound planId and apply with `--if-plan`.
 pipeline {
   agent any
   environment {
     NAMESPACE = 'my-team'
+    PLUGINS_ROOT = 'plugins'
+    CLI_VERSION = '2.1.0'
+    CLI_SHA256 = ''
     AGENT_PLUGINS_MARKETPLACE_URL = 'https://marketplace.contoso.internal'
   }
   stages {
-    stage('Install the agent-plugins CLI') {
+    stage('Install and verify pinned agent-plugins CLI') {
       steps {
         sh '''
-          curl -fsSL -o "$WORKSPACE_TMP/agent-plugins" "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
-          chmod +x "$WORKSPACE_TMP/agent-plugins"
+          set -eu
+          BIN="$WORKSPACE_TMP/agent-plugins"
+          curl -fsSL -o "$BIN" "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/releases/$CLI_VERSION/linux-x64/agent-plugins" \
+            || curl -fsSL -o "$BIN" "$AGENT_PLUGINS_MARKETPLACE_URL/downloads/linux-x64/agent-plugins"
+          if [ -n "$CLI_SHA256" ]; then
+            echo "$CLI_SHA256  $BIN" | sha256sum -c -
+          fi
+          chmod +x "$BIN"
+          "$BIN" --version
         '''
       }
     }
-    stage('Validate') {
+    stage('Validate (no credentials)') {
       when { changeRequest() }
       steps {
-        sh '"$WORKSPACE_TMP/agent-plugins" validate --repo .'
+        sh '''
+          set -eu
+          "$WORKSPACE_TMP/agent-plugins" validate --repo "$PLUGINS_ROOT" \
+            --namespace "$NAMESPACE" \
+            --audience shared \
+            --output validation-report.json \
+            --json
+        '''
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: 'validation-report.json', allowEmptyArchive: true
+        }
       }
     }
-    stage('Publish') {
+    stage('Preview and Publish') {
       when { branch 'main' }
       steps {
         withCredentials([string(credentialsId: 'agent-plugins-token', variable: 'AGENT_PLUGINS_TOKEN')]) {
-          sh '"$WORKSPACE_TMP/agent-plugins" publish-repo . --namespace "$NAMESPACE"'
+          sh '''
+            set -eu
+            "$WORKSPACE_TMP/agent-plugins" validate --repo "$PLUGINS_ROOT" \
+              --namespace "$NAMESPACE" \
+              --audience shared \
+              --json >/dev/null
+            PLAN_ID=$("$WORKSPACE_TMP/agent-plugins" publish-repo "$PLUGINS_ROOT" \
+              --namespace "$NAMESPACE" \
+              --source-root "$PLUGINS_ROOT" \
+              --dry-run \
+              --json | jq -r '.data.planId')
+            test -n "$PLAN_ID" && test "$PLAN_ID" != "null"
+            "$WORKSPACE_TMP/agent-plugins" publish-repo "$PLUGINS_ROOT" \
+              --namespace "$NAMESPACE" \
+              --source-root "$PLUGINS_ROOT" \
+              --if-plan "$PLAN_ID" \
+              --output release-report.json \
+              --json
+          '''
+        }
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: 'release-report.json', allowEmptyArchive: true
         }
       }
     }

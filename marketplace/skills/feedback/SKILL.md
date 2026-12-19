@@ -33,5 +33,5 @@ maintainer confirms a fix.
    agent-plugins feedback <ns>/<id> "<text>" --kind bug|improvement --yes --json      # send
    ```
 
-The CLI adds the installed version, the AI app, the operating system, and its
+The CLI adds the installed version, the AI agent, the operating system, and its
 own version. It never attaches the conversation.

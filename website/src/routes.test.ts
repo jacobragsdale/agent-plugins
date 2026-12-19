@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { router } from "./router.ts";
+import { catalogSearch } from "./catalog.ts";
+import { parseSearchString, router, stringifySearchObject } from "./router.ts";
 
 describe("portal routes", () => {
   it("registers the marketplace routes", () => {
@@ -18,5 +19,22 @@ describe("portal routes", () => {
     expect(paths).toContain("/teams");
     expect(paths).toContain("/teams/$ns");
     expect(paths).toContain("/admin");
+  });
+
+  it("preserves numeric and JSON-literal query parameters", () => {
+    expect(catalogSearch(parseSearchString("?q=404&team=2026&installed=true"))).toEqual({
+      q: "404",
+      team: "2026",
+      installed: true,
+    });
+    expect(catalogSearch(parseSearchString("?q=true&installed=false"))).toEqual({
+      q: "true",
+    });
+    expect(catalogSearch(parseSearchString("?q=null"))).toEqual({
+      q: "null",
+    });
+    expect(stringifySearchObject({ q: "404", installed: true, team: undefined })).toBe(
+      "?q=404&installed=true",
+    );
   });
 });

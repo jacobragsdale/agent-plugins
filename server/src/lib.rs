@@ -10,8 +10,10 @@ mod facts;
 mod host;
 mod policy;
 pub mod publish;
+mod review;
 pub mod seed;
 pub mod storage;
+pub mod taxonomy;
 pub use auth::Identity;
 pub use config::Config;
 pub use error::{Error, Result};
@@ -29,6 +31,7 @@ pub struct AppState {
     probes: Arc<host::Probes>,
     csp: axum::http::HeaderValue,
     limits: Arc<policy::Limits>,
+    reviews: Arc<review::Reviews>,
     verifier: Arc<auth::Verifier>,
 }
 impl AppState {
@@ -60,6 +63,7 @@ impl AppState {
             csp: host::content_policy(&config)?,
             probes: Arc::default(),
             limits: Arc::default(),
+            reviews: Arc::default(),
             db,
             config,
             http,
@@ -94,7 +98,9 @@ pub fn router(state: AppState) -> axum::Router {
         .merge(admin::routes())
         .merge(delivery::routes())
         .merge(events::routes())
+        .merge(review::routes())
         .merge(publish::routes())
+        .merge(taxonomy::routes())
         .route("/me", get(host::me))
         .route_layer(from_fn_with_state(state.clone(), policy::authorize));
     Router::new()

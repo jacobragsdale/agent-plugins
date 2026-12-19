@@ -3,7 +3,9 @@ use std::io::{Cursor, Read};
 
 use agent_plugins_package::hash::sha256_hex;
 use agent_plugins_package::manifest::Deprecation;
-use agent_plugins_package::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
+use agent_plugins_package::search::{
+    matches_kind, rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR,
+};
 use agent_plugins_package::wire;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -17,9 +19,10 @@ use sqlx::PgPool;
 use super::bundles::{mine_views, BundleView};
 use super::{
     approval_text, effective, format_dt, is_team_verified, lane, latest_version,
-    load_catalog_packages, load_publishers, load_verified_teams, min_utc, parse_mcp_servers,
-    parse_semver, parse_skills, peer_counts_for_department, publisher_of, quality_tier, team_name,
-    trust_tier, PackageRow, PublisherInfo, PublisherView, VersionRow, View, Visibility,
+    load_catalog_packages, load_directory_linked_teams, load_publishers, load_verified_teams,
+    min_utc, parse_mcp_servers, parse_semver, parse_skills, peer_counts_for_department,
+    publisher_of, quality_tier, team_name, trust_tier, PackageRow, PublisherInfo, PublisherView,
+    VersionRow, View, Visibility,
 };
 use crate::{AppState, Error, Identity, Result};
 
@@ -49,6 +52,7 @@ struct VersionView {
     purged: bool,
     review_note: Option<String>,
     provenance: Option<wire::Provenance>,
+    listing_revision: i32,
 }
 
 #[derive(Serialize)]
@@ -56,6 +60,20 @@ struct VersionView {
 struct FeedbackSummary {
     open: i64,
     resolved: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalRecordView {
+    id: i32,
+    version: String,
+    listing_revision: i32,
+    scope: String,
+    decision: String,
+    reviewer: String,
+    evidence: Option<String>,
+    created_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +106,7 @@ struct PackageDetail {
     readme: Option<String>,
     lane: &'static str,
     owned: bool,
+    can_manage: bool,
     managed_by_git: bool,
     visibility: Visibility,
     effective: Visibility,
@@ -98,8 +117,23 @@ struct PackageDetail {
     quality_tier: &'static str,
     official_override: bool,
     team_verified: bool,
+    directory_linked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     peer_users_in_department: Option<u64>,
+    listing_revision: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listing_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listing: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance_mode: Option<String>,
+    approval_records: Vec<ApprovalRecordView>,
 }
 
 /// `GET` / `HEAD /api/v2/catalog` with strong ETag over the serialized UTF-8 JSON bytes.
@@ -311,7 +345,7 @@ pub(crate) fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(super) struct SearchQuery {
     q: Option<String>,
     kind: Option<String>,
@@ -320,14 +354,20 @@ pub(super) struct SearchQuery {
     mode: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    include_declined: Option<bool>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchHitView {
     package: wire::CatalogPackage,
+    winning_component: String,
     score: f64,
     reason: String,
+    matched_terms: Vec<agent_plugins_package::search::MatchedTerm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closest_alternative: Option<agent_plugins_package::search::AlternativeMatch>,
+    abstain: bool,
 }
 
 #[derive(Serialize)]
@@ -396,6 +436,12 @@ pub(super) async fn get_search(
         .filter(|t| verified_teams.contains(&t.namespace))
         .map(|t| t.namespace.clone())
         .collect();
+    let excluded_ids = if query.include_declined == Some(true) {
+        Vec::new()
+    } else {
+        crate::taxonomy::load_user_exclusions(&state.db, user.user_id).await?
+    };
+    let directory_ranking = state.config.flag("Discovery__DirectoryRanking", false);
 
     // Rank the full authorized, tier/team-filtered set before kind filtering and
     // limit slicing so tab counts always agree with the exact ranked matches.
@@ -408,24 +454,32 @@ pub(super) async fn get_search(
             team,
             mode,
             caller_teams: &caller_teams,
+            excluded_ids: &excluded_ids,
+            directory_ranking,
             limit: usize::MAX,
         },
     );
-    let is_mcp = |pkg: &wire::CatalogPackage| pkg.kind == "mcp" || !pkg.mcp_servers.is_empty();
-    let mcp_count = all_hits.iter().filter(|h| is_mcp(h.package)).count();
+    let skill_count = all_hits
+        .iter()
+        .filter(|h| matches_kind(h.package, Some("skill")))
+        .count();
+    let mcp_count = all_hits
+        .iter()
+        .filter(|h| matches_kind(h.package, Some("mcp")))
+        .count();
     let counts_by_kind = CountsByKind {
         all: all_hits.len(),
-        skill: all_hits.len().saturating_sub(mcp_count),
+        skill: skill_count,
         mcp: mcp_count,
     };
 
     let filtered_hits = match requested_kind {
         None | Some("all") => all_hits,
-        // Use the same partition for the portal's counts and filtered pages.
+        // Use the same kind predicate for the portal's counts, explicit search, and CLI/nudge search.
         // Nudge ranks within the requested kind before applying its own cap.
         Some(kind @ ("skill" | "mcp")) if mode == SearchMode::Explicit => all_hits
             .into_iter()
-            .filter(|hit| is_mcp(hit.package) == (kind == "mcp"))
+            .filter(|hit| matches_kind(hit.package, Some(kind)))
             .collect(),
         Some(_) => rank_packages(
             &entries,
@@ -436,6 +490,8 @@ pub(super) async fn get_search(
                 team,
                 mode,
                 caller_teams: &caller_teams,
+                excluded_ids: &excluded_ids,
+                directory_ranking,
                 limit: usize::MAX,
             },
         ),
@@ -450,8 +506,12 @@ pub(super) async fn get_search(
         .take(limit)
         .map(|hit| SearchHitView {
             package: hit.package.clone(),
+            winning_component: hit.winning_component,
             score: hit.score,
             reason: hit.reason,
+            matched_terms: hit.matched_terms,
+            closest_alternative: hit.closest_alternative,
+            abstain: hit.abstain,
         })
         .collect();
 
@@ -638,6 +698,7 @@ pub(super) async fn build_live_entries(
     let publishers = load_publishers(&view.state.db, None).await?;
     let counts = super::counts(&view.state.db).await?;
     let verified_teams = load_verified_teams(&view.state.db).await?;
+    let directory_linked_teams = load_directory_linked_teams(&view.state.db).await?;
     let peer_counts =
         peer_counts_for_department(&view.state.db, view.user.department.as_deref()).await?;
 
@@ -656,6 +717,7 @@ pub(super) async fn build_live_entries(
             publishers.get(&package.namespace),
             pkg_counts,
             &verified_teams,
+            &directory_linked_teams,
             peer_count,
         ));
     }
@@ -667,6 +729,7 @@ pub(super) async fn build_catalog(view: &View) -> Result<wire::Catalog> {
     let publishers = load_publishers(&view.state.db, None).await?;
     let counts = super::counts(&view.state.db).await?;
     let verified_teams = load_verified_teams(&view.state.db).await?;
+    let directory_linked_teams = load_directory_linked_teams(&view.state.db).await?;
     let peer_counts =
         peer_counts_for_department(&view.state.db, view.user.department.as_deref()).await?;
 
@@ -686,6 +749,7 @@ pub(super) async fn build_catalog(view: &View) -> Result<wire::Catalog> {
             publishers.get(&package.namespace),
             pkg_counts,
             &verified_teams,
+            &directory_linked_teams,
             peer_count,
         );
         let skill_count = entry
@@ -922,6 +986,7 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
                     None
                 },
                 provenance: provenance(v, v.managed_by_git),
+                listing_revision: v.listing_revision,
             }
         })
         .collect();
@@ -951,14 +1016,29 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
     .bind(ns)
     .fetch_one(&view.state.db)
     .await?;
-    let mut verified_teams = HashSet::new();
+    let mut directory_linked_teams = HashSet::new();
     if has_group_binding {
-        verified_teams.insert(ns.to_string());
+        directory_linked_teams.insert(ns.to_string());
     }
+    let verified_teams = load_verified_teams(&view.state.db).await?;
     let peer_count =
         peer_count_for_package(&view.state.db, view.user.department.as_deref(), &canonical).await?;
     let q_tier = quality_tier(ns, package.official_override, publisher);
     let verified = is_team_verified(q_tier, ns, &verified_teams);
+    let directory_linked = directory_linked_teams.contains(ns);
+
+    let approval_records: Vec<ApprovalRecordView> = sqlx::query_as(
+        r#"SELECT "Id" AS id, "Version" AS version, "ListingRevision" AS listing_revision,
+                  "Scope" AS scope, "Decision" AS decision, "Reviewer" AS reviewer,
+                  "Evidence" AS evidence, "CreatedAt" AS created_at, "ExpiresAt" AS expires_at
+           FROM "ApprovalRecords"
+           WHERE "PackageId" = $1
+           ORDER BY "CreatedAt" DESC
+           LIMIT 20"#,
+    )
+    .bind(package.id)
+    .fetch_all(&view.state.db)
+    .await?;
 
     let entry = shown.map(|ver| {
         build_entry(
@@ -968,6 +1048,7 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
             publisher,
             pkg_counts,
             &verified_teams,
+            &directory_linked_teams,
             peer_count,
         )
     });
@@ -1050,6 +1131,8 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         readme,
         lane: lane(ns, publisher),
         owned: view.user.owns(ns),
+        can_manage: view.user.owns(ns)
+            && (publisher.map(|p| p.kind.as_str()) != Some("Team") || view.user.is_team_owner(ns)),
         managed_by_git: package.managed_by_git,
         visibility: rule.map(|r| r.visibility).unwrap_or(Visibility::Inherit),
         effective: if is_private {
@@ -1064,7 +1147,22 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         quality_tier: q_tier,
         official_override: package.official_override,
         team_verified: verified,
+        directory_linked,
         peer_users_in_department: peer_count,
+        listing_revision: package.listing_revision,
+        content_digest: shown
+            .and_then(|v| v.content_digest.clone())
+            .or(package.content_digest),
+        listing_digest: shown
+            .and_then(|v| v.listing_digest.clone())
+            .or(package.listing_digest),
+        listing: shown
+            .and_then(|v| v.listing_json.clone())
+            .or(package.listing_json),
+        source_root: shown.and_then(|v| v.source_root.clone()),
+        run_url: shown.and_then(|v| v.run_url.clone()),
+        provenance_mode: shown.map(|v| v.provenance_mode.clone()),
+        approval_records,
     };
 
     Ok(serde_json::to_value(detail)?)
@@ -1181,6 +1279,7 @@ pub(crate) fn read_zip_entry(archive: &[u8], path: &str) -> Result<Option<String
 
 pub(crate) use crate::publish::archive::root_prefix;
 
+#[allow(clippy::too_many_arguments)]
 fn build_entry(
     package: &PackageRow,
     live: &VersionRow,
@@ -1188,10 +1287,12 @@ fn build_entry(
     publisher: Option<&PublisherInfo>,
     pkg_counts: (u64, u64),
     verified_teams: &HashSet<String>,
+    directory_linked_teams: &HashSet<String>,
     peer_count: Option<u64>,
 ) -> wire::CatalogPackage {
     let skills = parse_skills(live.skills_json.as_ref());
     let servers = parse_mcp_servers(live.mcp_servers_json.as_ref());
+    let raw_mcp_facts = crate::facts::McpServerFacts::from_json(live.mcp_servers_json.as_ref());
     let has_skills = !skills.is_empty()
         || (servers.is_empty() && live.component_kinds.iter().any(|k| k == "skill"));
     let has_servers = !servers.is_empty();
@@ -1201,21 +1302,67 @@ fn build_entry(
         _ => "skill",
     };
 
+    let canonical = package.canonical_id();
     let mut components = Vec::with_capacity(skills.len() + servers.len());
     for skill in &skills {
+        let comp_name = skill.name.clone().unwrap_or_default();
+        let listing = skill.listing.as_ref();
         components.push(wire::ComponentFacts {
+            id: Some(format!("{canonical}/{comp_name}")),
             kind: "skill".to_string(),
-            name: skill.name.clone().unwrap_or_default(),
+            name: comp_name,
             description: skill.description.clone(),
             transport: None,
+            summary: listing.and_then(|l| l.summary.clone()),
+            category: listing.and_then(|l| l.category.clone()),
+            capabilities: listing.map(|l| l.capabilities.clone()).unwrap_or_default(),
+            systems: listing.map(|l| l.systems.clone()).unwrap_or_default(),
+            roles: listing.map(|l| l.roles.clone()).unwrap_or_default(),
+            aliases: listing.map(|l| l.aliases.clone()).unwrap_or_default(),
+            side_effects: listing
+                .map(|l| {
+                    l.declared_side_effects
+                        .iter()
+                        .map(|e| e.as_str().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            invocation: listing
+                .and_then(|l| l.declared_invocation)
+                .map(|inv| inv.as_str().to_string()),
+            prerequisites: listing.map(|l| l.prerequisites.clone()).unwrap_or_default(),
+            dependencies: listing
+                .map(|l| l.required_dependencies.clone())
+                .unwrap_or_default(),
         });
     }
-    for server in &servers {
+    for (idx, server) in servers.iter().enumerate() {
+        let listing = raw_mcp_facts.get(idx).and_then(|s| s.listing.as_ref());
         components.push(wire::ComponentFacts {
+            id: Some(format!("{canonical}/{}", server.name)),
             kind: "mcp".to_string(),
             name: server.name.clone(),
             description: None,
             transport: Some(server.transport.clone()),
+            summary: listing.and_then(|l| l.summary.clone()),
+            category: listing.and_then(|l| l.category.clone()),
+            capabilities: listing.map(|l| l.capabilities.clone()).unwrap_or_default(),
+            systems: listing.map(|l| l.systems.clone()).unwrap_or_default(),
+            roles: listing.map(|l| l.roles.clone()).unwrap_or_default(),
+            aliases: listing.map(|l| l.aliases.clone()).unwrap_or_default(),
+            side_effects: listing
+                .map(|l| {
+                    l.declared_side_effects
+                        .iter()
+                        .map(|e| e.as_str().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            invocation: None,
+            prerequisites: listing.map(|l| l.prerequisites.clone()).unwrap_or_default(),
+            dependencies: listing
+                .map(|l| l.required_dependencies.clone())
+                .unwrap_or_default(),
         });
     }
 
@@ -1224,10 +1371,30 @@ fn build_entry(
     let pkg_trust_tier = trust_tier(&servers, &view.state.config);
     let q_tier = quality_tier(&package.namespace, package.official_override, publisher);
     let verified = is_team_verified(q_tier, &package.namespace, verified_teams);
+    let directory_linked = directory_linked_teams.contains(&package.namespace);
     let floored_peers = peer_count.filter(|&n| n >= PEER_PRIVACY_FLOOR);
 
+    let listing_val = live.listing_json.as_ref().or(package.listing_json.as_ref());
+    let str_opt = |key: &str| {
+        listing_val
+            .and_then(|v| v.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let str_vec = |key: &str| -> Vec<String> {
+        listing_val
+            .and_then(|v| v.get(key))
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
     wire::CatalogPackage {
-        id: package.canonical_id(),
+        id: canonical,
         namespace: package.namespace.clone(),
         package_id: package.package_id.clone(),
         kind: kind.to_string(),
@@ -1262,7 +1429,24 @@ fn build_entry(
         quality_tier: q_tier.to_string(),
         official_override: package.official_override,
         team_verified: verified,
+        directory_linked,
         peer_users_in_department: floored_peers,
+        summary: str_opt("summary"),
+        category: str_opt("category"),
+        capabilities: str_vec("capabilities"),
+        systems: str_vec("systems"),
+        roles: str_vec("roles"),
+        aliases: str_vec("aliases"),
+        side_effects: str_vec("sideEffects"),
+        listing_revision: package.listing_revision.max(1) as u32,
+        content_digest: live
+            .content_digest
+            .clone()
+            .or_else(|| package.content_digest.clone()),
+        listing_digest: live
+            .listing_digest
+            .clone()
+            .or_else(|| package.listing_digest.clone()),
     }
 }
 

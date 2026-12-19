@@ -1,4 +1,4 @@
-//! `mcp-bridge`: lets every MCP-capable AI app (Claude Desktop, Cowork,
+//! `mcp-bridge`: lets every MCP-capable AI agent (Claude Desktop, Cowork,
 //! Cursor, Grok Build, GitHub Copilot, Claude Code, OpenCode, Codex) reach a
 //! remote `streamable-http` server through Agent Plugins' own signed binary.
 //!
@@ -111,7 +111,7 @@ pub struct BridgeTarget {
     pub spec: BridgeSpec,
     /// The only variable names the bridge may read from the environment.
     pub declared_env: Vec<String>,
-    /// The calling AI app, such as `claude-desktop`.
+    /// The calling AI agent, such as `claude-desktop`.
     pub app: String,
     /// `windows-vdi`, `windows`, `wsl`, `linux-container`, or `linux`.
     pub environment: String,
@@ -463,11 +463,11 @@ async fn write_line<W: AsyncWrite + Unpin>(output: &mut W, line: &str) -> Result
         .write_all(framed.as_bytes())
         .await
         .and(output.flush().await)
-        .map_err(|error| format!("Could not write to the AI app: {error}"))
+        .map_err(|error| format!("Could not write to the AI agent: {error}"))
 }
 
 /// Answers every request on `input` with the refusal until it closes, so the
-/// AI app shows the reason instead of a server that silently died.
+/// AI agent shows the reason instead of a server that silently died.
 async fn refuse<R, W>(
     refusal: Refusal,
     target: &BridgeTarget,
@@ -541,10 +541,10 @@ fn drive<'s, 'f: 's>(set: &'s mut Vec<Pending<'f>>) -> impl Future<Output = Done
     })
 }
 
-/// The AI app's id for a message, or a generic name when unknown.
+/// The AI agent's id for a message, or a generic name when unknown.
 fn app_name(app: &str) -> &str {
     if app.is_empty() {
-        "the AI app"
+        "the AI agent"
     } else {
         app
     }

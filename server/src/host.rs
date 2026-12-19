@@ -70,7 +70,7 @@ pub(crate) async fn me(
         SELECT jsonb_build_object(
             'device', r."Device",
             'os', r."OsBuild", 'version', r."ClientVersion", 'environment', r."Environment",
-            'agents', r."Agents", 'lastSeenAt', r."OccurredAt",
+            'agents', r."Agents", 'setup', r."SetupJson", 'lastSeenAt', r."OccurredAt",
             'installed',
                 array(
                     SELECT x FROM unnest(r."Installed") x

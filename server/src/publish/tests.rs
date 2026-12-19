@@ -260,6 +260,8 @@ fn trust_tiers_approval_text_and_launch_spec() {
             }],
             path: Some("mcp/s.json".to_string()),
             remote: false,
+            listing: None,
+            review: None,
         };
         s.normalize();
         s
@@ -400,6 +402,8 @@ fn skill_fingerprint_matches_csharp_guidance() {
         negative_examples: Some(Vec::new()),
         depends_on_mcp: Some(Vec::new()),
         fingerprint: None,
+        listing: None,
+        review: None,
     };
 
     // Expected hash matching C# Guidance.Inspect: SHA256(SHA256("SKILL.md") || SHA256(bytes) || SHA256("references/notes.md") || SHA256(bytes))
@@ -559,6 +563,10 @@ fn markdown_rendering_and_diff_files_parity() {
     let report = RepositoryPublish {
         namespace: "repo".to_string(),
         dry_run: false,
+        plan_id: None,
+        expires_at: None,
+        source_root: None,
+        provenance_mode: None,
         packages: vec![
             RepositoryPackage {
                 package_id: Some("notes".to_string()),
@@ -566,6 +574,9 @@ fn markdown_rendering_and_diff_files_parity() {
                 action: "unchanged".to_string(),
                 version: Some("1.0.0".to_string()),
                 live_version: Some("1.0.0".to_string()),
+                listing_revision: None,
+                content_digest: None,
+                listing_digest: None,
                 tags: Vec::new(),
                 errors: Vec::new(),
                 files: Vec::new(),
@@ -577,6 +588,9 @@ fn markdown_rendering_and_diff_files_parity() {
                 action: "published".to_string(),
                 version: Some("1.0.1".to_string()),
                 live_version: Some("1.0.0".to_string()),
+                listing_revision: None,
+                content_digest: None,
+                listing_digest: None,
                 tags: Vec::new(),
                 errors: Vec::new(),
                 files: vec![DryRunFile {
@@ -602,12 +616,19 @@ fn markdown_rendering_and_diff_files_parity() {
     let failed_report = RepositoryPublish {
         namespace: "repo".to_string(),
         dry_run: false,
+        plan_id: None,
+        expires_at: None,
+        source_root: None,
+        provenance_mode: None,
         packages: vec![RepositoryPackage {
             package_id: None,
             path: "skills/broken".to_string(),
             action: "failed".to_string(),
             version: None,
             live_version: None,
+            listing_revision: None,
+            content_digest: None,
+            listing_digest: None,
             tags: Vec::new(),
             errors: vec![ValidationError::new("SKILL.md", "missing header")],
             files: Vec::new(),
@@ -1615,9 +1636,63 @@ async fn pg_repository_publish_markdown_prune_and_detach_git() {
     assert!(md.contains("1.0.0 \u{2192} 1.0.1"), "{md}");
     assert!(md.contains("notes"), "{md}");
 
-    // Prune archives removed package.
+    // Prune without an explicit manifest is refused (422).
     let (ct, body) = build_multipart(&[
         ("archive", Some("repo.zip"), &repo_zip_2),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/contoso/skills",
+        ),
+        ("prune", None, b"true"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/repo/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (status, _, _) = h.send(&pipeline, req).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Prune WITH an explicit manifest archives removed package.
+    let repo_zip_2_manifest = make_zip(&[
+        (
+            "skills-main/agent-plugins.json",
+            br#"{
+                "version": 2,
+                "source": { "id": "repo", "name": "Repo", "description": "Repo packages" },
+                "packages": [
+                    {
+                        "id": "review",
+                        "name": "review",
+                        "description": "Reviews changes.",
+                        "components": [{ "kind": "skill", "path": "skills/review" }]
+                    },
+                    {
+                        "id": "warehouse",
+                        "name": "warehouse",
+                        "description": "Warehouse MCP",
+                        "components": [{ "kind": "mcpServer", "path": "mcp/warehouse.json" }]
+                    }
+                ]
+            }"#,
+        ),
+        (
+            "skills-main/skills/review/SKILL.md",
+            b"---\nname: review\ndescription: Reviews changes.\nmetadata:\n  tags: [checklist]\n---\nFollow checklist.\n",
+        ),
+        (
+            "skills-main/skills/review/checklist.md",
+            b"- Tests pass\n- Docs updated\n",
+        ),
+        (
+            "skills-main/mcp/warehouse.json",
+            br#"{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "warehouse": { "type": "streamable-http", "url": "https://warehouse.contoso.internal/mcp" } } }"#,
+        ),
+    ]);
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_zip_2_manifest),
         (
             "sourceRepoUrl",
             None,
@@ -1702,7 +1777,9 @@ async fn pg_concurrent_publish_race() {
         changelog: None,
         archive: race_a,
         visibility: Some(Visibility::Private),
+        groups: Vec::new(),
         provenance: None,
+        if_plan: None,
     };
     let input_b = PublishInput {
         namespace: "garden".to_string(),
@@ -1712,7 +1789,9 @@ async fn pg_concurrent_publish_race() {
         changelog: None,
         archive: race_b,
         visibility: Some(Visibility::Private),
+        groups: Vec::new(),
         provenance: None,
+        if_plan: None,
     };
     let (res_a, res_b) = tokio::join!(
         publish_package(&h.state, &alice, input_a, None),
@@ -1777,5 +1856,366 @@ async fn pg_identical_publishers_adopt_an_existing_archive_once() {
     assert_eq!(a.2["archiveDigest"], b.2["archiveDigest"]);
     assert_eq!(h.state.store.get(path).await.unwrap(), archive);
     assert_eq!(publish_events(&h).await, 1);
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let mut owner = h.seed_person(r"TEST\boundowner", "boundowner", false).await;
+    let mut member = h
+        .seed_person(r"TEST\boundmember", "boundmember", false)
+        .await;
+    h.seed_team("plat", &mut owner, Some(&mut member)).await;
+
+    // 1. Register two disjoint repo bindings (skills-a, skills-b); overlapping root returns 409.
+    let create_a = Request::builder()
+        .method(Method::POST)
+        .uri("/teams/plat/bindings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "repoUrl": "https://git.contoso.internal/plat/monorepo",
+                "sourceRoot": "skills-a",
+                "protectedRef": "main"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (st, _, body) = h.send(&owner, create_a).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let binding_a: Value = serde_json::from_slice(&body).unwrap();
+    let binding_a_id = binding_a["id"].as_i64().unwrap() as i32;
+
+    let create_b = Request::builder()
+        .method(Method::POST)
+        .uri("/teams/plat/bindings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "repoUrl": "https://git.contoso.internal/plat/monorepo",
+                "sourceRoot": "skills-b",
+                "protectedRef": "main"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(h.send(&owner, create_b).await.0, StatusCode::CREATED);
+
+    let overlap = Request::builder()
+        .method(Method::POST)
+        .uri("/teams/plat/bindings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "repoUrl": "https://git.contoso.internal/plat/monorepo",
+                "sourceRoot": "skills-a/sub",
+                "protectedRef": "main"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(h.send(&owner, overlap).await.0, StatusCode::CONFLICT);
+
+    // 2. Direct publish a package, then verify publish-repo refuses silent takeover until owner adopts!
+    let direct_archive = make_skill_package("plat", "handoff", "Handoff helper.", None);
+    let (st, _, _) = h
+        .post_publish(
+            &owner,
+            "plat",
+            "handoff",
+            &[
+                ("archive", Some("pkg.zip"), direct_archive.as_slice()),
+                ("version", None, b"1.0.0".as_slice()),
+                ("visibility", None, b"private".as_slice()),
+            ],
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let pipeline_a = Identity {
+        account: "token:ci-a".to_string(),
+        display_name: "token:ci-a".to_string(),
+        is_machine: true,
+        namespaces: vec!["plat".to_string()],
+        token: Some(crate::auth::Token {
+            id: 501,
+            name: "ci-a".to_string(),
+            scope: "Publish".to_string(),
+            namespace: "plat".to_string(),
+            bundle: None,
+            binding_id: Some(binding_a_id),
+        }),
+        ..Default::default()
+    };
+
+    let repo_a_zip = make_zip(&[
+        (
+            "skills/handoff/SKILL.md",
+            b"---\nname: handoff\ndescription: Handoff helper from Git.\n---\nGit body.\n",
+        ),
+        (
+            "skills/handoff/discovery.yaml",
+            b"version: 1\nsummary: Handoff incidents across shifts.\ncategory: operations\ncapabilities:\n  - shift-handoff\nsystems:\n  - pager\naudience:\n  roles:\n    - sre\ndiscovery:\n  examples:\n    - Prepare shift handoff\n    - Summarize overnight issues\n    - List open P1 incidents for incoming on-call\n  negativeExamples:\n    - Reset password\n    - Approve vacation requests\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
+        ),
+    ]);
+    // Token pinned to binding_a cannot publish under sourceRoot=skills-b -> 403!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-b"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(h.send(&pipeline_a, req).await.0, StatusCode::FORBIDDEN);
+
+    // Silent takeover of direct package is refused (422 report with failed package)!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, req).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let takeover_report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        takeover_report["packages"][0]["errors"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("adoption"),
+        "expected adoption refusal: {takeover_report}"
+    );
+
+    // Owner approves Git adoption -> now bound preview + apply succeeds!
+    let adopt = Request::builder()
+        .method(Method::POST)
+        .uri("/packages/plat/handoff/adopt-git")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "bindingId": binding_a_id,
+                "sourceRepoUrl": "https://git.contoso.internal/plat/monorepo",
+                "sourceRoot": "skills-a",
+                "sourceBranch": "main"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(h.send(&owner, adopt).await.0, StatusCode::NO_CONTENT);
+
+    // Dry-run issues a bound planId!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
+        (
+            "sourceCommit",
+            None,
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("dryRun", None, b"true"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, req).await;
+    assert_eq!(st, StatusCode::OK);
+    let plan_resp: Value = serde_json::from_slice(&bytes).unwrap();
+    let plan_id = plan_resp["planId"].as_str().expect("planId").to_string();
+    assert!(plan_resp["expiresAt"].is_string());
+
+    // Read-only plan lookup shows pending.
+    let status_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/publish-plans/{plan_id}"))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, status_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let plan_status: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(plan_status["status"], "pending");
+
+    // Drifted archive with same ifPlan -> 409 Conflict!
+    let drifted_zip = make_zip(&[(
+        "skills/handoff/SKILL.md",
+        b"---\nname: handoff\ndescription: Drifted body.\n---\nDrifted.\n",
+    )]);
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &drifted_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+        ("ifPlan", None, plan_id.as_bytes()),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(h.send(&pipeline_a, req).await.0, StatusCode::CONFLICT);
+
+    // Matching archive with ifPlan -> 200 OK, applied!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
+        (
+            "sourceCommit",
+            None,
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("ifPlan", None, plan_id.as_bytes()),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, req).await;
+    assert_eq!(st, StatusCode::OK);
+    let applied: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(applied["packages"][0]["action"], "published");
+
+    // Replaying the same ifPlan returns the recorded result without error or double publish!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+        ("ifPlan", None, plan_id.as_bytes()),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, req).await;
+    assert_eq!(st, StatusCode::OK);
+    let replayed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        replayed["packages"][0]["version"],
+        applied["packages"][0]["version"]
+    );
+
+    // Unregistered repo trying to publish to a team with active bindings -> 403 Forbidden.
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/other-repo",
+        ),
+        ("sourceRoot", None, b"."),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, _) = h.send(&owner, req).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Source collision: another registered root (skills-b) trying to publish plat/handoff fails!
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-b"),
+        ("sourceBranch", None, b"main"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&owner, req).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let collision: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        collision["packages"][0]["errors"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different CI repository binding"),
+        "expected binding collision: {collision}"
+    );
+
+    // Detach from Git prevents the original repo from silently reclaiming it!
+    let detach = Request::builder()
+        .method(Method::POST)
+        .uri("/packages/plat/handoff/detach-git")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(&owner, detach).await.0, StatusCode::NO_CONTENT);
+
+    let (ct, body) = build_multipart(&[
+        ("archive", Some("repo.zip"), &repo_a_zip),
+        (
+            "sourceRepoUrl",
+            None,
+            b"https://git.contoso.internal/plat/monorepo",
+        ),
+        ("sourceRoot", None, b"skills-a"),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/namespaces/plat/publish-repo")
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let (st, _, bytes) = h.send(&pipeline_a, req).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let reclaim: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(reclaim["packages"][0]["errors"][0]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("detached from Git"));
+
     h.cleanup().await;
 }

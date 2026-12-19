@@ -17,8 +17,8 @@ const DETECTION_FRESH_FOR: Duration = Duration::from_secs(60);
 
 /// MSIX package family of Claude Desktop on Windows.
 pub const CLAUDE_DESKTOP_MSIX: &str = "Claude_pzs8sxrjxfjjc";
-/// What to do when no supported app is installed, primary apps first.
-pub const INSTALL_AN_APP: &str = "Install Claude Desktop, Cursor, Grok Build, or GitHub Copilot, or another supported app such as Claude Code, OpenCode, pi, Codex, or ChatGPT, then refresh.";
+/// What to do when no supported agent is installed, primary apps first.
+pub const INSTALL_AN_APP: &str = "Install a supported AI agent, then scan again.";
 const NOT_DETECTED: Detection = Detection {
     detected: false,
     version: None,
@@ -55,7 +55,7 @@ impl TargetId {
         Self::Chatgpt,
     ];
 
-    /// The apps V2 supports first: verified end to end and shown first.
+    /// The agents V2 supports first: verified end to end and shown first.
     pub fn is_tier1(self) -> bool {
         matches!(
             self,
@@ -276,6 +276,25 @@ pub fn saved_setup_apps(paths: &SystemPaths) -> Vec<TargetId> {
         .unwrap_or_default()
 }
 
+/// Choices for the marketplace helper, distinct from the full CLI compatibility list.
+/// Cursor desktop and Grok Build can coexist with separate connector files.
+/// Preserve an existing selection, otherwise prefer the desktop adapter.
+pub fn setup_agents(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
+    let mut agents = states(paths)?;
+    agents.retain(|a| a.detected && a.target_id != TargetId::Pi);
+    let cursor = agents.iter().find(|a| a.target_id == TargetId::Cursor);
+    let grok = agents.iter().find(|a| a.target_id == TargetId::GrokBuild);
+    if let (Some(c), Some(g)) = (cursor, grok) {
+        let hide = if g.selected && !c.selected {
+            TargetId::Cursor
+        } else {
+            TargetId::GrokBuild
+        };
+        agents.retain(|a| a.target_id != hide);
+    }
+    Ok(agents)
+}
+
 pub fn states(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
     let selected = saved_setup_apps(paths);
     let mut detections = detect_all();
@@ -340,7 +359,7 @@ fn reload_guidance(target: TargetId) -> &'static str {
         }
         TargetId::Pi => "Start a new pi session, or run /reload in the current one.",
         TargetId::ClaudeDesktop | TargetId::Chatgpt => {
-            "Quit and reopen the app after configuration changes."
+            "Quit and reopen the agent after configuration changes."
         }
     }
 }
@@ -500,6 +519,17 @@ impl Editor {
         }
         if let Some(program_files) = std::env::var_os("ProgramFiles") {
             programs.push(PathBuf::from(program_files).join(folder).join(exe));
+        }
+        if matches!(self, Self::Cursor) {
+            for folder in [
+                dirs::data_local_dir().map(|p| p.join("Programs")),
+                std::env::var_os("ProgramFiles").map(PathBuf::from),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                programs.push(folder.join("Grok Build").join("Grok Build.exe"));
+            }
         }
         programs
     }
@@ -869,7 +899,7 @@ fn first_dir_with_prefix(parent: &Path, prefix: &str) -> Option<PathBuf> {
     })
 }
 
-/// A program that isn't there, or, on Windows, one this app may not start,
+/// A program that isn't there, or, on Windows, one this agent may not start,
 /// such as a copy inside another app's MSIX package: not installed for us.
 fn is_missing_program_error(error: &str) -> bool {
     let error = error.to_ascii_lowercase();

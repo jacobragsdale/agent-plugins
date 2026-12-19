@@ -146,6 +146,10 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
         }
         None => &catalog.packages,
     };
+    let prefs = paths()
+        .map(|p| agent_plugins_core::preferences::read_or_default(&p))
+        .unwrap_or_default();
+    let declined: Vec<String> = prefs.declined_list();
     let mut hits = if wants_packages {
         rank_packages(
             package_pool,
@@ -157,6 +161,8 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
                 mode: SearchMode::Explicit,
                 caller_teams: &[],
                 limit: usize::MAX,
+                directory_ranking: false,
+                excluded_ids: &declined,
             },
         )
     } else {
@@ -193,8 +199,13 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
                 "trustTier": package.trust_tier,
                 "qualityTier": package.effective_quality_tier(),
                 "teamVerified": package.team_verified,
+                "directoryLinked": package.directory_linked,
                 "peerUsersInDepartment": package.peer_users_in_department.filter(|&n| n >= PEER_PRIVACY_FLOOR),
                 "reason": hit.reason,
+                "winningComponent": hit.winning_component,
+                "matchedTerms": hit.matched_terms,
+                "closestAlternative": hit.closest_alternative,
+                "abstain": hit.abstain,
                 "installs": package.installs,
                 "activeUsers": package.active_users,
             })
@@ -350,7 +361,7 @@ pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
                 }
             }
             Err(error) => notes.push(format!(
-                "Which apps can use it is unknown: the version could not be downloaded ({error})."
+                "Which agents can use it is unknown: the version could not be downloaded ({error})."
             )),
         }
         if args.include_files {
@@ -721,7 +732,7 @@ pub fn agents() -> Result<Report, CliError> {
     let mut text = Text::default();
     text.line(format!(
         "{:<18} {:<9} {:<8} {:<12} skills folder",
-        "app", "detected", "tier 1", "version"
+        "agent", "detected", "tier 1", "version"
     ));
     for state in &states {
         text.line(format!(
@@ -786,11 +797,11 @@ pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError>
     let configured = selected.join(", ");
     let found = detected.join(", ");
     let message = match (selected.is_empty(), detected.is_empty()) {
-        (true, true) => "No supported AI app was found or configured.".to_string(),
+        (true, true) => "No supported AI agent was found or configured.".to_string(),
         (false, true) => {
             format!("Configured for {configured}, but none were auto-detected in this session.")
         }
-        (true, false) => format!("Found {found}. No apps selected in setup."),
+        (true, false) => format!("Found {found}. No agents selected in setup."),
         (false, false) if selected == detected => format!("Found and configured {configured}."),
         _ => format!("Configured for {configured}. Detected {found} in this session."),
     };

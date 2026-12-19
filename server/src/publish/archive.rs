@@ -446,25 +446,57 @@ struct InspectDocument {
     #[serde(default)]
     errors: Vec<ValidationError>,
     #[serde(default)]
+    warnings: Vec<String>,
+    #[serde(default)]
     valid_installs: usize,
     #[serde(default)]
     source_id: Option<String>,
     #[serde(default)]
+    content_digest: String,
+    #[serde(default)]
+    listing_digest: String,
+    #[serde(default)]
     packages: Vec<InspectedPackage>,
 }
 
-/// Validates a source zip for `ns/package_id` in-process using `agent_plugins_package::inspection::inspect`,
-/// checking manifest strictness, credential scans, compiled binaries, stdio MCP prohibition, and IDs.
+/// Validates a source zip for `ns/package_id` in-process using `agent_plugins_package::inspection`,
+/// checking manifest strictness, sidecar discovery.yaml, credential scans, compiled binaries,
+/// stdio MCP prohibition, and IDs.
 pub async fn inspect_archive(
     ns: &str,
     package_id: &str,
     archive: Vec<u8>,
 ) -> std::result::Result<CheckedArchive, CheckFailure> {
+    inspect_archive_for_audience(
+        ns,
+        package_id,
+        archive,
+        agent_plugins_package::listing::AudienceFloor::Personal,
+        None,
+    )
+    .await
+}
+
+pub async fn inspect_archive_for_audience(
+    ns: &str,
+    package_id: &str,
+    archive: Vec<u8>,
+    audience: agent_plugins_package::listing::AudienceFloor,
+    taxonomy: Option<agent_plugins_package::listing::TaxonomySnapshot>,
+) -> std::result::Result<CheckedArchive, CheckFailure> {
     let ns_owned = ns.to_string();
     let pkg_owned = package_id.to_string();
-    let result = crate::blocking(move || Ok(inspect_archive_sync(&ns_owned, &pkg_owned, &archive)))
-        .await
-        .map_err(CheckFailure::Error)?;
+    let result = crate::blocking(move || {
+        Ok(inspect_archive_sync(
+            &ns_owned,
+            &pkg_owned,
+            &archive,
+            audience,
+            taxonomy.as_ref(),
+        ))
+    })
+    .await
+    .map_err(CheckFailure::Error)?;
     result
 }
 
@@ -472,6 +504,8 @@ fn inspect_archive_sync(
     ns: &str,
     package_id: &str,
     archive: &[u8],
+    audience: agent_plugins_package::listing::AudienceFloor,
+    taxonomy: Option<&agent_plugins_package::listing::TaxonomySnapshot>,
 ) -> std::result::Result<CheckedArchive, CheckFailure> {
     let survey = survey_zip(archive).map_err(CheckFailure::Error)?;
     if !survey.has_manifest {
@@ -484,8 +518,14 @@ fn inspect_archive_sync(
     let dir = temp.path().join("source");
     extract_zip_to(archive, &survey.prefix, &dir).map_err(CheckFailure::Error)?;
     let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+    let target_label = format!("{ns}/{package_id}");
 
-    let doc: InspectDocument = match agent_plugins_package::inspection::inspect(&canonical_dir) {
+    let doc: InspectDocument = match agent_plugins_package::inspection::inspect_with_options(
+        &canonical_dir,
+        audience,
+        &target_label,
+        taxonomy,
+    ) {
         Ok(value) => serde_json::from_value(value).map_err(|err| {
             CheckFailure::Error(Error::internal(format!("Inspection output error: {err}")))
         })?,
@@ -547,9 +587,24 @@ fn inspect_archive_sync(
     for server in &mut package.mcp_servers {
         server.normalize();
     }
+    let has_sidecar = package
+        .skills
+        .iter()
+        .any(|s| s.listing.as_ref().is_some_and(|l| l.has_sidecar))
+        || package
+            .mcp_servers
+            .iter()
+            .any(|s| s.listing.as_ref().is_some_and(|l| l.has_sidecar));
 
     let manifest = package_manifest(archive).map_err(CheckFailure::Error)?;
-    Ok(CheckedArchive { package, manifest })
+    Ok(CheckedArchive {
+        package,
+        manifest,
+        content_digest: doc.content_digest,
+        listing_digest: doc.listing_digest,
+        warnings: doc.warnings,
+        has_sidecar,
+    })
 }
 
 /// Computes content fingerprints for each skill in the archive, matching `Guidance.Inspect`
@@ -634,16 +689,6 @@ pub fn diff_files(
     }
     files.sort_by(|a, b| ordinal_cmp(&a.path, &b.path));
     files
-}
-
-pub fn files_equal(
-    proposed: &BTreeMap<String, Vec<u8>>,
-    current: &BTreeMap<String, Vec<u8>>,
-) -> bool {
-    proposed.len() == current.len()
-        && proposed
-            .iter()
-            .all(|(k, v)| current.get(k).is_some_and(|other| other == v))
 }
 
 fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
