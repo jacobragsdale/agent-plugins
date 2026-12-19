@@ -5,6 +5,7 @@ import type { ApiResponse } from "@basis/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 export type Visibility = "inherit" | "public" | "private";
+export type QualityTier = "official" | "team" | "community";
 
 export interface TeamMembership {
   readonly namespace: string;
@@ -22,6 +23,10 @@ export interface ConnectedApp {
   readonly installed?: readonly string[] | null;
 }
 
+export interface ConnectedDevice extends ConnectedApp {
+  readonly device: string;
+}
+
 export interface Me {
   readonly account: string;
   readonly namespace: string;
@@ -31,6 +36,9 @@ export interface Me {
   readonly groups: readonly string[];
   readonly teams: readonly TeamMembership[];
   readonly app: ConnectedApp | null;
+  readonly department?: string | null;
+  readonly title?: string | null;
+  readonly devices?: readonly ConnectedDevice[];
 }
 
 export interface Publisher {
@@ -57,8 +65,11 @@ export interface McpServerFact {
   readonly name: string;
   readonly transport: string;
   readonly url?: string | null;
+  readonly command?: string | null;
+  readonly args?: readonly string[];
   readonly remote: boolean;
   readonly auth?: string | null;
+  readonly runtime?: string | null;
   readonly headerNames: readonly string[];
   readonly env: readonly EnvFact[];
 }
@@ -85,12 +96,182 @@ export interface CatalogPackage {
   readonly publishedAt?: string | null;
   readonly restricted: boolean;
   readonly sharedWithYou: boolean;
+  readonly qualityTier?: QualityTier;
+  readonly officialOverride?: boolean;
+  readonly teamVerified?: boolean;
+  readonly peerUsersInDepartment?: number | null;
+}
+
+export interface CatalogBundle {
+  readonly id: string;
+  readonly namespace: string;
+  readonly bundleId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly members: readonly string[];
+  readonly composition: { readonly skills: number; readonly mcpServers: number };
+  readonly restricted: boolean;
+  readonly sharedWithYou: boolean;
+  readonly updatedAt?: string | null;
+}
+
+export interface StarterKitRef {
+  readonly namespace: string;
+  readonly teamName?: string | null;
+  readonly bundle: string;
 }
 
 export interface Catalog {
   readonly generatedAt?: string | null;
   readonly packages: readonly CatalogPackage[];
   readonly revoked: readonly string[];
+  readonly bundles?: readonly CatalogBundle[];
+  readonly starterKits?: readonly StarterKitRef[];
+  readonly onboardingBundle?: string | null;
+}
+
+export interface SearchResultItem {
+  readonly package: CatalogPackage;
+  readonly score: number;
+  readonly reason: string;
+}
+
+export interface SearchCountsByKind {
+  readonly all: number;
+  readonly skill: number;
+  readonly mcp: number;
+}
+
+export interface SearchResponse {
+  readonly query: string;
+  readonly mode: string;
+  readonly total: number;
+  readonly nextOffset?: number | null;
+  readonly countsByKind?: SearchCountsByKind | undefined;
+  readonly results: readonly SearchResultItem[];
+}
+
+export interface SearchQueryParams {
+  readonly q: string;
+  readonly kind?: string | undefined;
+  readonly tier?: QualityTier | undefined;
+  readonly team?: string | undefined;
+  readonly mode?: "explicit" | "nudge" | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface StarterBundleRecommendation {
+  readonly id: string;
+  readonly namespace: string;
+  readonly bundleId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly teamName?: string | null;
+  readonly isOnboarding: boolean;
+  readonly members: readonly CatalogPackage[];
+}
+
+export interface Recommendations {
+  readonly department?: string | null;
+  readonly starterBundles: readonly StarterBundleRecommendation[];
+  readonly forYourTeam: readonly CatalogPackage[];
+  readonly companyEssentials: readonly CatalogPackage[];
+  readonly popularWithPeers: readonly CatalogPackage[];
+}
+
+export interface BundleDetail {
+  readonly id: string;
+  readonly namespace: string;
+  readonly bundleId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly members: readonly string[];
+  readonly hiddenMembers: number;
+  readonly publisher: Publisher;
+  readonly lane: string;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+  readonly owned: boolean;
+  readonly visibility: Visibility;
+  readonly effective: Visibility;
+  readonly grantTeamItems: boolean;
+  readonly packages: readonly CatalogPackage[];
+}
+
+export interface AdminOverview {
+  readonly activeUsers7d: number;
+  readonly activeUsers30d: number;
+  readonly totalPackages: number;
+  readonly officialPackages: number;
+  readonly revokedPackages: number;
+  readonly totalTeams: number;
+  readonly pendingReviews: number;
+  readonly agentMix: Readonly<Record<string, number>>;
+  readonly departments: readonly { readonly department: string; readonly users: number }[];
+  readonly topPackages: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly qualityTier: string;
+    readonly activeUsers: number;
+    readonly installs: number;
+  }[];
+  readonly topMcpServers: readonly {
+    readonly server: string;
+    readonly calls30d: number;
+    readonly errors30d: number;
+    readonly p95Ms?: number | null;
+  }[];
+}
+
+export interface AdminPackageRow {
+  readonly id: string;
+  readonly namespace: string;
+  readonly packageId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly kind: string;
+  readonly lane: string;
+  readonly qualityTier: QualityTier;
+  readonly officialOverride: boolean;
+  readonly teamVerified: boolean;
+  readonly effectiveVisibility: string;
+  readonly liveVersion?: string | null;
+  readonly activeUsers: number;
+  readonly installs: number;
+  readonly revoked: boolean;
+  readonly updatedAt: string;
+}
+
+export interface AuditEventRow {
+  readonly id: number;
+  readonly at: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly target: string;
+  readonly detail?: string | null;
+}
+
+export interface PublicReview {
+  readonly id: string;
+  readonly namespace: string;
+  readonly packageId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly liveVersion?: string | null;
+  readonly publishedBy: string;
+  readonly publishedAt: string;
+  readonly changelog?: string | null;
+  readonly componentKinds: readonly string[];
+  readonly mcpServers: readonly McpServerFact[];
+  readonly trustTier?: string | null;
+  readonly audience: string;
+  readonly installedBase: number;
+}
+
+export interface ReviewRequest {
+  readonly decision: "approve" | "reject";
+  readonly version: string;
+  readonly note?: string | undefined;
 }
 
 export interface VersionInfo {
@@ -251,6 +432,12 @@ async function sendJson<T>(
 export const keys = {
   access: (ns: string, pkg?: string): readonly string[] =>
     pkg ? ["access", ns, pkg] : ["access", ns],
+  admin: ["admin"] as const,
+  adminAudit: (limit: number) => ["admin", "audit", limit] as const,
+  adminOverview: ["admin", "overview"] as const,
+  adminPackages: (q: string) => ["admin", "packages", q] as const,
+  adminReviews: ["admin", "reviews"] as const,
+  bundle: (ns: string, bundleId: string) => ["bundle", ns, bundleId] as const,
   catalog: ["catalog"] as const,
   directory: ["directory"] as const,
   downloads: ["downloads"] as const,
@@ -259,6 +446,17 @@ export const keys = {
   files: (ns: string, pkg: string, ver: string) => ["files", ns, pkg, ver] as const,
   me: ["me"] as const,
   pkg: (ns: string, pkg: string) => ["package", ns, pkg] as const,
+  recommendations: ["recommendations"] as const,
+  search: (params: SearchQueryParams) =>
+    [
+      "search",
+      params.q,
+      params.kind ?? "",
+      params.tier ?? "",
+      params.team ?? "",
+      params.mode ?? "explicit",
+      params.limit ?? 50,
+    ] as const,
   team: (ns: string) => ["team", ns] as const,
   teams: ["teams"] as const,
   tokens: (ns: string) => ["tokens", ns] as const,
@@ -274,6 +472,105 @@ export function useMe() {
 
 export function useCatalog() {
   return useQuery({ queryFn: () => getJson<Catalog>("/v2/catalog"), queryKey: keys.catalog });
+}
+
+export function useRecommendations(enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<Recommendations>("/v2/recommendations"),
+    queryKey: keys.recommendations,
+  });
+}
+
+// All tabs and local filters operate on one complete ranked set.
+export async function loadSearchPages(
+  fetchPage: (offset: number) => Promise<SearchResponse>,
+  signal: AbortSignal,
+): Promise<SearchResponse> {
+  const first = await fetchPage(0);
+  if (first.nextOffset == null) return first;
+  const results = [...first.results];
+  let offset: number | null | undefined = first.nextOffset;
+  while (offset != null) {
+    signal.throwIfAborted();
+    if (offset !== results.length || offset >= first.total)
+      throw new Error("Invalid search offset");
+    const page = await fetchPage(offset);
+    if (!page.results.length || page.total !== first.total)
+      throw new Error("Search results changed");
+    results.push(...page.results);
+    offset = page.nextOffset;
+  }
+  if (new Set(results.map((hit) => hit.package.id)).size !== first.total) {
+    throw new Error("Search results changed");
+  }
+  return { ...first, results, nextOffset: null };
+}
+
+export function useSearch(params: SearchQueryParams, enabled = true) {
+  const trimmed = params.q.trim();
+  const normalized: SearchQueryParams = { ...params, q: trimmed };
+  return useQuery({
+    enabled: enabled && trimmed.length > 0,
+    queryFn: ({ signal }) => {
+      const qs = new URLSearchParams();
+      qs.set("q", trimmed);
+      if (normalized.kind) qs.set("kind", normalized.kind);
+      if (normalized.tier) qs.set("tier", normalized.tier);
+      if (normalized.team) qs.set("team", normalized.team);
+      qs.set("mode", normalized.mode ?? "explicit");
+      if (normalized.limit !== undefined) qs.set("limit", String(normalized.limit));
+      return loadSearchPages((offset) => {
+        qs.set("offset", String(offset));
+        return getJson<SearchResponse>(`/v2/search?${qs.toString()}`);
+      }, signal);
+    },
+    queryKey: keys.search(normalized),
+    retry: false,
+  });
+}
+
+export function useBundle(ns: string, bundleId: string) {
+  return useQuery({
+    queryFn: () => getJson<BundleDetail>(`/v2/bundles/${enc(ns)}/${enc(bundleId)}`),
+    queryKey: keys.bundle(ns, bundleId),
+  });
+}
+
+export function useAdminOverview(enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<AdminOverview>("/v2/admin/overview"),
+    queryKey: keys.adminOverview,
+  });
+}
+
+export function useAdminPackages(q = "", enabled = true) {
+  const trimmed = q.trim();
+  return useQuery({
+    enabled,
+    queryFn: () =>
+      getJson<readonly AdminPackageRow[]>(
+        trimmed ? `/v2/admin/packages?q=${enc(trimmed)}` : "/v2/admin/packages",
+      ),
+    queryKey: keys.adminPackages(trimmed),
+  });
+}
+
+export function useAdminAudit(limit = 100, enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<readonly AuditEventRow[]>(`/v2/admin/audit?limit=${String(limit)}`),
+    queryKey: keys.adminAudit(limit),
+  });
+}
+
+export function useAdminReviews(enabled = true) {
+  return useQuery({
+    enabled,
+    queryFn: () => getJson<readonly PublicReview[]>("/v2/admin/reviews"),
+    queryKey: keys.adminReviews,
+  });
 }
 
 export function usePackage(ns: string, pkg: string) {
@@ -520,4 +817,52 @@ export function useTokenMutations(ns: string) {
       onSuccess: refresh,
     }),
   };
+}
+
+export function usePromoteOfficial() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ ns, pkg, official }: { ns: string; pkg: string; official: boolean }) =>
+      sendJson(`/v2/admin/packages/${enc(ns)}/${enc(pkg)}/official`, official ? "PUT" : "DELETE"),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.admin }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
+      ]);
+    },
+  });
+}
+
+export function useAdminRevokePackage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ ns, pkg, revoke }: { ns: string; pkg: string; revoke: boolean }) =>
+      sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}/revoke`, revoke ? "PUT" : "DELETE"),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.admin }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
+      ]);
+    },
+  });
+}
+
+export function useDecideReview() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ ns, pkg, request }: { ns: string; pkg: string; request: ReviewRequest }) =>
+      sendJson(`/v2/admin/reviews/${enc(ns)}/${enc(pkg)}`, "POST", request),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.admin }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: keys.recommendations }),
+        qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
+      ]);
+    },
+  });
 }

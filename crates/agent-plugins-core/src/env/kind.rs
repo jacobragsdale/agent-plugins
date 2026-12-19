@@ -86,5 +86,9 @@ pub(crate) fn classify(inputs: &Inputs) -> &'static str {
 
 /// `windows-vdi`, `windows`, `wsl`, `linux-container`, or `linux`.
 pub fn environment_kind() -> &'static str {
-    classify(&Inputs::live())
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        classify(&Inputs::live())
+    }
 }

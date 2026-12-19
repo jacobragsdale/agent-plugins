@@ -21,9 +21,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  UsersIcon,
   toast,
 } from "@basis/ui";
 import { CodeEditor } from "@basis/ui/editor";
+import { Markdown, splitFrontmatter } from "@basis/ui/markdown";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import type { ReactElement } from "react";
@@ -35,15 +37,21 @@ import {
   useRevokePackage,
   useYankVersion,
 } from "#api/client.ts";
-import {
-  InstallAction,
-  SetupDialog,
-  hasApps,
-  needsUpgrade,
-  formatAgentName,
-} from "#components/setup-banner.tsx";
-import { PluginIcon } from "#components/package-card.tsx";
+import { qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
+import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
+import {
+  allInstalledIds,
+  deviceDisplayLabel,
+  devicesWithPackage,
+  formatAgentName,
+  hasApps,
+  InstallAction,
+  needsUpgrade,
+  primaryDevice,
+  SetupDialog,
+  UninstallAction,
+} from "#components/setup-banner.tsx";
 import { SkillFileExplorer } from "#components/skill-file-explorer.tsx";
 
 const AUTH_LABELS: Readonly<Record<string, string>> = {
@@ -79,6 +87,7 @@ export function PackagePage({
   if (isLoading) {
     return (
       <Page title={`${ns}/${pkg}`}>
+        <title>{`${ns}/${pkg} · Agent Plugins`}</title>
         <div className="space-y-4">
           <Skeleton className="h-24 rounded-md" />
           <Skeleton className="h-[520px] rounded-md" />
@@ -90,6 +99,7 @@ export function PackagePage({
   if (error || !detail) {
     return (
       <Page title={`${ns}/${pkg}`}>
+        <title>{`${ns}/${pkg} · Agent Plugins`}</title>
         <Alert variant="destructive">
           <AlertTitle>Package unavailable</AlertTitle>
           <AlertDescription>
@@ -102,15 +112,38 @@ export function PackagePage({
     );
   }
 
-  const installed = (me?.app?.installed ?? []).includes(detail.id);
+  const installedAnywhere = allInstalledIds(me).has(detail.id);
+  const primary = primaryDevice(me);
+  const multiDevice = (me?.devices?.length ?? 0) > 1;
+  const installedHere = primary ? (primary.installed ?? []).includes(detail.id) : installedAnywhere;
+  const installedDevices = devicesWithPackage(me, detail.id);
+  const otherDevices = primary ? installedDevices.filter((d) => d.device !== primary.device) : [];
+  const installed = installedHere;
   const isMcp = detail.kind === "mcp" || detail.mcpServers.length > 0;
+  const tier = qualityTierOf(detail);
+  const publisherName = detail.teamName ?? detail.publisher?.displayName ?? detail.namespace;
+  const peerCount =
+    detail.peerUsersInDepartment != null && detail.peerUsersInDepartment >= 5
+      ? detail.peerUsersInDepartment
+      : null;
   const activeVersion = selectedVersion ?? detail.version ?? detail.versions[0]?.version ?? null;
   const canEdit = detail.owned || Boolean(me?.admin);
   const agentPrompt = installed
     ? `Help me get started with ${detail.name}. What can I ask you to do, and what do you need from me?`
     : `Find ${detail.name} in the company marketplace and show me an example of how I could use it.`;
   const upgrade = needsUpgrade(me);
-  const apps = hasApps(me) ? me?.app?.agents?.map(formatAgentName).join(", ") : undefined;
+  const connectedAgents = [
+    ...new Set([
+      ...(me?.app?.agents ?? []),
+      ...(me?.devices ?? []).flatMap((device) => device.agents ?? []),
+    ]),
+  ];
+  const apps =
+    hasApps(me) && connectedAgents.length > 0
+      ? connectedAgents.map(formatAgentName).join(", ")
+      : undefined;
+
+  const readmeBody = detail.readme ? splitFrontmatter(detail.readme).body.trim() : "";
 
   const requirements = detail.mcpServers.flatMap((server) => server.env);
   const signIns = [
@@ -169,40 +202,72 @@ export function PackagePage({
 
   return (
     <div className="space-y-7">
+      <title>{`${detail.name} · Agent Plugins`}</title>
       <div className="flex flex-wrap items-center gap-5">
         <PluginIcon pkg={detail} />
         <div className="min-w-[200px] flex-1">
-          <h1 className="text-2xl font-bold tracking-heading wrap-anywhere">{detail.name}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {isMcp ? "MCP server" : "Skill"} ·{" "}
-            {detail.teamName ?? detail.publisher?.displayName ?? detail.namespace}{" "}
-            {detail.restricted && "· Limited access"}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-heading wrap-anywhere">{detail.name}</h1>
+            <QualityTierBadge tier={tier} teamVerified={detail.teamVerified} verbose />
+          </div>
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+            <span>{isMcp ? "MCP server" : "Skill"}</span>
+            <span aria-hidden="true">·</span>
+            <span>{publisherName}</span>
+            {detail.restricted && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Limited access</span>
+              </>
+            )}
+            {peerCount !== null && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <UsersIcon className="size-3.5" aria-hidden="true" />
+                  Used by {peerCount} in {me?.department ?? "your department"}
+                </span>
+              </>
+            )}
           </p>
         </div>
-        {installed ? (
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1 text-sm text-success">
-              <CheckIcon aria-hidden="true" className="size-5" />
-              Installed
-            </span>
+        {installedHere ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-col items-end gap-0.5">
+              <span className="flex items-center gap-1 text-sm text-success">
+                <CheckIcon aria-hidden="true" className="size-5" />
+                {multiDevice ? "Installed on this computer" : "Installed"}
+              </span>
+              {otherDevices.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  Also on {otherDevices.map(deviceDisplayLabel).join(", ")}
+                </span>
+              )}
+            </div>
             {upgrade ? (
               <SetupDialog trigger={<Button variant="outline">Update Agent Plugins</Button>} />
             ) : (
-              <ButtonLink
-                variant="outline"
-                render={<a href={`agent-plugins://uninstall/${detail.id}`} />}
-              >
-                Uninstall
-              </ButtonLink>
+              <UninstallAction id={detail.id} name={detail.name} device={primary?.device} />
             )}
           </div>
         ) : (
-          !detail.revoked && detail.version && <InstallAction id={detail.id} name={detail.name} />
+          <div className="flex flex-wrap items-center gap-3">
+            {otherDevices.length > 0 && (
+              <span className="text-xs text-muted-foreground">
+                Installed on another device ({otherDevices.map(deviceDisplayLabel).join(", ")})
+              </span>
+            )}
+            {!detail.revoked && detail.version && (
+              <InstallAction id={detail.id} name={detail.name} />
+            )}
+          </div>
         )}
       </div>
+
       <p className="max-w-3xl text-base leading-relaxed text-muted-foreground">
         {detail.description}
       </p>
+
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-6">
           {detail.revoked && (
@@ -214,27 +279,51 @@ export function PackagePage({
             </Alert>
           )}
 
-          {!detail.revoked && detail.version && (
-            <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6">
-              <h2 className="font-semibold">
-                {installed ? "Try it in a new chat" : "How to use this plugin"}
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                {installed
-                  ? "Restart your AI app after installing."
-                  : "Select Install and confirm the details on your computer. Then restart your AI app."}{" "}
-                {isMcp
-                  ? "Ask your assistant to use this tool."
-                  : "Describe your task and ask your assistant to use this skill."}
-              </p>
-              {hasApps(me) && (
-                <div className="flex items-start gap-3 rounded-xl bg-primary/5 p-4 text-sm wrap-anywhere">
+          {/* Plain-English overview visible by default */}
+          <section className="space-y-4 rounded-[16px] border border-edge bg-card p-6">
+            <h2 className="text-base font-semibold">What this plugin does</h2>
+            {readmeBody ? (
+              <Markdown
+                content={detail.readme ?? ""}
+                frontmatter="strip"
+                headingStart="h3"
+                leadingTitle="hide"
+                width="full"
+              />
+            ) : (
+              <div className="space-y-3 text-sm leading-relaxed text-muted-foreground">
+                <p>{detail.description}</p>
+                {detail.components.length > 0 && (
+                  <ul className="list-disc space-y-1.5 pl-5">
+                    {detail.components.map((component) => (
+                      <li key={`${component.kind}:${component.name}`}>
+                        <span className="font-medium text-foreground">{component.name}</span>
+                        {component.description && ` — ${component.description}`}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {!detail.revoked && detail.version && (
+              <div className="space-y-2.5 border-t border-border/60 pt-4">
+                <h3 className="text-sm font-semibold">
+                  {installed ? "Try it in a new chat" : "Example prompt"}
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  {installed
+                    ? "Restart your AI app after installing, then try asking:"
+                    : "Select Install and confirm on your computer. After restarting your AI app, try asking:"}
+                </p>
+                <div className="flex items-start justify-between gap-3 rounded-xl bg-primary/5 p-4 text-sm wrap-anywhere">
                   <span>“{agentPrompt}”</span>
                   <CopyButton value={agentPrompt} label="Copy prompt" />
                 </div>
-              )}
-            </section>
-          )}
+              </div>
+            )}
+          </section>
+
           {(signIns.length > 0 || requirements.length > 0) && (
             <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
               <h2 className="text-base font-semibold">What you’ll need</h2>
@@ -360,6 +449,7 @@ export function PackagePage({
             </details>
           )}
         </div>
+
         <div className="min-w-0 space-y-4">
           <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
             <h2 className="font-semibold">Your AI apps</h2>
@@ -367,10 +457,12 @@ export function PackagePage({
               {upgrade
                 ? "Update Agent Plugins to manage your skills here."
                 : apps
-                  ? `Last connected to ${apps}.`
+                  ? `Configured for ${apps}.`
                   : "Connect an app like Copilot or Cursor before your first install."}
             </p>
             <SetupDialog
+              id={!installed && !detail.revoked && detail.version ? detail.id : undefined}
+              name={!installed && !detail.revoked && detail.version ? detail.name : undefined}
               trigger={
                 <Button variant="outline">
                   {upgrade
@@ -382,6 +474,7 @@ export function PackagePage({
               }
             />
           </section>
+
           <details className="space-y-4">
             <summary className="cursor-pointer text-sm font-medium">About this plugin</summary>
             <AccessPanel ns={ns} pkg={pkg} canEdit={canEdit} restricted={detail.restricted} />
@@ -397,10 +490,12 @@ export function PackagePage({
                   <span className="font-mono">{detail.id}</span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-muted-foreground">Quality tier</span>
+                  <span className="capitalize">{tier}</span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-muted-foreground">Publisher</span>
-                  <span>
-                    {detail.teamName ?? detail.publisher?.displayName ?? detail.namespace}
-                  </span>
+                  <span>{publisherName}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Active Users</span>

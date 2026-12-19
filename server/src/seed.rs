@@ -22,16 +22,30 @@ pub async fn seed_if_empty(state: &AppState) -> Result<()> {
         .get("Auth__DevAccount")
         .unwrap_or("developer")
         .to_string();
+    let dev_ns = dev_account.to_ascii_lowercase();
     let user_id: i32 = sqlx::query_scalar(
-        r#"INSERT INTO "Users" ("Account", "Key", "DisplayName", "Namespace", "CreatedAt", "LastSeenAt")
-           VALUES ($1, $2, 'Developer', $3, now(), now())
-           ON CONFLICT ("Key") DO UPDATE SET "LastSeenAt" = now()
+        r#"INSERT INTO "Users" ("Account", "Key", "DisplayName", "Namespace", "Department", "Title", "CreatedAt", "LastSeenAt")
+           VALUES ($1, $2, 'Developer', $3, 'Engineering', 'Staff Engineer', now(), now())
+           ON CONFLICT ("Key") DO UPDATE SET
+               "Department" = coalesce("Users"."Department", EXCLUDED."Department"),
+               "Title" = coalesce("Users"."Title", EXCLUDED."Title"),
+               "LastSeenAt" = now()
            RETURNING "Id""#,
     )
     .bind(&dev_account)
-    .bind(dev_account.to_ascii_lowercase())
-    .bind(dev_account.to_ascii_lowercase())
+    .bind(&dev_ns)
+    .bind(&dev_ns)
     .fetch_one(&state.db)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "OwnerUserId", "FirstSeenAt", "LastPublishedAt")
+           VALUES ($1, 'Developer', 'Personal', $2, now(), '0001-01-01T00:00:00Z'::timestamptz)
+           ON CONFLICT ("Namespace") DO NOTHING"#,
+    )
+    .bind(&dev_ns)
+    .bind(user_id)
+    .execute(&state.db)
     .await?;
 
     // Create two teams with AD group bindings so RBAC is visible out of the box.
@@ -74,10 +88,12 @@ pub async fn seed_if_empty(state: &AppState) -> Result<()> {
     let admin = Identity {
         account: dev_account.clone(),
         display_name: "Developer".to_string(),
-        namespace: dev_account.to_ascii_lowercase(),
+        department: Some("Engineering".to_string()),
+        title: Some("Staff Engineer".to_string()),
+        namespace: dev_ns.clone(),
         user_id: Some(user_id),
         namespaces: vec![
-            dev_account.to_ascii_lowercase(),
+            dev_ns.clone(),
             "official".to_string(),
             "data-team".to_string(),
             "research".to_string(),
@@ -377,7 +393,69 @@ day_count:
     .execute(&state.db)
     .await?;
 
-    // 6. Seed a sample heartbeat so the developer sees "Connected" + 2 installed packages in /installed!
+    // 6. Personal community skill so all 3 quality tiers (official, team, community) appear in dev.
+    publish_files(
+        state,
+        &admin,
+        &dev_ns,
+        "meeting-notes",
+        "1.0.0",
+        "Meeting Notes & Action Items",
+        "Turn rough meeting transcripts into concise decisions, owners, and dated follow-up actions.",
+        vec!["meetings", "notes", "productivity"],
+        Visibility::Public,
+        vec![(
+            "SKILL.md",
+            r#"---
+name: meeting-notes
+description: Turn rough meeting transcripts into concise decisions, owners, and dated follow-up actions.
+tags: [meetings, notes, productivity]
+---
+
+# Meeting Notes & Action Items
+
+Summarize raw notes or transcripts into three short sections:
+
+1. **Decisions**: Concrete outcomes agreed in the room.
+2. **Action Items**: Markdown table with **Owner**, **Task**, and **Due Date**.
+3. **Open Questions**: Unresolved items that need follow-up before the next meeting.
+
+## Example Prompt
+
+> "Turn these standup notes into decisions and an action-item table for the Engineering team."
+"#,
+        )],
+    )
+    .await?;
+
+    // 7. Seed two starter bundles (company onboarding + data-team starter kit).
+    sqlx::query(
+        r#"INSERT INTO "Bundles"
+               ("Namespace", "BundleId", "Name", "Description", "Members", "GrantTeamItems", "UpdatedBy", "CreatedAt", "UpdatedAt")
+           VALUES
+               ('official', 'onboarding', 'Company Essentials Starter Kit',
+                'Core company-approved skills and remote MCP servers recommended for everyone.',
+                ARRAY['official/sql-migration-review', 'official/jira-remote'],
+                false, $1, now(), now()),
+               ('data-team', 'starter-kit', 'Data Engineering Starter Kit',
+                'Triage runbooks, warehouse queries, and SQL review checklists for Data Engineering.',
+                ARRAY['data-team/overnight-triage', 'data-team/warehouse-mcp', 'official/sql-migration-review'],
+                false, $1, now(), now())
+           ON CONFLICT ("Namespace", "BundleId") DO NOTHING"#,
+    )
+    .bind(&dev_account)
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query(
+        r#"UPDATE "Publishers"
+           SET "StarterKitNamespace" = 'data-team', "StarterKitBundleId" = 'starter-kit'
+           WHERE "Namespace" = 'data-team'"#,
+    )
+    .execute(&state.db)
+    .await?;
+
+    // 8. Seed a sample heartbeat so the developer sees "Connected" + 2 installed packages in /installed!
     sqlx::query(
         r#"INSERT INTO "Heartbeats" ("UserId", "Device", "OsBuild", "ClientVersion", "Environment", "Agents", "Installed", "InstalledVersionsJson", "ChecksJson", "OccurredAt", "ReceivedAt")
            VALUES ($1, 'WORKSTATION-01', 'Windows 11 24H2', '2.1.0', 'windows-vdi',
@@ -392,7 +470,9 @@ day_count:
     .execute(&state.db)
     .await?;
 
-    tracing::info!("Seeded 5 demo packages (3 skills, 2 remote MCP servers) and 2 RBAC teams");
+    tracing::info!(
+        "Seeded 6 demo packages (4 skills, 2 remote MCP servers), 2 starter bundles, and 2 RBAC teams"
+    );
     Ok(())
 }
 

@@ -98,6 +98,7 @@ pub(crate) struct PackageRow {
     pub revoked_at: Option<DateTime<Utc>>,
     pub revoked_by_admin: bool,
     pub managed_by_git: bool,
+    pub official_override: bool,
     pub deprecated_at: Option<DateTime<Utc>>,
     pub deprecated_replaced_by: Option<String>,
     pub deprecation_message: Option<String>,
@@ -400,6 +401,8 @@ pub fn routes() -> Router<AppState> {
             "/catalog",
             get(catalog::get_catalog).layer(tower_http::compression::CompressionLayer::new()),
         )
+        .route("/search", get(catalog::get_search))
+        .route("/recommendations", get(catalog::get_recommendations))
         .route("/mine", get(catalog::get_mine))
         .route("/packages/{ns}/{packageId}", get(catalog::get_package))
         .route("/access/{ns}", get(rules::get_space).put(rules::set_space))
@@ -467,6 +470,49 @@ pub(crate) async fn active_counts(db: &PgPool) -> Result<Vec<(String, i64)>> {
     )
     .fetch_all(db)
     .await?)
+}
+
+/// Namespaces that have at least one AD group binding in `"TeamGroupBindings"`.
+pub(crate) async fn load_verified_teams(db: &PgPool) -> Result<HashSet<String>> {
+    let rows: Vec<String> =
+        sqlx::query_scalar(r#"SELECT DISTINCT "Namespace" FROM "TeamGroupBindings""#)
+            .fetch_all(db)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Distinct active users in the caller's department per package (30-day heartbeats),
+/// strictly filtered to counts >= `PEER_PRIVACY_FLOOR` (5).
+pub(crate) async fn peer_counts_for_department(
+    db: &PgPool,
+    department: Option<&str>,
+) -> Result<HashMap<String, u64>> {
+    let Some(dept) = department.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Ok(HashMap::new());
+    };
+    let floor = agent_plugins_package::search::PEER_PRIVACY_FLOOR;
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT pkg, COUNT(DISTINCT h."UserId")::bigint AS cnt
+           FROM "Heartbeats" h
+           JOIN "Users" u ON u."Id" = h."UserId"
+           CROSS JOIN LATERAL unnest(h."Installed") AS pkg
+           WHERE h."OccurredAt" >= now() - interval '30 days'
+             AND u."Department" IS NOT NULL
+             AND lower(u."Department") = lower($1)
+           GROUP BY pkg
+           HAVING COUNT(DISTINCT h."UserId") >= $2"#,
+    )
+    .bind(dept)
+    .bind(floor as i64)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(pkg, cnt)| {
+            let n = cnt.max(0) as u64;
+            (n >= floor).then_some((pkg, n))
+        })
+        .collect())
 }
 
 /// Loads every access rule, overriding blocked personal publishers' namespaces and items to empty private rules.
@@ -673,6 +719,24 @@ pub(crate) fn lane(ns: &str, publisher: Option<&PublisherInfo>) -> &'static str 
     }
 }
 
+pub(crate) fn quality_tier(
+    ns: &str,
+    official_override: bool,
+    publisher: Option<&PublisherInfo>,
+) -> &'static str {
+    if ns == OFFICIAL_NAMESPACE || official_override {
+        "official"
+    } else if publisher.is_some_and(|p| p.kind == "Team") {
+        "team"
+    } else {
+        "community"
+    }
+}
+
+pub(crate) fn is_team_verified(tier: &str, ns: &str, verified_teams: &HashSet<String>) -> bool {
+    tier == "official" || verified_teams.contains(ns)
+}
+
 pub(crate) fn publisher_of(ns: &str, publisher: Option<&PublisherInfo>) -> PublisherView {
     PublisherView {
         account: publisher
@@ -788,6 +852,7 @@ struct RawPackage {
     revoked_at: Option<DateTime<Utc>>,
     revoked_by_admin: bool,
     managed_by_git: bool,
+    official_override: bool,
     deprecated_at: Option<DateTime<Utc>>,
     deprecated_replaced_by: Option<String>,
     deprecation_message: Option<String>,
@@ -854,7 +919,8 @@ pub(crate) async fn load_catalog_packages(db: &PgPool) -> Result<Vec<PackageRow>
                   "Name" AS name, "Description" AS description, "Tags" AS tags,
                   "CreatedAt" AS created_at, "UpdatedAt" AS updated_at,
                   "RevokedAt" AS revoked_at, "RevokedByAdmin" AS revoked_by_admin,
-                  "ManagedByGit" AS managed_by_git, "DeprecatedAt" AS deprecated_at,
+                  "ManagedByGit" AS managed_by_git, "OfficialOverride" AS official_override,
+                  "DeprecatedAt" AS deprecated_at,
                   "DeprecatedReplacedBy" AS deprecated_replaced_by,
                   "DeprecationMessage" AS deprecation_message
            FROM "Packages"
@@ -905,6 +971,7 @@ pub(crate) async fn load_catalog_packages(db: &PgPool) -> Result<Vec<PackageRow>
                 revoked_at: p.revoked_at,
                 revoked_by_admin: p.revoked_by_admin,
                 managed_by_git: p.managed_by_git,
+                official_override: p.official_override,
                 deprecated_at: p.deprecated_at,
                 deprecated_replaced_by: p.deprecated_replaced_by,
                 deprecation_message: p.deprecation_message,
@@ -925,7 +992,8 @@ pub(crate) async fn load_one_package(
                   "Name" AS name, "Description" AS description, "Tags" AS tags,
                   "CreatedAt" AS created_at, "UpdatedAt" AS updated_at,
                   "RevokedAt" AS revoked_at, "RevokedByAdmin" AS revoked_by_admin,
-                  "ManagedByGit" AS managed_by_git, "DeprecatedAt" AS deprecated_at,
+                  "ManagedByGit" AS managed_by_git, "OfficialOverride" AS official_override,
+                  "DeprecatedAt" AS deprecated_at,
                   "DeprecatedReplacedBy" AS deprecated_replaced_by,
                   "DeprecationMessage" AS deprecation_message
            FROM "Packages"
@@ -971,6 +1039,7 @@ pub(crate) async fn load_one_package(
         revoked_at: p.revoked_at,
         revoked_by_admin: p.revoked_by_admin,
         managed_by_git: p.managed_by_git,
+        official_override: p.official_override,
         deprecated_at: p.deprecated_at,
         deprecated_replaced_by: p.deprecated_replaced_by,
         deprecation_message: p.deprecation_message,

@@ -130,14 +130,20 @@ impl Verifier {
             .ok_or_else(|| Error::new(503, "Portal token signing is not configured."))?;
         let now = chrono::Utc::now().timestamp();
         let lifetime = c
-            .value("Auth__UserJwt__TokenLifetimeSeconds", "3600")
+            .value("Auth__UserJwt__TokenLifetimeSeconds", "900")
             .parse::<i64>()
-            .unwrap_or(3600)
+            .unwrap_or(900)
             .clamp(60, 86400);
         let mut claims = json!({"sub":u.account});
         claims[c.value("Auth__UserJwt__AccountClaim", "sub")] = json!(u.account);
         claims[c.value("Auth__UserJwt__NameClaim", "name")] = json!(u.display_name);
         claims[c.value("Auth__UserJwt__GroupsClaim", "roles")] = json!(u.groups);
+        if let Some(dept) = &u.department {
+            claims["department"] = json!(dept);
+        }
+        if let Some(title) = &u.title {
+            claims["jobTitle"] = json!(title);
+        }
         claims["iss"] = json!(c.value("Auth__UserJwt__Issuer", PORTAL));
         claims["aud"] = json!(c.value("Auth__UserJwt__Audience", PORTAL));
         claims["iat"] = json!(now);
@@ -270,6 +276,8 @@ impl Verifier {
             Value::String(group) => vec![group.clone()],
             _ => vec![],
         };
-        directory::person(s, account, name, groups).await
+        let department = claim(&claims, "department");
+        let title = claim(&claims, "jobTitle").or_else(|| claim(&claims, "title"));
+        directory::person(s, account, name, groups, department, title).await
     }
 }

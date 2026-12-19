@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use agent_plugins_package::wire;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
@@ -36,6 +37,7 @@ pub(super) struct BundleView {
     name: String,
     description: String,
     members: Vec<String>,
+    packages: Vec<wire::CatalogPackage>,
     hidden_members: usize,
     publisher: PublisherView,
     lane: &'static str,
@@ -342,7 +344,11 @@ async fn build_bundle_views(view: &View, bundles: Vec<BundleRow>) -> Result<Vec<
     if bundles.is_empty() {
         return Ok(Vec::new());
     }
-    let visible = view.visible_ids().await?;
+    let (live_entries, _) = super::catalog::build_live_entries(view).await?;
+    let live_map: HashMap<String, wire::CatalogPackage> = live_entries
+        .into_iter()
+        .map(|entry| (entry.id.clone(), entry))
+        .collect();
     let mut namespaces: Vec<String> = bundles.iter().map(|b| b.namespace.clone()).collect();
     namespaces.sort();
     namespaces.dedup();
@@ -356,7 +362,11 @@ async fn build_bundle_views(view: &View, bundles: Vec<BundleRow>) -> Result<Vec<
             let shown: Vec<String> = bundle
                 .members
                 .into_iter()
-                .filter(|m| visible.contains(m))
+                .filter(|m| live_map.contains_key(m))
+                .collect();
+            let packages: Vec<wire::CatalogPackage> = shown
+                .iter()
+                .filter_map(|m| live_map.get(m).cloned())
                 .collect();
             let hidden_members = total - shown.len();
             let canonical = format!("{}/{}", bundle.namespace, bundle.bundle_id);
@@ -368,6 +378,7 @@ async fn build_bundle_views(view: &View, bundles: Vec<BundleRow>) -> Result<Vec<
                 name: bundle.name,
                 description: bundle.description,
                 members: shown,
+                packages,
                 hidden_members,
                 publisher: publisher_of(&bundle.namespace, publisher),
                 lane: lane(&bundle.namespace, publisher),

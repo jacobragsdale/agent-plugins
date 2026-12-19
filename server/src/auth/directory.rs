@@ -74,11 +74,35 @@ pub async fn user_id(conn: &mut PgConnection, account: &str) -> Result<i32> {
     Ok(sqlx::query_scalar(r#"INSERT INTO "Users" ("Key","Account","DisplayName","CreatedAt") VALUES ($1,$2,left($3,120),now()) ON CONFLICT ("Key") DO UPDATE SET "Key"=excluded."Key" RETURNING "Id""#).bind(key).bind(account.trim()).bind(split(account).1).fetch_one(conn).await?)
 }
 
-async fn sign_in(s: &AppState, key: &str, account: &str, display: &str) -> Result<(i32, String)> {
-    let existing:Option<(i32,Option<String>,bool)>=sqlx::query_as(r#"SELECT "Id","Namespace",("Account"=$2 AND "DisplayName"=$3 AND coalesce("LastSeenAt">now()-interval '1 day',false)) FROM "Users" WHERE "Key"=$1"#)
-        .bind(key).bind(account).bind(display).fetch_optional(&s.db).await?;
-    if let Some((id, Some(ns), true)) = existing {
-        return Ok((id, ns));
+type ExistingUserRow = (i32, Option<String>, Option<String>, Option<String>, bool);
+type SignInProfile = (i32, String, Option<String>, Option<String>);
+
+async fn sign_in(
+    s: &AppState,
+    key: &str,
+    account: &str,
+    display: &str,
+    department: Option<&str>,
+    title: Option<&str>,
+) -> Result<SignInProfile> {
+    let existing: Option<ExistingUserRow> = sqlx::query_as(
+        r#"SELECT "Id","Namespace","Department","Title",
+                      ("Account"=$2
+                       AND "DisplayName"=$3
+                       AND ($4::text IS NULL OR "Department" IS NOT DISTINCT FROM $4)
+                       AND ($5::text IS NULL OR "Title" IS NOT DISTINCT FROM $5)
+                       AND coalesce("LastSeenAt">now()-interval '1 day',false))
+               FROM "Users" WHERE "Key"=$1"#,
+    )
+    .bind(key)
+    .bind(account)
+    .bind(display)
+    .bind(department)
+    .bind(title)
+    .fetch_optional(&s.db)
+    .await?;
+    if let Some((id, Some(ns), db_dept, db_title, true)) = existing {
+        return Ok((id, ns, db_dept, db_title));
     }
     let mut tx = s.db.begin().await?;
     db::lock(&mut tx, "personal-namespaces").await?;
@@ -87,8 +111,25 @@ async fn sign_in(s: &AppState, key: &str, account: &str, display: &str) -> Resul
         sqlx::query(r#"UPDATE "Users" SET "Key"=$1 WHERE "Key"=$2 AND NOT EXISTS (SELECT FROM "Users" WHERE "Key"=$1)"#)
             .bind(key).bind(username).execute(&mut *tx).await?;
     }
-    let (id,mut ns):(i32,Option<String>)=sqlx::query_as(r#"INSERT INTO "Users" ("Key","Account","DisplayName","CreatedAt","LastSeenAt") VALUES ($1,$2,$3,now(),now()) ON CONFLICT ("Key") DO UPDATE SET "Account"=$2,"DisplayName"=$3,"LastSeenAt"=now() RETURNING "Id","Namespace""#)
-        .bind(key).bind(account).bind(display).fetch_one(&mut *tx).await?;
+    let (id, mut ns, db_dept, db_title): (i32, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            r#"INSERT INTO "Users" ("Key","Account","DisplayName","Department","Title","CreatedAt","LastSeenAt")
+               VALUES ($1,$2,$3,$4,$5,now(),now())
+               ON CONFLICT ("Key") DO UPDATE SET
+                   "Account"=$2,
+                   "DisplayName"=$3,
+                   "Department"=coalesce($4,"Users"."Department"),
+                   "Title"=coalesce($5,"Users"."Title"),
+                   "LastSeenAt"=now()
+               RETURNING "Id","Namespace","Department","Title""#,
+        )
+        .bind(key)
+        .bind(account)
+        .bind(display)
+        .bind(department)
+        .bind(title)
+        .fetch_one(&mut *tx)
+        .await?;
     if ns.is_none() {
         ns=sqlx::query_scalar(r#"WITH options AS (SELECT * FROM unnest($1::text[]) WITH ORDINALITY AS n(name,i))
             INSERT INTO "Publishers" ("Namespace","DisplayName","FirstSeenAt","LastPublishedAt","Kind","OwnerUserId")
@@ -105,13 +146,15 @@ async fn sign_in(s: &AppState, key: &str, account: &str, display: &str) -> Resul
             .await?;
     }
     tx.commit().await?;
-    Ok((id, ns.unwrap_or_default()))
+    Ok((id, ns.unwrap_or_default(), db_dept, db_title))
 }
 pub(super) async fn person(
     s: &AppState,
     account: &str,
     display: Option<&str>,
     groups: Vec<String>,
+    department: Option<&str>,
+    title: Option<&str>,
 ) -> Result<Identity> {
     let account = account.trim();
     let key = canonical(account);
@@ -124,7 +167,22 @@ pub(super) async fn person(
         .chars()
         .take(120)
         .collect();
-    let (id, namespace) = sign_in(s, &key, account, &display_name).await?;
+    let clean_opt = |v: Option<&str>| -> Option<String> {
+        v.map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(|val| val.chars().take(120).collect())
+    };
+    let incoming_dept = clean_opt(department);
+    let incoming_title = clean_opt(title);
+    let (id, namespace, department, title) = sign_in(
+        s,
+        &key,
+        account,
+        &display_name,
+        incoming_dept.as_deref(),
+        incoming_title.as_deref(),
+    )
+    .await?;
     let configured = |setting| {
         s.config
             .list(setting)
@@ -160,6 +218,8 @@ pub(super) async fn person(
         account: account.into(),
         namespace,
         display_name,
+        department,
+        title,
         user_id: Some(id),
         is_admin,
         is_blocked,

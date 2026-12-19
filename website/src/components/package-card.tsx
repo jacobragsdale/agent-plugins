@@ -1,10 +1,66 @@
-import { CheckIcon, ChartColumnIcon, ClockIcon, LandmarkIcon, SparklesIcon } from "@basis/ui";
+import {
+  Badge,
+  CheckCircle2Icon,
+  CheckIcon,
+  ChartColumnIcon,
+  ClockIcon,
+  LandmarkIcon,
+  SparklesIcon,
+  UsersIcon,
+} from "@basis/ui";
 import { Link } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 
-import type { CatalogPackage } from "#api/client.ts";
-import { isMcpServer, publisher } from "#catalog.ts";
+import type { CatalogPackage, QualityTier } from "#api/client.ts";
+import { isMcpServer, publisher, qualityTierOf } from "#catalog.ts";
 import { InstallAction } from "./setup-banner.tsx";
+
+export function shouldShowPublisher(
+  pkg: Pick<CatalogPackage, "namespace" | "teamName" | "publisher">,
+  tier: QualityTier,
+): boolean {
+  const label = publisher(pkg).trim();
+  if (!label) return false;
+  if (tier === "official" && label.toLowerCase() === "official") return false;
+  return true;
+}
+
+export function QualityTierBadge({
+  tier,
+  teamVerified = false,
+  verbose = false,
+}: {
+  readonly tier: QualityTier;
+  readonly teamVerified?: boolean | undefined;
+  readonly verbose?: boolean | undefined;
+}): ReactElement {
+  if (tier === "official") {
+    return (
+      <Badge variant="info" dot>
+        Official
+      </Badge>
+    );
+  }
+  if (tier === "team") {
+    if (teamVerified) {
+      return (
+        <Badge variant="secondary" className="gap-1" title="Team-Verified">
+          <CheckCircle2Icon className="size-3" aria-hidden="true" />
+          {verbose ? (
+            "Team-Verified"
+          ) : (
+            <>
+              <span aria-hidden="true">Team</span>
+              <span className="sr-only">Team-Verified</span>
+            </>
+          )}
+        </Badge>
+      );
+    }
+    return <Badge variant="secondary">Team</Badge>;
+  }
+  return <Badge variant="outline">Community</Badge>;
+}
 
 export function PluginIcon({
   pkg,
@@ -67,38 +123,68 @@ function PlugIcon(): ReactElement {
 export function PackageCard({
   pkg,
   installed,
+  department,
+  reason,
 }: {
   readonly pkg: CatalogPackage;
   readonly installed: boolean;
+  readonly department?: string | null | undefined;
+  readonly reason?: string | null | undefined;
 }): ReactElement {
   const server = isMcpServer(pkg);
+  const tier = qualityTierOf(pkg);
+  const peerCount =
+    pkg.peerUsersInDepartment != null && pkg.peerUsersInDepartment >= 5
+      ? pkg.peerUsersInDepartment
+      : null;
+
   return (
-    <article className="relative flex flex-col gap-4 rounded-[12px] border border-edge/85 bg-card p-[22px] transition-shadow hover:border-primary/40 hover:shadow-[0_6px_22px_#1e396510]">
-      <div className="flex items-center gap-[14px]">
+    <article className="relative flex flex-col gap-3.5 rounded-[12px] border border-edge/85 bg-card p-[22px] transition-shadow hover:border-primary/40 hover:shadow-[0_6px_22px_#1e396510]">
+      <div className="flex items-start gap-[14px]">
         <PluginIcon pkg={pkg} />
-        <div className="min-w-0">
-          <h2 className="text-[17px] leading-snug font-semibold tracking-[-0.025em] wrap-anywhere">
-            <Link
-              to="/p/$ns/$pkg"
-              params={{ ns: pkg.namespace, pkg: pkg.packageId }}
-              className="after:absolute after:inset-0 after:rounded-[12px] focus-visible:after:ring-2 focus-visible:after:ring-primary"
-            >
-              {pkg.name}
-            </Link>
-          </h2>
-          <p className="mt-1 text-[13px] text-muted-foreground">{publisher(pkg)}</p>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[17px] leading-snug font-semibold tracking-[-0.025em] wrap-anywhere">
+              <Link
+                to="/p/$ns/$pkg"
+                params={{ ns: pkg.namespace, pkg: pkg.packageId }}
+                className="after:absolute after:inset-0 after:rounded-[12px] focus-visible:after:ring-2 focus-visible:after:ring-primary"
+              >
+                {pkg.name}
+              </Link>
+            </h3>
+            <QualityTierBadge tier={tier} teamVerified={pkg.teamVerified} />
+          </div>
+          {shouldShowPublisher(pkg, tier) && (
+            <p className="mt-1 text-[13px] text-muted-foreground">{publisher(pkg)}</p>
+          )}
         </div>
       </div>
       <p className="line-clamp-3 text-[14.5px] leading-[1.55] text-muted-foreground">
         {pkg.description}
       </p>
+      {(peerCount !== null || reason) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {peerCount !== null && (
+            <span className="inline-flex items-center gap-1.5">
+              <UsersIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              Used by {peerCount} in {department ?? "your department"}
+            </span>
+          )}
+          {reason && (
+            <span className="rounded-md bg-primary/8 px-2 py-0.5 font-medium text-primary">
+              {reason}
+            </span>
+          )}
+        </div>
+      )}
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2 text-[13px] font-medium">
         <span className="flex items-center gap-1.5 text-muted-foreground [&_svg]:size-[16px]">
           {server ? <PlugIcon /> : <SparklesIcon aria-hidden="true" />}
           {server ? "MCP server" : "Skill"}
           {pkg.restricted && <span className="text-xs">· Restricted</span>}
         </span>
-        <div className="relative">
+        <div className="relative z-10">
           {installed ? (
             <Link
               to="/installed"

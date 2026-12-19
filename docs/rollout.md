@@ -2,9 +2,9 @@
 
 This guide takes a platform or IT admin from nothing to a marketplace that a Windows fleet, CI pipelines, and Linux containers use, and covers upgrading from V1, telemetry, incidents, and backups. Every setting below can be an environment variable named `Section__Key`, such as `Mcp__AllowedRemoteDomains__0`.
 
-## Discovery pilot
+## Workload readers
 
-Ship the API and CLI together and apply the `AgentDiscovery` migration. Follow [Company guidance](discovery.md) for the opt-in Claude Desktop plugin, app setup, browser sign-in checks and rollback. `Server__DiscoveryEnabled=false` pauses automatic reads and lookups. `Auth__WorkloadReaders__operations__0=app:<object-id>` maps a configured OIDC machine account to read as a member of the operations team. Use a separate identity with no publisher bindings.
+`Auth__WorkloadReaders__operations__0=app:<object-id>` maps a configured OIDC machine account to read as a member of the operations team. Use a separate identity with no publisher bindings.
 
 ## What you need
 
@@ -147,7 +147,7 @@ Migrations run when the server starts (`Database:MigrateOnStartup`). The image's
 | `RateLimits:WritesPerMinute`, `UploadsPerHour`              | `120`, `60`                                           | Per-account limits on changes and on publishes. Reads are never limited.                                                                                                  |
 | `Database:MigrateOnStartup`                                 | `true`                                                | Applies ordered SQL migrations using the existing EF history table.                                                                                                       |
 
-[`server/openapi.json`](../server/openapi.json) documents the REST contract. The [discovery pilot](discovery.md) covers the MCP endpoint and review flow.
+[`server/openapi.json`](../server/openapi.json) documents the REST contract.
 
 ### Switch an existing V2 service to Rust
 

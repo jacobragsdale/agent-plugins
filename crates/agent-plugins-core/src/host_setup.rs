@@ -3,21 +3,34 @@
 use crate::paths::SystemPaths;
 use std::path::PathBuf;
 
-/// Ensures the CLI folder beside the desktop app is on the Windows user PATH.
-/// Idempotent and offline.
+fn installed_dir(local_data: &std::path::Path, cli: &std::path::Path) -> Option<PathBuf> {
+    let dir = local_data.join("agent-plugins").join("bin");
+    (cli.parent() == Some(dir.as_path())).then_some(dir)
+}
+
+/// Only enroll the installed helper. A portable copy may run from anywhere.
 pub fn prepare_host() {
-    if let Some(cli) = crate::paths::cli_executable() {
-        if let Some(dir) = cli.parent() {
-            match crate::env::user_path::add(dir) {
-                Ok(true) => eprintln!(
-                    "Agent Plugins host setup: added {} to user PATH",
-                    dir.display()
-                ),
-                Ok(false) => {}
-                Err(error) => eprintln!("Agent Plugins host setup warning: {error}"),
-            }
+    let (Ok(paths), Some(cli)) = (SystemPaths::from_system(), crate::paths::cli_executable())
+    else {
+        return;
+    };
+    if let Some(dir) = installed_dir(&paths.local_data, &cli) {
+        match crate::env::user_path::add(&dir) {
+            Ok(true) => eprintln!(
+                "Agent Plugins host setup: added {} to user PATH",
+                dir.display()
+            ),
+            Ok(false) => {}
+            Err(error) => eprintln!("Agent Plugins host setup warning: {error}"),
         }
     }
+}
+
+#[test]
+fn portable_cli_is_never_enrolled() {
+    let root = std::path::Path::new("local");
+    assert!(installed_dir(root, std::path::Path::new("Downloads/agent-plugins.exe")).is_none());
+    assert!(installed_dir(root, &root.join("agent-plugins/bin/agent-plugins.exe")).is_some());
 }
 
 /// The app's log file: what it reports on stderr, which a windowed app would

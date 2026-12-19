@@ -37,6 +37,8 @@ pub struct Identity {
     pub account: String,
     pub namespace: String,
     pub display_name: String,
+    pub department: Option<String>,
+    pub title: Option<String>,
     pub user_id: Option<i32>,
     pub is_admin: bool,
     pub is_blocked: bool,
@@ -132,7 +134,25 @@ pub async fn authenticate(
                 .filter(|g| !g.is_empty())
                 .map(str::to_string)
                 .collect();
-            return Ok((directory::person(s, name, None, groups).await?, None));
+            let dev_attr = |h_name: &str| -> Option<String> {
+                header(h_name)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| v.chars().take(120).collect())
+            };
+            let department = dev_attr("x-dev-department");
+            let title = dev_attr("x-dev-title");
+            return Ok((
+                directory::person(
+                    s,
+                    name,
+                    None,
+                    groups,
+                    department.as_deref(),
+                    title.as_deref(),
+                )
+                .await?,
+                None,
+            ));
         }
     }
     Err(Error::new(401, "Sign in required").with("type", "sign-in-required"))

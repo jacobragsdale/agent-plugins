@@ -19,7 +19,7 @@ metadata:
 ---
 ```
 
-`disable-model-invocation: true` keeps a guide out of automatic discovery. Put optional reading under `references/` in the same directory. Use Markdown or UTF-8 plain text. Put executable helpers in separate components. A changed file anywhere in the skill directory changes its fingerprint. Team owners can review one component with `agent-plugins endorse <team> <namespace>/<package>/<component>`. See [discovery and release behavior](discovery.md).
+`disable-model-invocation: true` keeps a skill from running automatically unless invoked by name. Put optional reading under `references/` in the same directory. Use Markdown or UTF-8 plain text. Put executable helpers in separate components. A changed file anywhere in the skill directory changes its fingerprint.
 
 ## Choose who owns a package
 

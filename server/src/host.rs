@@ -29,50 +29,80 @@ pub(crate) struct MeView {
     account: String,
     namespace: String,
     display_name: String,
+    department: Option<String>,
+    title: Option<String>,
     namespaces: Vec<String>,
     admin: bool,
     groups: Vec<String>,
     teams: Vec<crate::auth::Team>,
     token: Option<crate::auth::Token>,
     app: Option<Value>,
+    devices: Vec<Value>,
 }
 
 pub(crate) async fn me(
     State(s): State<AppState>,
     Extension(user): Extension<Identity>,
 ) -> Result<Json<MeView>> {
-    // Apply installs and uninstalls since the last heartbeat to its inventory.
-    let app = sqlx::query_scalar(
-        r#"WITH latest AS (
-            SELECT * FROM "Heartbeats"
+    // Query all active devices in the last 30 days, applying post-heartbeat
+    // install/uninstall events per device (falling back to rn = 1 only for
+    // legacy events recorded before the Device column existed).
+    let devices: Vec<Value> = sqlx::query_scalar(
+        r#"WITH recent AS (
+            SELECT *, ROW_NUMBER() OVER (ORDER BY "OccurredAt" DESC, "Device" ASC) AS rn
+            FROM "Heartbeats"
             WHERE "UserId" = $1 AND "OccurredAt" > now() - interval '30 days'
-            ORDER BY "OccurredAt" DESC LIMIT 1
-        ), changes AS (
-            SELECT DISTINCT ON ("PackageId") "PackageId", "Kind", "OccurredAt" FROM "Events"
-            WHERE "UserId" = $1 AND "OccurredAt" > (SELECT "OccurredAt" FROM latest)
-                AND "Kind" IN ('install', 'uninstall')
-            ORDER BY "PackageId", "OccurredAt" DESC
+        ), per_device_changes AS (
+            SELECT DISTINCT ON (r."Device", e."PackageId")
+                r."Device" AS target_device,
+                e."PackageId",
+                e."Kind",
+                e."OccurredAt"
+            FROM recent r
+            JOIN "Events" e
+              ON e."UserId" = $1
+             AND e."Kind" IN ('install', 'uninstall')
+             AND e."PackageId" IS NOT NULL
+             AND e."OccurredAt" > r."OccurredAt"
+             AND (e."Device" = r."Device" OR (e."Device" IS NULL AND r.rn = 1))
+            ORDER BY r."Device", e."PackageId", e."OccurredAt" DESC
         )
         SELECT jsonb_build_object(
-            'os', "OsBuild", 'version', "ClientVersion", 'environment', "Environment",
-            'agents', "Agents", 'lastSeenAt', "OccurredAt",
-            'installed', array(SELECT x FROM unnest("Installed") x WHERE NOT EXISTS (SELECT FROM changes WHERE "PackageId" = x))
-                || array(SELECT "PackageId" FROM changes WHERE "Kind" = 'install' ORDER BY "OccurredAt")
-        ) FROM latest"#,
+            'device', r."Device",
+            'os', r."OsBuild", 'version', r."ClientVersion", 'environment', r."Environment",
+            'agents', r."Agents", 'lastSeenAt', r."OccurredAt",
+            'installed',
+                array(
+                    SELECT x FROM unnest(r."Installed") x
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM per_device_changes c
+                        WHERE c.target_device = r."Device" AND c."PackageId" = x
+                    )
+                )
+                || array(
+                    SELECT c."PackageId" FROM per_device_changes c
+                    WHERE c.target_device = r."Device" AND c."Kind" = 'install'
+                    ORDER BY c."OccurredAt"
+                )
+        ) FROM recent r ORDER BY r.rn"#,
     )
     .bind(user.user_id)
-    .fetch_optional(&s.db)
+    .fetch_all(&s.db)
     .await?;
+    let app = devices.first().cloned();
     Ok(Json(MeView {
         account: user.account,
         namespace: user.namespace,
         display_name: user.display_name,
+        department: user.department,
+        title: user.title,
         namespaces: user.namespaces,
         admin: user.is_admin,
         groups: user.groups,
         teams: user.teams,
         token: user.token,
         app,
+        devices,
     }))
 }
 

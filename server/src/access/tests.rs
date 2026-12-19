@@ -180,6 +180,7 @@ fn semver_ordering_and_version_selection() {
         revoked_at: None,
         revoked_by_admin: false,
         managed_by_git: false,
+        official_override: false,
         deprecated_at: None,
         deprecated_replaced_by: None,
         deprecation_message: None,

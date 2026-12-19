@@ -32,7 +32,11 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-plugins"));
+        self.command_at(Path::new(env!("CARGO_BIN_EXE_agent-plugins")), args)
+    }
+
+    fn command_at(&self, exe: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(exe);
         let root = self.path();
         let home = root.join("home");
         std::fs::create_dir_all(&home).expect("home");
@@ -826,4 +830,194 @@ fn mcp_marketplace_exposes_three_tools_and_returns_portal_links() {
         search_json["results"][0]["marketplaceUrl"],
         format!("{}/p/official/sql-review", mock.url)
     );
+    assert_eq!(search_json["results"][0]["qualityTier"], "official");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mcp_marketplace_install_skill_is_non_mutating_and_cli_search_ranks_stems_and_typos() {
+    let catalog = r#"{"packages":[
+        {"id":"official/sql-migration-review","namespace":"official","packageId":"sql-migration-review","kind":"skill","name":"SQL Migration Review","description":"Review SQL migrations for locking hazards.","version":"1.0.0","archiveDigest":"abc","archiveUrl":"/api/v2/packages/official/sql-migration-review/versions/1.0.0/archive","tags":["sql","migration"],"qualityTier":"official","teamVerified":true,"restricted":false},
+        {"id":"rogue-team/sql-helper","namespace":"rogue-team","packageId":"sql-helper","kind":"skill","name":"SQL Helper","description":"Unverified team SQL migration helper.","version":"1.0.0","archiveDigest":"def","archiveUrl":"/api/v2/packages/rogue-team/sql-helper/versions/1.0.0/archive","tags":["sql","migration"],"qualityTier":"team","teamVerified":false,"restricted":false}
+    ]}"#;
+    let mock = Mock::start(vec![("GET", "/api/v2/catalog", 200, catalog.to_owned())]);
+    let sandbox = Sandbox::new();
+
+    // CLI search matches stemmed/typo query via shared ranked scorer.
+    let search = run(sandbox
+        .command(&["search", "reviewing", "sql", "migraton", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(search.code, 0, "{search:?}");
+    let search_env = search.json();
+    assert_eq!(search_env["ok"], true);
+    assert_eq!(
+        search_env["data"]["packages"][0]["id"],
+        "official/sql-migration-review"
+    );
+    assert_eq!(search_env["data"]["packages"][0]["qualityTier"], "official");
+
+    // MCP install_skill never mutates disk and nudge excludes unverified teams.
+    let mut cmd = sandbox.command(&["mcp-marketplace"]);
+    cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
+    let stdin = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql migration","mode":"nudge"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"install_skill","arguments":{"id":"official/sql-migration-review"}}}"#,
+        "\n"
+    );
+    let out = run_with_stdin(&mut cmd, stdin);
+    assert_eq!(out.code, 0, "{out:?}");
+    let lines: Vec<Value> = out
+        .stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("jsonrpc line"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{out:?}");
+
+    let nudge: Value = serde_json::from_str(
+        lines[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("nudge text"),
+    )
+    .expect("nudge json");
+    assert_eq!(nudge["count"], 1);
+    assert_eq!(nudge["results"][0]["id"], "official/sql-migration-review");
+
+    let install: Value = serde_json::from_str(
+        lines[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("install text"),
+    )
+    .expect("install json");
+    assert_eq!(install["installed"], false);
+    assert_eq!(install["requiresHumanApproval"], true);
+    assert_eq!(
+        install["installLink"],
+        "agent-plugins://install/official/sql-migration-review"
+    );
+    assert_eq!(
+        install["marketplaceUrl"],
+        format!("{}/p/official/sql-migration-review", mock.url)
+    );
+}
+
+#[test]
+fn portable_sync_leaves_user_path_alone() {
+    #[cfg(windows)]
+    fn saved_path() -> Option<Vec<u8>> {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey("Environment")
+            .unwrap()
+            .get_raw_value("Path")
+            .ok()
+            .map(|value| value.bytes)
+    }
+    #[cfg(not(windows))]
+    fn saved_path() -> Option<std::ffi::OsString> {
+        std::env::var_os("PATH")
+    }
+
+    let sandbox = Sandbox::new();
+    let dir = sandbox.path().join("portable");
+    std::fs::create_dir(&dir).unwrap();
+    let exe = dir.join(format!("agent-plugins{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_agent-plugins"), &exe).unwrap();
+    let mock = Mock::start(vec![(
+        "GET",
+        "/api/v2/catalog",
+        200,
+        r#"{"packages":[]}"#.to_owned(),
+    )]);
+    let before = saved_path();
+    let result = run(sandbox
+        .command_at(&exe, &["sync", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(before, saved_path());
+    assert!(!result.stderr.contains("added "), "{result:?}");
+    assert!(
+        result.json()["data"]["connectivity"].is_string(),
+        "{result:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let opener = sandbox.path().join("xdg-open");
+    std::fs::write(&opener, "#!/bin/sh\nprintf '%s' \"$1\" > \"$TMPDIR/url\"\n").unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = sandbox
+        .command(&[
+            "handle-link",
+            "agent-plugins://setup?install=contoso%2Fstarter&kind=bundle",
+        ])
+        .env("PATH", sandbox.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let test = std::panic::catch_unwind(|| {
+        let url = (0..150)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::fs::read_to_string(sandbox.path().join("url"))
+                    .ok()
+                    .filter(|s| s.contains("?token="))
+            })
+            .expect("wizard opened");
+        let (base, token) = url.split_once("/?token=").unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let endpoint =
+            |method, path: &str| client.request(method, format!("{base}/api/setup/{path}"));
+        use reqwest::Method;
+        assert_eq!(
+            endpoint(Method::GET, "pending-review")
+                .send()
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            endpoint(Method::POST, "pending-apply")
+                .send()
+                .unwrap()
+                .status(),
+            403
+        );
+        let send = |method, path: &str, body: &str| {
+            endpoint(method, path)
+                .header("X-Setup-Token", token)
+                .body(body.to_owned())
+                .send()
+                .unwrap()
+        };
+        assert_eq!(send(Method::GET, "pending-review", "").status(), 400);
+        let state = send(Method::GET, "state", "").json::<Value>().unwrap();
+        assert_eq!(state["pendingInstall"]["kind"], "bundle");
+        let result = send(Method::POST, "apply", r#"{"apps":["cursor"]}"#)
+            .json::<Value>()
+            .unwrap();
+        assert_eq!(result["pendingInstall"], state["pendingInstall"]);
+        assert_eq!(send(Method::POST, "pending-apply", "{}").status(), 400);
+        assert_eq!(
+            send(Method::POST, "done", r#"{"reason":"unload"}"#).status(),
+            200
+        );
+        assert!(send(Method::GET, "state", "").json::<Value>().unwrap()["finished"].is_object());
+        assert_eq!(send(Method::POST, "done", "{}").status(), 200);
+    });
+    if test.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    if let Err(error) = test {
+        std::panic::resume_unwind(error);
+    }
 }

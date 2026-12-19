@@ -1,4 +1,5 @@
 pub mod access;
+pub mod admin;
 pub mod auth;
 mod config;
 pub mod db;
@@ -90,6 +91,7 @@ pub fn router(state: AppState) -> axum::Router {
     use axum::{middleware::from_fn_with_state, routing::get, Router};
     let authenticated = auth::routes()
         .merge(access::routes())
+        .merge(admin::routes())
         .merge(delivery::routes())
         .merge(events::routes())
         .merge(publish::routes())

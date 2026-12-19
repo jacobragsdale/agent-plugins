@@ -8,23 +8,23 @@ Agent Plugins is an internal marketplace for the AI apps people use at work. Ski
 2. Select **Install**. On first use, download Agent Plugins, open it, choose your AI apps, and select **Connect apps**. On Linux, extract the archive before opening the app.
 3. Return to the marketplace, review the installation on your computer, and confirm it. Restart your AI app and try the suggested prompt in a new chat.
 
-**My setup** shows the latest report for your account from the last 30 days. If you’re using a different workstation, select **Set up another computer**.
+**My setup** shows all connected devices and environments (such as Windows VDI and WSL) reported for your account in the last 30 days. Setup also schedules periodic background sync every 15 minutes so installed skills stay current automatically. If you’re using a different workstation, select **Set up another computer**.
 
 ## What it distributes
 
 | Item           | What it is                                                                                                                                                                                                     |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Skill**      | A folder with a `SKILL.md`, and optionally scripts or templates, that teaches an assistant one job: writing a migration the house way, triaging an incident, turning notes into a standup update.              |
-| **MCP server** | A connection from an assistant to a system such as a ticket tracker, a data warehouse, or an internal API. Remote servers (`streamable-http`) are preferred; local ones (`stdio`) run a command such as `uvx`. |
+| **MCP server** | A remote connection (`streamable-http`) from an assistant to an internal or approved external system such as a ticket tracker, a data warehouse, or an internal API.                                                 |
 | **Bundle**     | A curated starter kit of skills and MCP servers, across teams. A team can pin one bundle as its starter kit, and new users are offered the `official` onboarding bundle.                                       |
 
-A package is the atomic, versioned unit: usually one skill or one MCP server, or a skill with the MCP server it needs. Every package lives in a namespace: `official`, a team (`data-team`), or a person.
+A package is the atomic, versioned unit: usually one skill or one MCP server, or a skill with the MCP server it needs. Every package lives in a namespace (`official`, a team such as `data-team`, or a person) and carries a quality tier (`official`, `team`, or `community`).
 
 ## Problems it solves
 
 | Problem                                         | Without a marketplace                                                                                                                                                | With Agent Plugins                                                                                                                                                                                   |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Good skills stay with the person who wrote them | They live in one home folder, a wiki page, or a chat thread, and the copies drift apart.                                                                             | A skill is published once, found by search in the portal and CLI, and kept identical on every machine that installed it.                                                               |
+| Good skills stay with the person who wrote them | They live in one home folder, a wiki page, or a chat thread, and the copies drift apart.                                                                             | A skill is published once, found by ranked search (with stemming, typo tolerance, and quality tiers) in the portal, CLI, and `mcp-marketplace`, and kept identical on every machine that installed it. |
 | Every AI app stores them differently            | Nine apps read skills from two folders and MCP servers from eight settings files in JSON, JSONC, and TOML, each with its own spelling. Many users aren't developers. | The helper and CLI write each AI app's own format in one transaction and record what they own.                                                                                                          |
 | MCP servers run code with employees' access     | Nobody knows who runs what, and a bad one can't be recalled.                                                                                                         | Each MCP server version is placed in a trust tier, an admin approves the riskier ones before they reach everyone, each person approves what installs, and an owner can remove it from every machine. |
 | API keys end up in config files                 | Keys get pasted into settings files that are then shared.                                                                                                            | Publishing refuses anything that looks like a credential, locally and again on the server. Internal remote servers sign in with the user's Windows or Entra identity, so there is no key.            |
@@ -104,9 +104,8 @@ Every MCP server version falls into one tier, and a package with several servers
 
 | Tier              | What it is                                                                                           | Admin review before it reaches people outside its team          | What the user approves                   |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
-| `internal-remote` | A remote server on an HTTPS host the server lists in `Mcp:AllowedRemoteDomains`. Runs no local code. | None while `Mcp:AutoApproveInternalRemote` is on (the default). | The endpoint, and any variables it needs |
-| `external-remote` | Any other remote server.                                                                             | Yes.                                                            | The endpoint                             |
-| `local`           | A `stdio` server: a command run on the user's machine.                                               | Yes.                                                            | The exact command                        |
+| `internal-remote` | A remote `streamable-http` server on an HTTPS host the server lists in `Mcp:AllowedRemoteDomains`.   | None while `Mcp:AutoApproveInternalRemote` is on (the default). | The endpoint, and any variables it needs |
+| `external-remote` | Any other remote `streamable-http` server.                                                           | Yes.                                                            | The endpoint                             |
 
 Approval belongs to a version, so while version 2 waits for review, version 1 stays live and installable. A later version that launches exactly what an approved one did keeps the approval.
 
@@ -152,7 +151,7 @@ Clients report install, update, and uninstall events and a heartbeat with the AI
 | Database        | PostgreSQL 16.                                                                                                                                                              |
 | Package storage | Artifact Keeper with a generic repository and one service account.                                                                                                          |
 | Sign-in         | An Active Directory service account with an SPN and a keytab. Optionally Entra ID or GitHub as OIDC issuers for pipelines.                                                  |
-| PCs             | Windows or Linux x64 with a browser. The helper saves a per-user copy and registers marketplace links during setup. |
+| PCs             | Windows or Linux x64 with a browser. Setup saves a per-user copy, registers `agent-plugins://` links, and schedules periodic background sync. |
 
 [Roll out Agent Plugins](docs/rollout.md) walks through it.
 

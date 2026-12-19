@@ -93,14 +93,44 @@ fn permit(s: &AppState, req: &Request, path: &str, user: &Identity) -> Option<Re
         })
 }
 
+fn origin_allowed(config: &Config, headers: &HeaderMap) -> bool {
+    let Some(raw_origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(raw_origin) = raw_origin.to_str() else {
+        return false;
+    };
+    let Ok(origin_url) = url::Url::parse(raw_origin.trim()) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https") || !origin_url.has_host() {
+        return false;
+    }
+    if let Some(raw_base) = config.get("Server__PublicBaseUrl") {
+        return url::Url::parse(raw_base.trim())
+            .is_ok_and(|base| origin_url.origin() == base.origin());
+    }
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return false;
+    };
+    url::Url::parse(&format!("{}://{host}", origin_url.scheme()))
+        .is_ok_and(|expected| origin_url.origin() == expected.origin())
+}
+
 pub async fn authorize(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let exchange = path == "/auth/token";
     if (exchange || !matches!(*req.method(), Method::GET | Method::HEAD))
-        && req
+        && (req
             .headers()
             .get("sec-fetch-site")
             .is_some_and(|v| v != "same-origin" && v != "none")
+            || !origin_allowed(&s.config, req.headers()))
     {
         return Error::forbidden("The marketplace refuses changes sent from another website.")
             .into_response();

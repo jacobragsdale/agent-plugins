@@ -3,21 +3,23 @@ use std::io::{Cursor, Read};
 
 use agent_plugins_package::hash::sha256_hex;
 use agent_plugins_package::manifest::Deprecation;
+use agent_plugins_package::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
 use agent_plugins_package::wire;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use super::bundles::{mine_views, BundleView};
 use super::{
-    approval_text, effective, format_dt, lane, latest_version, load_catalog_packages,
-    load_publishers, min_utc, parse_mcp_servers, parse_semver, parse_skills, publisher_of,
-    team_name, trust_tier, PackageRow, PublisherInfo, PublisherView, VersionRow, View, Visibility,
+    approval_text, effective, format_dt, is_team_verified, lane, latest_version,
+    load_catalog_packages, load_publishers, load_verified_teams, min_utc, parse_mcp_servers,
+    parse_semver, parse_skills, peer_counts_for_department, publisher_of, quality_tier, team_name,
+    trust_tier, PackageRow, PublisherInfo, PublisherView, VersionRow, View, Visibility,
 };
 use crate::{AppState, Error, Identity, Result};
 
@@ -93,6 +95,11 @@ struct PackageDetail {
     revoked_by_admin: bool,
     created_at: DateTime<Utc>,
     has_scripts: bool,
+    quality_tier: &'static str,
+    official_override: bool,
+    team_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_users_in_department: Option<u64>,
 }
 
 /// `GET` / `HEAD /api/v2/catalog` with strong ETag over the serialized UTF-8 JSON bytes.
@@ -303,10 +310,365 @@ pub(crate) fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
         .any(|tag| tag == etag || tag == weak || tag == "*")
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct SearchQuery {
+    q: Option<String>,
+    kind: Option<String>,
+    tier: Option<String>,
+    team: Option<String>,
+    mode: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchHitView {
+    package: wire::CatalogPackage,
+    score: f64,
+    reason: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CountsByKind {
+    all: usize,
+    skill: usize,
+    mcp: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SearchResponse {
+    query: String,
+    mode: &'static str,
+    total: usize,
+    counts_by_kind: CountsByKind,
+    next_offset: Option<usize>,
+    results: Vec<SearchHitView>,
+}
+
+/// `GET /api/v2/search` — ranked search over `View::live` packages.
+pub(super) async fn get_search(
+    State(state): State<AppState>,
+    Extension(user): Extension<Identity>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<SearchResponse>> {
+    let view = View::load(&state, &user).await?;
+    let (entries, verified_teams) = build_live_entries(&view).await?;
+
+    let q = query.q.as_deref().unwrap_or("").trim().to_string();
+    let mode = if query
+        .mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("nudge"))
+    {
+        SearchMode::Nudge
+    } else {
+        SearchMode::Explicit
+    };
+    let mode_str = match mode {
+        SearchMode::Explicit => "explicit",
+        SearchMode::Nudge => "nudge",
+    };
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let requested_kind = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tier = query
+        .tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let team = query
+        .team
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let caller_teams: Vec<String> = view
+        .user
+        .teams
+        .iter()
+        .filter(|t| verified_teams.contains(&t.namespace))
+        .map(|t| t.namespace.clone())
+        .collect();
+
+    // Rank the full authorized, tier/team-filtered set before kind filtering and
+    // limit slicing so tab counts always agree with the exact ranked matches.
+    let all_hits = rank_packages(
+        &entries,
+        &SearchOptions {
+            query: &q,
+            kind: None,
+            tier,
+            team,
+            mode,
+            caller_teams: &caller_teams,
+            limit: usize::MAX,
+        },
+    );
+    let is_mcp = |pkg: &wire::CatalogPackage| pkg.kind == "mcp" || !pkg.mcp_servers.is_empty();
+    let mcp_count = all_hits.iter().filter(|h| is_mcp(h.package)).count();
+    let counts_by_kind = CountsByKind {
+        all: all_hits.len(),
+        skill: all_hits.len().saturating_sub(mcp_count),
+        mcp: mcp_count,
+    };
+
+    let filtered_hits = match requested_kind {
+        None | Some("all") => all_hits,
+        // Use the same partition for the portal's counts and filtered pages.
+        // Nudge ranks within the requested kind before applying its own cap.
+        Some(kind @ ("skill" | "mcp")) if mode == SearchMode::Explicit => all_hits
+            .into_iter()
+            .filter(|hit| is_mcp(hit.package) == (kind == "mcp"))
+            .collect(),
+        Some(_) => rank_packages(
+            &entries,
+            &SearchOptions {
+                query: &q,
+                kind: requested_kind,
+                tier,
+                team,
+                mode,
+                caller_teams: &caller_teams,
+                limit: usize::MAX,
+            },
+        ),
+    };
+    let total = filtered_hits.len();
+
+    let offset = query.offset.unwrap_or(0).min(total);
+    let end = (offset + limit).min(total);
+    let results: Vec<SearchHitView> = filtered_hits
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|hit| SearchHitView {
+            package: hit.package.clone(),
+            score: hit.score,
+            reason: hit.reason,
+        })
+        .collect();
+
+    Ok(Json(SearchResponse {
+        query: q,
+        mode: mode_str,
+        total,
+        counts_by_kind,
+        next_offset: (end < total).then_some(end),
+        results,
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarterBundleView {
+    id: String,
+    namespace: String,
+    bundle_id: String,
+    name: String,
+    description: String,
+    team_name: Option<String>,
+    is_onboarding: bool,
+    members: Vec<wire::CatalogPackage>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RecommendationsResponse {
+    department: Option<String>,
+    starter_bundles: Vec<StarterBundleView>,
+    for_your_team: Vec<wire::CatalogPackage>,
+    company_essentials: Vec<wire::CatalogPackage>,
+    popular_with_peers: Vec<wire::CatalogPackage>,
+}
+
+/// `GET /api/v2/recommendations` — personalized recommendations strictly over `View::live` packages.
+pub(super) async fn get_recommendations(
+    State(state): State<AppState>,
+    Extension(user): Extension<Identity>,
+) -> Result<Json<RecommendationsResponse>> {
+    let view = View::load(&state, &user).await?;
+    let catalog = view.catalog().await?;
+    let publishers = load_publishers(&state.db, None).await?;
+
+    let pkg_by_id: HashMap<&str, &wire::CatalogPackage> = catalog
+        .packages
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let bundle_by_id: HashMap<&str, &wire::CatalogBundle> =
+        catalog.bundles.iter().map(|b| (b.id.as_str(), b)).collect();
+
+    let mut seen_bundles: HashSet<String> = HashSet::new();
+    let mut starter_bundles: Vec<StarterBundleView> = Vec::new();
+    let resolve_bundle =
+        |bundle: &wire::CatalogBundle, team_label: Option<String>, is_onboarding: bool| {
+            let members: Vec<wire::CatalogPackage> = bundle
+                .members
+                .iter()
+                .filter_map(|m| pkg_by_id.get(m.as_str()).copied().cloned())
+                .collect();
+            StarterBundleView {
+                id: bundle.id.clone(),
+                namespace: bundle.namespace.clone(),
+                bundle_id: bundle.bundle_id.clone(),
+                name: bundle.name.clone(),
+                description: bundle.description.clone(),
+                team_name: team_label,
+                is_onboarding,
+                members,
+            }
+        };
+
+    for kit in &catalog.starter_kits {
+        if !seen_bundles.insert(kit.bundle.clone()) {
+            continue;
+        }
+        if let Some(bundle) = bundle_by_id.get(kit.bundle.as_str()) {
+            let is_onboarding = catalog.onboarding_bundle.as_deref() == Some(bundle.id.as_str());
+            starter_bundles.push(resolve_bundle(bundle, kit.team_name.clone(), is_onboarding));
+        }
+    }
+    if let Some(ob_id) = &catalog.onboarding_bundle {
+        if seen_bundles.insert(ob_id.clone()) {
+            if let Some(bundle) = bundle_by_id.get(ob_id.as_str()) {
+                let team_label = team_name(publishers.get(&bundle.namespace));
+                starter_bundles.push(resolve_bundle(bundle, team_label, true));
+            }
+        }
+    }
+
+    let caller_team_ns: HashSet<&str> = view
+        .user
+        .teams
+        .iter()
+        .map(|t| t.namespace.as_str())
+        .collect();
+    let mut for_your_team: Vec<wire::CatalogPackage> = catalog
+        .packages
+        .iter()
+        .filter(|pkg| pkg.deprecated.is_none())
+        .filter(|pkg| {
+            if caller_team_ns.contains(pkg.namespace.as_str()) {
+                return true;
+            }
+            let (is_private, lists) = effective(&view.rules, &pkg.namespace, Some(&pkg.package_id));
+            if is_private {
+                if lists
+                    .iter()
+                    .any(|r| r.teams.iter().any(|t| caller_team_ns.contains(t.as_str())))
+                {
+                    return true;
+                }
+                if pkg.shared_with_you {
+                    return true;
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect();
+    for_your_team.sort_by(|a, b| {
+        b.team_verified
+            .cmp(&a.team_verified)
+            .then_with(|| b.active_users.cmp(&a.active_users))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    for_your_team.truncate(8);
+
+    let mut company_essentials: Vec<wire::CatalogPackage> = catalog
+        .packages
+        .iter()
+        .filter(|pkg| pkg.deprecated.is_none() && pkg.effective_quality_tier() == "official")
+        .cloned()
+        .collect();
+    company_essentials.sort_by(|a, b| {
+        b.active_users
+            .cmp(&a.active_users)
+            .then_with(|| b.installs.cmp(&a.installs))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    company_essentials.truncate(15);
+
+    let excluded: HashSet<&str> = for_your_team
+        .iter()
+        .chain(company_essentials.iter())
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut popular_with_peers: Vec<wire::CatalogPackage> = catalog
+        .packages
+        .iter()
+        .filter(|pkg| {
+            pkg.deprecated.is_none()
+                && !excluded.contains(pkg.id.as_str())
+                && pkg
+                    .peer_users_in_department
+                    .is_some_and(|n| n >= PEER_PRIVACY_FLOOR)
+        })
+        .cloned()
+        .collect();
+    popular_with_peers.sort_by(|a, b| {
+        b.peer_users_in_department
+            .unwrap_or(0)
+            .cmp(&a.peer_users_in_department.unwrap_or(0))
+            .then_with(|| b.active_users.cmp(&a.active_users))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    popular_with_peers.truncate(6);
+
+    Ok(Json(RecommendationsResponse {
+        department: user.department,
+        starter_bundles,
+        for_your_team,
+        company_essentials,
+        popular_with_peers,
+    }))
+}
+
+pub(super) async fn build_live_entries(
+    view: &View,
+) -> Result<(Vec<wire::CatalogPackage>, HashSet<String>)> {
+    let packages = load_catalog_packages(&view.state.db).await?;
+    let publishers = load_publishers(&view.state.db, None).await?;
+    let counts = super::counts(&view.state.db).await?;
+    let verified_teams = load_verified_teams(&view.state.db).await?;
+    let peer_counts =
+        peer_counts_for_department(&view.state.db, view.user.department.as_deref()).await?;
+
+    let mut entries = Vec::with_capacity(packages.len());
+    for package in &packages {
+        let Some(live) = view.live(package) else {
+            continue;
+        };
+        let canonical = package.canonical_id();
+        let pkg_counts = counts.get(&canonical).copied().unwrap_or((0, 0));
+        let peer_count = peer_counts.get(&canonical).copied();
+        entries.push(build_entry(
+            package,
+            live,
+            view,
+            publishers.get(&package.namespace),
+            pkg_counts,
+            &verified_teams,
+            peer_count,
+        ));
+    }
+    Ok((entries, verified_teams))
+}
+
 pub(super) async fn build_catalog(view: &View) -> Result<wire::Catalog> {
     let packages = load_catalog_packages(&view.state.db).await?;
     let publishers = load_publishers(&view.state.db, None).await?;
     let counts = super::counts(&view.state.db).await?;
+    let verified_teams = load_verified_teams(&view.state.db).await?;
+    let peer_counts =
+        peer_counts_for_department(&view.state.db, view.user.department.as_deref()).await?;
 
     let mut entries = Vec::with_capacity(packages.len());
     let mut facts: HashMap<String, (u32, u32)> = HashMap::new();
@@ -316,12 +678,15 @@ pub(super) async fn build_catalog(view: &View) -> Result<wire::Catalog> {
         };
         let canonical = package.canonical_id();
         let pkg_counts = counts.get(&canonical).copied().unwrap_or((0, 0));
+        let peer_count = peer_counts.get(&canonical).copied();
         let entry = build_entry(
             package,
             live,
             view,
             publishers.get(&package.namespace),
             pkg_counts,
+            &verified_teams,
+            peer_count,
         );
         let skill_count = entry
             .components
@@ -580,7 +945,32 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         }
     }
 
-    let entry = shown.map(|ver| build_entry(&package, ver, view, publisher, pkg_counts));
+    let has_group_binding: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM "TeamGroupBindings" WHERE "Namespace" = $1)"#,
+    )
+    .bind(ns)
+    .fetch_one(&view.state.db)
+    .await?;
+    let mut verified_teams = HashSet::new();
+    if has_group_binding {
+        verified_teams.insert(ns.to_string());
+    }
+    let peer_count =
+        peer_count_for_package(&view.state.db, view.user.department.as_deref(), &canonical).await?;
+    let q_tier = quality_tier(ns, package.official_override, publisher);
+    let verified = is_team_verified(q_tier, ns, &verified_teams);
+
+    let entry = shown.map(|ver| {
+        build_entry(
+            &package,
+            ver,
+            view,
+            publisher,
+            pkg_counts,
+            &verified_teams,
+            peer_count,
+        )
+    });
     let readme = match shown {
         Some(ver) => load_readme(view, ver).await?,
         None => None,
@@ -671,9 +1061,38 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         revoked_by_admin: package.revoked_by_admin,
         created_at: package.created_at,
         has_scripts,
+        quality_tier: q_tier,
+        official_override: package.official_override,
+        team_verified: verified,
+        peer_users_in_department: peer_count,
     };
 
     Ok(serde_json::to_value(detail)?)
+}
+
+async fn peer_count_for_package(
+    db: &PgPool,
+    department: Option<&str>,
+    canonical_id: &str,
+) -> Result<Option<u64>> {
+    let Some(dept) = department.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Ok(None);
+    };
+    let cnt: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(DISTINCT h."UserId")::bigint
+           FROM "Heartbeats" h
+           JOIN "Users" u ON u."Id" = h."UserId"
+           WHERE h."OccurredAt" >= now() - interval '30 days'
+             AND u."Department" IS NOT NULL
+             AND lower(u."Department") = lower($1)
+             AND $2 = ANY(h."Installed")"#,
+    )
+    .bind(dept)
+    .bind(canonical_id)
+    .fetch_one(db)
+    .await?;
+    let n = cnt.max(0) as u64;
+    Ok((n >= PEER_PRIVACY_FLOOR).then_some(n))
 }
 
 async fn package_counts(db: &PgPool, canonical_id: &str) -> Result<(u64, u64)> {
@@ -768,6 +1187,8 @@ fn build_entry(
     view: &View,
     publisher: Option<&PublisherInfo>,
     pkg_counts: (u64, u64),
+    verified_teams: &HashSet<String>,
+    peer_count: Option<u64>,
 ) -> wire::CatalogPackage {
     let skills = parse_skills(live.skills_json.as_ref());
     let servers = parse_mcp_servers(live.mcp_servers_json.as_ref());
@@ -801,6 +1222,9 @@ fn build_entry(
     let pub_view = publisher_of(&package.namespace, publisher);
     let has_scripts = skills.iter().any(|s| s.has_scripts.unwrap_or(false));
     let pkg_trust_tier = trust_tier(&servers, &view.state.config);
+    let q_tier = quality_tier(&package.namespace, package.official_override, publisher);
+    let verified = is_team_verified(q_tier, &package.namespace, verified_teams);
+    let floored_peers = peer_count.filter(|&n| n >= PEER_PRIVACY_FLOOR);
 
     wire::CatalogPackage {
         id: package.canonical_id(),
@@ -835,6 +1259,10 @@ fn build_entry(
         published_at: Some(format_dt(live.published_at)),
         restricted: effective(&view.rules, &package.namespace, Some(&package.package_id)).0,
         shared_with_you: view.shared_with_you(&package.namespace, Some(&package.package_id)),
+        quality_tier: q_tier.to_string(),
+        official_override: package.official_override,
+        team_verified: verified,
+        peer_users_in_department: floored_peers,
     }
 }
 

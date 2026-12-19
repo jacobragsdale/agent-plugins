@@ -190,3 +190,1031 @@ async fn portal_identity_permissions_and_policies() {
     );
     h.cleanup().await;
 }
+
+#[tokio::test]
+async fn origin_header_blocks_cross_origin_writes_without_sec_fetch_site() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let person = ("x-dev-user", r"TEST\origin-user");
+    let hb = json!({
+        "events": [{
+            "kind": "heartbeat",
+            "occurredAt": chrono::Utc::now(),
+            "clientVersion": "2.1.0",
+            "device": "pc-origin"
+        }]
+    });
+
+    // Cross-origin Origin header without Sec-Fetch-Site is rejected on writes -> 403.
+    let bad_write = call(
+        &app,
+        "POST",
+        "/api/v2/events",
+        &[person, ("origin", "https://evil.contoso.example")],
+        hb.clone(),
+    )
+    .await;
+    assert_eq!(bad_write.status(), 403);
+
+    // Cross-origin Origin header without Sec-Fetch-Site is rejected on /auth/token -> 403.
+    let bad_exchange = call(
+        &app,
+        "GET",
+        "/api/v2/auth/token",
+        &[person, ("origin", "https://evil.contoso.example")],
+        Value::Null,
+    )
+    .await;
+    assert_eq!(bad_exchange.status(), 403);
+
+    // Matching Server__PublicBaseUrl origin succeeds -> 202.
+    let good_write = call(
+        &app,
+        "POST",
+        "/api/v2/events",
+        &[person, ("origin", "https://marketplace.test")],
+        hb,
+    )
+    .await;
+    assert_eq!(good_write.status(), 202);
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn multi_device_me_and_profile_headers() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let dev_headers = [
+        ("x-dev-user", r"TEST\multi"),
+        ("x-dev-department", "Engineering"),
+        ("x-dev-title", "Staff Engineer"),
+    ];
+
+    // Exchange token with department/title headers; verify persistence across plain Bearer calls.
+    let tok_res = call(&app, "GET", "/api/v2/auth/token", &dev_headers, Value::Null).await;
+    assert_eq!(tok_res.status(), 200);
+    let token = doc(tok_res).await["token"].as_str().unwrap().to_string();
+    let auth_header = format!("Bearer {token}");
+    let bearer = [("authorization", auth_header.as_str())];
+
+    let older = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let newer = chrono::Utc::now() - chrono::Duration::minutes(1);
+
+    // Report heartbeats from two distinct device keys (Windows VDI + WSL).
+    let hb_vdi = json!({
+        "events": [{
+            "kind": "heartbeat",
+            "occurredAt": older,
+            "clientVersion": "2.1.0",
+            "osBuild": "Windows 11 24H2",
+            "environment": "windows-vdi",
+            "device": "WORKSTATION-01:windows-vdi",
+            "agents": ["cursor"],
+            "installed": ["official/sql-review"]
+        }]
+    });
+    let hb_wsl = json!({
+        "events": [{
+            "kind": "heartbeat",
+            "occurredAt": newer,
+            "clientVersion": "2.1.0",
+            "osBuild": "Ubuntu 24.04",
+            "environment": "wsl",
+            "device": "WORKSTATION-01:wsl",
+            "agents": ["claude-code"],
+            "installed": ["official/jira-remote"]
+        }]
+    });
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &bearer, hb_vdi)
+            .await
+            .status(),
+        202
+    );
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &bearer, hb_wsl)
+            .await
+            .status(),
+        202
+    );
+
+    // Plain dev header without department/title must still retain stored DB profile!
+    let me = doc(call(
+        &app,
+        "GET",
+        "/api/v2/me",
+        &[("x-dev-user", r"TEST\multi")],
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(me["department"], "Engineering");
+    assert_eq!(me["title"], "Staff Engineer");
+    let devices = me["devices"].as_array().expect("devices array");
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0]["device"], "WORKSTATION-01:wsl");
+    assert_eq!(devices[0]["environment"], "wsl");
+    assert_eq!(devices[1]["device"], "WORKSTATION-01:windows");
+    assert_eq!(devices[1]["environment"], "windows-vdi");
+    assert_eq!(me["app"]["device"], "WORKSTATION-01:wsl");
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn device_normalization_and_per_device_event_reconciliation() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let pool = &h.state.db;
+    let user = [("x-dev-user", r"TEST\devsync")];
+
+    // Seed three public packages so install/uninstall events pass visibility checks.
+    sqlx::query(
+        r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt")
+           VALUES ('official', 'Official', 'Official', now(), '0001-01-01T00:00:00Z'::timestamptz)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for (slug, name) in [
+        ("pkg-a", "Package A"),
+        ("pkg-b", "Package B"),
+        ("pkg-c", "Package C"),
+    ] {
+        let pid: i32 = sqlx::query_scalar(
+            r#"INSERT INTO "Packages"
+                   ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+               VALUES ('official', $1, $2, 'Test package', ARRAY['test'], now(), now(), false, false, false)
+               RETURNING "Id""#,
+        )
+        .bind(slug)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO "PackageVersions"
+                   ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                    "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                    "SkillsJson", "ManagedByGit", "McpApproval")
+               VALUES ($1, '1.0.0', $2, $3, 100, '{}'::jsonb,
+                       ARRAY['skill'], 'TEST\admin', now(), false, ARRAY['test'],
+                       '[{"name":"s","path":"skills/s"}]'::jsonb, false, 'NotRequired')"#,
+        )
+        .bind(pid)
+        .bind(format!("official/{slug}/1.0.0.zip"))
+        .bind("11".repeat(32))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    let t1 = chrono::Utc::now() - chrono::Duration::minutes(20);
+    let t2 = chrono::Utc::now() - chrono::Duration::minutes(15);
+    let t3 = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let t4 = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let t5 = chrono::Utc::now() - chrono::Duration::minutes(2);
+
+    // 1. Same host reporting :windows and :windows-vdi collapses into 1 device (:windows).
+    let collapse_batch = json!({
+        "events": [
+            {
+                "kind": "heartbeat",
+                "occurredAt": t1,
+                "clientVersion": "2.1.0",
+                "osBuild": "Windows 11",
+                "environment": "windows",
+                "device": "HOST-A:windows",
+                "agents": ["cursor"],
+                "installed": ["official/pkg-a"]
+            },
+            {
+                "kind": "heartbeat",
+                "occurredAt": t2,
+                "clientVersion": "2.1.0",
+                "osBuild": "Windows 11",
+                "environment": "windows-vdi",
+                "device": "HOST-A:windows-vdi",
+                "agents": ["cursor"],
+                "installed": ["official/pkg-a"]
+            }
+        ]
+    });
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &user, collapse_batch)
+            .await
+            .status(),
+        202
+    );
+
+    let me_single = doc(call(&app, "GET", "/api/v2/me", &user, Value::Null).await).await;
+    let single_devices = me_single["devices"].as_array().unwrap();
+    assert_eq!(single_devices.len(), 1);
+    assert_eq!(single_devices[0]["device"], "HOST-A:windows");
+    assert_eq!(single_devices[0]["environment"], "windows-vdi");
+
+    // 2. Add a second distinct device (WSL) with a newer heartbeat so WSL is rn = 1.
+    let wsl_hb = json!({
+        "events": [{
+            "kind": "heartbeat",
+            "occurredAt": t3,
+            "clientVersion": "2.1.0",
+            "osBuild": "Ubuntu 24.04",
+            "environment": "wsl",
+            "device": "HOST-A:wsl",
+            "agents": ["claude-code"],
+            "installed": ["official/pkg-b"]
+        }]
+    });
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &user, wsl_hb)
+            .await
+            .status(),
+        202
+    );
+
+    // 3. Install pkg-c on Windows (via legacy :windows-vdi device suffix) and uninstall pkg-b on WSL.
+    let changes_batch = json!({
+        "events": [
+            {
+                "kind": "install",
+                "occurredAt": t4,
+                "clientVersion": "2.1.0",
+                "device": "HOST-A:windows-vdi",
+                "packageId": "official/pkg-c",
+                "version": "1.0.0"
+            },
+            {
+                "kind": "uninstall",
+                "occurredAt": t4,
+                "clientVersion": "2.1.0",
+                "device": "HOST-A:wsl",
+                "packageId": "official/pkg-b",
+                "version": "1.0.0"
+            }
+        ]
+    });
+    let change_resp = call(&app, "POST", "/api/v2/events", &user, changes_batch).await;
+    assert_eq!(change_resp.status(), 202);
+    assert_eq!(doc(change_resp).await["accepted"], 2);
+
+    // Verify Device column persisted normalized values in Events.
+    let persisted_devices: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "Device" FROM "Events" WHERE "PackageId" IN ('official/pkg-c', 'official/pkg-b') ORDER BY "PackageId""#,
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        persisted_devices,
+        vec![
+            Some("HOST-A:wsl".to_string()),
+            Some("HOST-A:windows".to_string()),
+        ]
+    );
+
+    // 4. GET /api/v2/me reconciles each device independently:
+    //    - HOST-A:wsl (rn=1) uninstalled pkg-b -> empty installed (does NOT get pkg-c!)
+    //    - HOST-A:windows (rn=2) installed pkg-c -> [pkg-a, pkg-c]
+    let me_two = doc(call(&app, "GET", "/api/v2/me", &user, Value::Null).await).await;
+    let devices_two = me_two["devices"].as_array().unwrap();
+    assert_eq!(devices_two.len(), 2);
+    let wsl = devices_two
+        .iter()
+        .find(|d| d["device"] == "HOST-A:wsl")
+        .unwrap();
+    let win = devices_two
+        .iter()
+        .find(|d| d["device"] == "HOST-A:windows")
+        .unwrap();
+    assert_eq!(wsl["installed"], json!([]));
+    assert_eq!(
+        win["installed"],
+        json!(["official/pkg-a", "official/pkg-c"])
+    );
+
+    // 5. Legacy event with Device IS NULL falls back ONLY to rn = 1 (HOST-A:wsl).
+    let uid: i32 = sqlx::query_scalar(r#"SELECT "Id" FROM "Users" WHERE "Key" = 'test\devsync'"#)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "Events" ("UserId","Kind","OccurredAt","ClientVersion","PackageId","Version","Agents","Device","ReceivedAt")
+           VALUES ($1,'install',$2,'2.0.9','official/pkg-b','1.0.0',ARRAY['claude-code'],NULL,now())"#,
+    )
+    .bind(uid)
+    .bind(t5)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let me_legacy = doc(call(&app, "GET", "/api/v2/me", &user, Value::Null).await).await;
+    let devices_legacy = me_legacy["devices"].as_array().unwrap();
+    let wsl_after = devices_legacy
+        .iter()
+        .find(|d| d["device"] == "HOST-A:wsl")
+        .unwrap();
+    let win_after = devices_legacy
+        .iter()
+        .find(|d| d["device"] == "HOST-A:windows")
+        .unwrap();
+    assert_eq!(wsl_after["installed"], json!(["official/pkg-b"]));
+    assert_eq!(
+        win_after["installed"],
+        json!(["official/pkg-a", "official/pkg-c"])
+    );
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn search_counts_by_kind_pre_limit_and_private_exclusion() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let pool = &h.state.db;
+
+    let admin = [("x-dev-user", r"TEST\search-admin")];
+    let member = [("x-dev-user", r"TEST\search-member")];
+    let outsider = [("x-dev-user", r"TEST\search-outsider")];
+
+    // Create a private team for member (not outsider).
+    let mk_team = call(
+        &app,
+        "POST",
+        "/api/v2/teams",
+        &member,
+        json!({"namespace": "data-eng", "displayName": "Data Engineering", "visibility": "private"}),
+    )
+    .await;
+    assert_eq!(mk_team.status(), 201);
+
+    // Ensure official publisher exists.
+    sqlx::query(
+        r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt")
+           VALUES ('official', 'Official', 'Official', now(), '0001-01-01T00:00:00Z'::timestamptz)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 1. Public official skill matching "warehouse".
+    let skill_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('official', 'sql-warehouse-review', 'SQL Warehouse Review', 'Review warehouse SQL migrations safely', ARRAY['sql','warehouse'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "SkillsJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'official/sql-warehouse-review/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['skill'], 'TEST\search-admin', now(), false, ARRAY['sql','warehouse'],
+                   '[{"name":"sql-warehouse-review","path":"skills/sql"}]'::jsonb, false, 'NotRequired')"#,
+    )
+    .bind(skill_id)
+    .bind("aa".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 2. Public official MCP matching "warehouse".
+    let pub_mcp_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('official', 'warehouse-status-mcp', 'Warehouse Status MCP', 'Check warehouse status', ARRAY['warehouse','mcp'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "McpServersJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'official/warehouse-status-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['mcpServer'], 'TEST\search-admin', now(), false, ARRAY['warehouse','mcp'],
+                   '[{"name":"status","transport":"streamable-http","url":"https://status.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   false, 'Approved')"#,
+    )
+    .bind(pub_mcp_id)
+    .bind("bb".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 3. Private data-eng MCP matching "warehouse" (visible to member, hidden from outsider).
+    let priv_mcp_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('data-eng', 'analytics-warehouse-mcp', 'Analytics Warehouse MCP', 'Query the private analytics warehouse', ARRAY['warehouse','analytics'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "McpServersJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'data-eng/analytics-warehouse-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['mcpServer'], 'TEST\search-member', now(), false, ARRAY['warehouse','analytics'],
+                   '[{"name":"analytics","transport":"streamable-http","url":"https://analytics.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   false, 'Approved')"#,
+    )
+    .bind(priv_mcp_id)
+    .bind("cc".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let _ = call(&app, "GET", "/api/v2/me", &admin, Value::Null).await;
+
+    // Member sees all 3 (1 skill + 2 MCP). Even with kind=mcp and limit=1, countsByKind reflects full set.
+    let member_mcp_limited = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=warehouse&kind=mcp&limit=1",
+        &member,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(
+        member_mcp_limited["countsByKind"],
+        json!({ "all": 3, "skill": 1, "mcp": 2 })
+    );
+    assert_eq!(member_mcp_limited["total"], 2);
+    assert_eq!(member_mcp_limited["results"].as_array().unwrap().len(), 1);
+
+    assert_eq!(member_mcp_limited["nextOffset"], 1);
+    let second = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=warehouse&kind=mcp&limit=1&offset=1",
+        &member,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(second["countsByKind"], member_mcp_limited["countsByKind"]);
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["results"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        second["results"][0]["package"]["id"],
+        member_mcp_limited["results"][0]["package"]["id"]
+    );
+    assert!(second["nextOffset"].is_null());
+
+    // Member with kind=skill returns 1 skill while countsByKind still shows all=3, skill=1, mcp=2.
+    let member_skill = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=warehouse&kind=skill",
+        &member,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(
+        member_skill["countsByKind"],
+        json!({ "all": 3, "skill": 1, "mcp": 2 })
+    );
+    assert_eq!(member_skill["total"], 1);
+    assert_eq!(member_skill["results"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        member_skill["results"][0]["package"]["id"],
+        "official/sql-warehouse-review"
+    );
+
+    // Outsider cannot see data-eng/analytics-warehouse-mcp -> excluded from results AND countsByKind!
+    let outsider_all = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=warehouse",
+        &outsider,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(
+        outsider_all["countsByKind"],
+        json!({ "all": 2, "skill": 1, "mcp": 1 })
+    );
+    let outsider_ids: Vec<&str> = outsider_all["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["package"]["id"].as_str())
+        .collect();
+    assert!(!outsider_ids.contains(&"data-eng/analytics-warehouse-mcp"));
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn migration_merges_legacy_windows_vdi_heartbeats_into_windows() {
+    let Some(h) = TestHarness::configured(&[("Database__MigrateOnStartup", "false")]).await else {
+        return;
+    };
+    let pool = &h.state.db;
+    sqlx::raw_sql(include_str!("../migrations/history.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    // Apply every migration up to the one right before 20261219000000_EventDevice.
+    let before_count = db::MIGRATIONS.len() - 1;
+    for &(_, sql) in &db::MIGRATIONS[..before_count] {
+        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+    }
+
+    let uid: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Users" ("Key", "Account", "DisplayName", "CreatedAt", "LastSeenAt")
+           VALUES ('contoso\alice', 'CONTOSO\alice', 'Alice', now(), now()) RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    // Seed duplicate :windows (older) + :windows-vdi (newer) plus an unrelated :wsl row.
+    sqlx::query(
+        r#"INSERT INTO "Heartbeats"
+               ("UserId", "Device", "OccurredAt", "ClientVersion", "OsBuild", "Environment",
+                "Agents", "Installed", "ChecksJson", "InstalledVersionsJson", "ReceivedAt")
+           VALUES
+               ($1, 'DESKTOP-01:windows', now() - interval '10 minutes', '2.1.0', 'Windows 11', 'windows',
+                ARRAY['cursor'], ARRAY['official/old'], '{}'::jsonb, '{}'::jsonb, now()),
+               ($1, 'DESKTOP-01:windows-vdi', now() - interval '2 minutes', '2.1.0', 'Windows 11', 'windows-vdi',
+                ARRAY['cursor','claude-desktop'], ARRAY['official/old','official/new'], '{}'::jsonb, '{}'::jsonb, now()),
+               ($1, 'DESKTOP-01:wsl', now() - interval '5 minutes', '2.1.0', 'Ubuntu 24.04', 'wsl',
+                ARRAY['claude-code'], ARRAY['official/wsl-only'], '{}'::jsonb, '{}'::jsonb, now())"#,
+    )
+    .bind(uid)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Apply the remaining migration(s) including 20261219000000_EventDevice.
+    db::migrate(pool).await.unwrap();
+
+    let rows: Vec<(String, Option<String>, Vec<String>)> = sqlx::query_as(
+        r#"SELECT "Device", "Environment", "Installed" FROM "Heartbeats" WHERE "UserId" = $1 ORDER BY "Device""#,
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "DESKTOP-01:windows".to_string(),
+                Some("windows-vdi".to_string()),
+                vec!["official/old".to_string(), "official/new".to_string()],
+            ),
+            (
+                "DESKTOP-01:wsl".to_string(),
+                Some("wsl".to_string()),
+                vec!["official/wsl-only".to_string()],
+            ),
+        ]
+    );
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let pool = &h.state.db;
+
+    let mallory = [("x-dev-user", r"TEST\mallory")];
+    let alice = [
+        ("x-dev-user", r"TEST\alice"),
+        ("x-dev-department", "Platform"),
+    ];
+    let outsider = [("x-dev-user", r"TEST\outsider")];
+
+    // 1. Mallory creates a self-service team (no AD group bindings) and adds Alice.
+    let create_team = call(
+        &app,
+        "POST",
+        "/api/v2/teams",
+        &mallory,
+        json!({"namespace": "mallory-team", "displayName": "Mallory Team", "visibility": "public"}),
+    )
+    .await;
+    assert_eq!(create_team.status(), 201);
+
+    let add_alice = call(
+        &app,
+        "PUT",
+        "/api/v2/teams/mallory-team/members",
+        &mallory,
+        json!({"account": r"TEST\alice", "role": "Member"}),
+    )
+    .await;
+    assert_eq!(add_alice.status(), 200);
+
+    // Seed a skill in mallory-team (no TeamGroupBindings -> team_verified == false).
+    let mallory_pkg_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('mallory-team', 'sql-helper', 'SQL Helper', 'SQL migration review helper', ARRAY['sql','migration'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "SkillsJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'mallory-team/sql-helper/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['skill'], 'TEST\mallory', now(), false, ARRAY['sql'],
+                   '[{"name":"sql-helper","description":"SQL helper","path":"skills/sql"}]'::jsonb, false, 'NotRequired')"#,
+    )
+    .bind(mallory_pkg_id)
+    .bind("aa".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Seed a pending MCP package owned by mallory-team (should NEVER leak in outsider search).
+    let pending_pkg_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('mallory-team', 'secret-mcp', 'Secret Warehouse MCP', 'Unreviewed SQL warehouse connector', ARRAY['sql','warehouse','mcp'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "McpServersJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'mallory-team/secret-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['mcpServer'], 'TEST\mallory', now(), false, ARRAY['mcp'],
+                   '[{"name":"warehouse","transport":"streamable-http","url":"https://wh.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   false, 'Pending')"#,
+    )
+    .bind(pending_pkg_id)
+    .bind("bb".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Seed an official skill + a community skill for peer-floor testing.
+    sqlx::query(
+        r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt")
+           VALUES ('official', 'Official', 'Official', now(), '0001-01-01T00:00:00Z'::timestamptz)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let official_pkg_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('official', 'sql-review', 'SQL Migration Review', 'Official SQL migration checklist', ARRAY['sql','migration'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "SkillsJson", "ManagedByGit", "McpApproval")
+           VALUES ($1, '1.0.0', 'official/sql-review/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['skill'], 'TEST\admin', now(), false, ARRAY['sql'],
+                   '[{"name":"sql-review","description":"Official SQL review","path":"skills/sql"}]'::jsonb, false, 'NotRequired')"#,
+    )
+    .bind(official_pkg_id)
+    .bind("cc".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Ensure Alice's personal namespace exists, plus another publisher for a community package.
+    let _ = call(&app, "GET", "/api/v2/me", &alice, Value::Null).await;
+    let _ = call(&app, "GET", "/api/v2/me", &outsider, Value::Null).await;
+    let comm_pkg_id: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Packages"
+               ("Namespace", "PackageId", "Name", "Description", "Tags", "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride")
+           VALUES ('outsider', 'deploy-notes', 'Deploy Notes', 'Release deployment checklist', ARRAY['deploy','notes'], now(), now(), false, false, false)
+           RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "PackageVersions"
+               ("PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes", "ManifestJson",
+                "ComponentKinds", "PublishedBy", "PublishedAt", "Yanked", "Tags",
+                "SkillsJson", "ManagedByGit", "McpApproval", "Readme")
+           VALUES ($1, '1.0.0', 'outsider/deploy-notes/1.0.0.zip', $2, 100, '{}'::jsonb,
+                   ARRAY['skill'], 'TEST\outsider', now(), false, ARRAY['deploy'],
+                   '[{"name":"deploy-notes","description":"Deploy notes","path":"skills/deploy"}]'::jsonb, false, 'NotRequired', '# Deploy Notes')"#,
+    )
+    .bind(comm_pkg_id)
+    .bind("dd".repeat(32))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Check Alice's explicit search sees mallory-team/sql-helper with teamVerified == false,
+    // while mode=nudge NEVER surfaces mallory-team/sql-helper!
+    let explicit = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=sql+migration&mode=explicit",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    let mallory_hit = explicit["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["package"]["id"] == "mallory-team/sql-helper")
+        .expect("explicit search includes mallory-team/sql-helper");
+    assert_eq!(mallory_hit["package"]["teamVerified"], false);
+    assert_eq!(mallory_hit["package"]["qualityTier"], "team");
+
+    let nudge = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=sql+migration&mode=nudge",
+        &alice,
+        Value::Null,
+    )
+    .await)
+    .await;
+    let nudge_ids: Vec<&str> = nudge["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["package"]["id"].as_str())
+        .collect();
+    assert!(!nudge_ids.contains(&"mallory-team/sql-helper"));
+    assert!(nudge_ids.contains(&"official/sql-review"));
+
+    // Pending MCP version must NOT leak in outsider's search.
+    let outsider_search = doc(call(
+        &app,
+        "GET",
+        "/api/v2/search?q=warehouse+mcp",
+        &outsider,
+        Value::Null,
+    )
+    .await)
+    .await;
+    let outsider_ids: Vec<&str> = outsider_search["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["package"]["id"].as_str())
+        .collect();
+    assert!(!outsider_ids.contains(&"mallory-team/secret-mcp"));
+
+    // Peer privacy floor: 4 Platform users install outsider/deploy-notes -> omitted (< 5).
+    for i in 1..=4 {
+        let uid: i32 = sqlx::query_scalar(
+            r#"INSERT INTO "Users" ("Key", "Account", "DisplayName", "Department", "CreatedAt", "LastSeenAt")
+               VALUES ($1, $2, $3, 'Platform', now(), now()) RETURNING "Id""#,
+        )
+        .bind(format!(r"test\peer{i}"))
+        .bind(format!(r"TEST\peer{i}"))
+        .bind(format!("Peer {i}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO "Heartbeats" ("UserId", "Device", "OccurredAt", "ClientVersion", "OsBuild", "Agents", "Installed", "ChecksJson", "InstalledVersionsJson", "ReceivedAt")
+               VALUES ($1, 'pc', now(), '2.1.0', 'win', ARRAY['cursor'], ARRAY['outsider/deploy-notes'], '{}'::jsonb, '{}'::jsonb, now())"#,
+        )
+        .bind(uid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    let recs_4 = doc(call(&app, "GET", "/api/v2/recommendations", &alice, Value::Null).await).await;
+    assert_eq!(recs_4["department"], "Platform");
+    assert!(recs_4["popularWithPeers"].as_array().unwrap().is_empty());
+    let cat_4 = doc(call(&app, "GET", "/api/v2/catalog", &alice, Value::Null).await).await;
+    let comm_4 = cat_4["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "outsider/deploy-notes")
+        .unwrap();
+    assert!(comm_4.get("peerUsersInDepartment").is_none());
+
+    // 5th Platform user installs outsider/deploy-notes -> emitted as 5 and appears in popularWithPeers!
+    let uid5: i32 = sqlx::query_scalar(
+        r#"INSERT INTO "Users" ("Key", "Account", "DisplayName", "Department", "CreatedAt", "LastSeenAt")
+           VALUES ('test\peer5', 'TEST\peer5', 'Peer 5', 'Platform', now(), now()) RETURNING "Id""#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO "Heartbeats" ("UserId", "Device", "OccurredAt", "ClientVersion", "OsBuild", "Agents", "Installed", "ChecksJson", "InstalledVersionsJson", "ReceivedAt")
+           VALUES ($1, 'pc', now(), '2.1.0', 'win', ARRAY['cursor'], ARRAY['outsider/deploy-notes'], '{}'::jsonb, '{}'::jsonb, now())"#,
+    )
+    .bind(uid5)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let recs_5 = doc(call(&app, "GET", "/api/v2/recommendations", &alice, Value::Null).await).await;
+    let peers = recs_5["popularWithPeers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["id"], "outsider/deploy-notes");
+    assert_eq!(peers[0]["peerUsersInDepartment"], 5);
+
+    let detail_resp = call(
+        &app,
+        "GET",
+        "/api/v2/packages/outsider/deploy-notes",
+        &alice,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(detail_resp.status(), 200);
+    let detail_5 = doc(detail_resp).await;
+    assert_eq!(detail_5["peerUsersInDepartment"], 5);
+    assert_eq!(detail_5["qualityTier"], "community");
+
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn admin_endpoints_rbac_official_override_audit_and_seed() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    crate::seed::seed_if_empty(&h.state).await.unwrap();
+    let app = router(h.state.clone());
+
+    let non_admin = [("x-dev-user", r"TEST\regular")];
+    let admin = [("x-dev-user", r"TEST\admin")];
+
+    // Non-admin gets 403 on all admin endpoints.
+    for (method, path) in [
+        ("GET", "/api/v2/admin/overview"),
+        ("GET", "/api/v2/admin/packages"),
+        ("GET", "/api/v2/admin/audit"),
+        (
+            "PUT",
+            "/api/v2/admin/packages/data-team/overnight-triage/official",
+        ),
+        (
+            "DELETE",
+            "/api/v2/admin/packages/data-team/overnight-triage/official",
+        ),
+    ] {
+        let resp = call(&app, method, path, &non_admin, Value::Null).await;
+        assert_eq!(resp.status(), 403, "{method} {path}");
+    }
+
+    // Admin overview & packages work and include seeded packages (official, team, community).
+    let overview =
+        doc(call(&app, "GET", "/api/v2/admin/overview", &admin, Value::Null).await).await;
+    assert_eq!(overview["totalPackages"], 6);
+    assert_eq!(overview["officialPackages"], 2);
+    assert_eq!(overview["totalTeams"], 2);
+    assert!(overview["departments"].as_array().unwrap().is_empty()); // only 1 user (< 5 floor)
+
+    let filtered = doc(call(
+        &app,
+        "GET",
+        "/api/v2/admin/packages?q=meeting",
+        &admin,
+        Value::Null,
+    )
+    .await)
+    .await;
+    let filtered_arr = filtered.as_array().unwrap();
+    assert_eq!(filtered_arr.len(), 1);
+    assert_eq!(filtered_arr[0]["id"], "developer/meeting-notes");
+    assert_eq!(filtered_arr[0]["qualityTier"], "community");
+
+    // Verify enriched bundle endpoint returns resolved live packages.
+    let bundle = doc(call(
+        &app,
+        "GET",
+        "/api/v2/bundles/official/onboarding",
+        &admin,
+        Value::Null,
+    )
+    .await)
+    .await;
+    assert_eq!(bundle["packages"].as_array().unwrap().len(), 2);
+
+    // Admin promotes data-team/overnight-triage to official -> 204, visible in catalog & audit.
+    let promote = call(
+        &app,
+        "PUT",
+        "/api/v2/admin/packages/data-team/overnight-triage/official",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(promote.status(), 204);
+
+    let cat_promoted =
+        doc(call(&app, "GET", "/api/v2/catalog", &non_admin, Value::Null).await).await;
+    let triage = cat_promoted["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "data-team/overnight-triage")
+        .unwrap();
+    assert_eq!(triage["officialOverride"], true);
+    assert_eq!(triage["qualityTier"], "official");
+    assert_eq!(triage["teamVerified"], true);
+
+    // Admin demotes data-team/overnight-triage -> 204, reverts to team tier.
+    let demote = call(
+        &app,
+        "DELETE",
+        "/api/v2/admin/packages/data-team/overnight-triage/official",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(demote.status(), 204);
+
+    let cat_demoted =
+        doc(call(&app, "GET", "/api/v2/catalog", &non_admin, Value::Null).await).await;
+    let triage_after = cat_demoted["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "data-team/overnight-triage")
+        .unwrap();
+    assert_eq!(triage_after["officialOverride"], false);
+    assert_eq!(triage_after["qualityTier"], "team");
+    assert_eq!(triage_after["teamVerified"], true);
+
+    // Verify both promote-official and demote-official appear in /api/v2/admin/audit.
+    let audit = doc(call(
+        &app,
+        "GET",
+        "/api/v2/admin/audit?limit=10",
+        &admin,
+        Value::Null,
+    )
+    .await)
+    .await;
+    let actions: Vec<&str> = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["target"] == "data-team/overnight-triage")
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"promote-official"));
+    assert!(actions.contains(&"demote-official"));
+
+    // Promoting a missing package returns 404.
+    let missing = call(
+        &app,
+        "PUT",
+        "/api/v2/admin/packages/official/does-not-exist/official",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(missing.status(), 404);
+
+    h.cleanup().await;
+}

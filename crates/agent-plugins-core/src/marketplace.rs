@@ -21,6 +21,10 @@ pub const DEV_USER_ENV: &str = "AGENT_PLUGINS_DEV_USER";
 /// Comma-separated groups sent as `X-Dev-Groups` with the development header,
 /// so team rules can be exercised where there is no domain.
 pub const DEV_GROUPS_ENV: &str = "AGENT_PLUGINS_DEV_GROUPS";
+/// Optional department sent as `X-Dev-Department` with the development header.
+pub const DEV_DEPARTMENT_ENV: &str = "AGENT_PLUGINS_DEV_DEPARTMENT";
+/// Optional job title sent as `X-Dev-Title` with the development header.
+pub const DEV_TITLE_ENV: &str = "AGENT_PLUGINS_DEV_TITLE";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Uploads carry up to 50 MB and the server validates them before answering.
@@ -249,9 +253,16 @@ pub fn auth_headers(url: &str) -> Result<Vec<(&'static str, String)>, String> {
             .unwrap_or_default()),
         AuthMode::DevHeader(account) => {
             let mut headers = vec![("X-Dev-User", account)];
-            if let Ok(groups) = std::env::var(DEV_GROUPS_ENV) {
-                if !groups.trim().is_empty() {
-                    headers.push(("X-Dev-Groups", groups.trim().to_string()));
+            for (env_var, header_name) in [
+                (DEV_GROUPS_ENV, "X-Dev-Groups"),
+                (DEV_DEPARTMENT_ENV, "X-Dev-Department"),
+                (DEV_TITLE_ENV, "X-Dev-Title"),
+            ] {
+                if let Ok(value) = std::env::var(env_var) {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        headers.push((header_name, trimmed.to_string()));
+                    }
                 }
             }
             Ok(headers)
@@ -404,6 +415,21 @@ pub fn fetch_health() -> Result<HealthProbe, String> {
         health,
         server_epoch_seconds,
     })
+}
+
+/// Best-effort display metadata for the setup wizard and MCP search. Keep
+/// these optional reads short and never retry while the user is waiting.
+pub fn optional_metadata<T: serde::de::DeserializeOwned>(path: &str) -> Option<T> {
+    let url = api_url(path).ok()?;
+    let request = client().ok()?.get(&url).timeout(Duration::from_secs(2));
+    authorize(request, &url)
+        .ok()?
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .ok()
 }
 
 pub fn fetch_me() -> Result<Me, String> {
@@ -653,9 +679,14 @@ pub struct ClientEvent {
 
 impl ClientEvent {
     fn base(kind: &'static str, agents: Vec<String>) -> Self {
+        let environment = crate::env::environment_kind().to_string();
         Self {
             kind: kind.to_string(),
-            occurred_at: rfc3339_now(),
+            occurred_at: event_time(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default(),
+            ),
             client_version: CLIENT_VERSION.to_string(),
             os_build: None,
             agents,
@@ -665,9 +696,9 @@ impl ClientEvent {
             version: None,
             from_version: None,
             to_version: None,
-            device: None,
+            device: device_name(&environment),
             installed_versions: None,
-            environment: crate::env::environment_kind().to_string(),
+            environment,
             app: calling_app().to_string(),
         }
     }
@@ -683,7 +714,6 @@ impl ClientEvent {
         event.installed = Some(installed);
         event.installed_versions = Some(installed_versions);
         event.checks = Some(checks);
-        event.device = device_name();
         event
     }
 
@@ -940,14 +970,40 @@ pub fn os_build() -> String {
     }
 }
 
-/// This computer's name, as Windows or the host names it.
-fn device_name() -> Option<String> {
-    std::env::var("COMPUTERNAME")
+fn device_scope(environment: &str) -> String {
+    match environment {
+        "windows" | "windows-vdi" => "windows".into(),
+        "wsl" => std::env::var("WSL_DISTRO_NAME")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .map_or_else(
+                || "wsl".to_owned(),
+                |name| format!("wsl:{}", name.trim().to_ascii_lowercase()),
+            ),
+        other => other.to_owned(),
+    }
+}
+
+fn format_device_name(host: &str, environment: &str) -> String {
+    let host = host.trim();
+    let suffix = format!(":{}", device_scope(environment));
+    if host.ends_with(&suffix) {
+        host.to_string()
+    } else {
+        format!("{host}{suffix}")
+    }
+}
+
+/// This computer's name, scoped by environment so Windows VDI and WSL on the
+/// same machine do not overwrite each other's heartbeats.
+fn device_name(environment: &str) -> Option<String> {
+    let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
         .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty())?;
+    Some(format_device_name(&host, environment))
 }
 
 pub fn epoch_seconds_now() -> u64 {
@@ -955,6 +1011,14 @@ pub fn epoch_seconds_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+// The server overlays only changes strictly newer than the last heartbeat.
+// A quick approval can land in the same second as the review's heartbeat.
+fn event_time(elapsed: Duration) -> String {
+    let mut timestamp = rfc3339_from_epoch(elapsed.as_secs());
+    timestamp.pop();
+    format!("{timestamp}.{:06}Z", elapsed.subsec_micros())
 }
 
 /// RFC 3339 UTC timestamp with second precision.
@@ -1191,13 +1255,43 @@ mod tests {
     }
 
     #[test]
+    fn quick_approval_is_newer_than_the_review_heartbeat() {
+        let heartbeat = event_time(Duration::from_micros(1_000_001));
+        let approval = event_time(Duration::from_micros(1_900_000));
+        assert_eq!(heartbeat, "1970-01-01T00:00:01.000001Z");
+        assert!(approval > heartbeat);
+    }
+
+    #[test]
+    fn stable_devices_across_sessions_and_event_types() {
+        for env in ["windows", "windows-vdi"] {
+            assert_eq!(format_device_name("CONTOSO", env), "CONTOSO:windows");
+        }
+        let wsl = format_device_name("CONTOSO", "wsl");
+        assert!(wsl.starts_with("CONTOSO:wsl"));
+        assert_eq!(format_device_name(&wsl, "wsl"), wsl);
+        for event in [
+            ClientEvent::heartbeat(vec![], vec![], BTreeMap::new(), BTreeMap::new()),
+            ClientEvent::install("contoso/tool", None, vec![]),
+            ClientEvent::update("contoso/tool", None, None, vec![]),
+            ClientEvent::uninstall("contoso/tool", vec![]),
+        ] {
+            assert_eq!(event.device, device_name(&event.environment));
+        }
+    }
+
+    #[test]
     fn dev_user_env_forces_the_development_header() {
         let headers = {
             std::env::set_var(DEV_USER_ENV, "TEST\\someone");
             std::env::set_var(DEV_GROUPS_ENV, " Platform Team,Ops ");
+            std::env::set_var(DEV_DEPARTMENT_ENV, " Engineering ");
+            std::env::set_var(DEV_TITLE_ENV, " Staff Engineer ");
             let headers = auth_headers(&format!("{}/api/me", locator::MARKETPLACE_URL));
             std::env::remove_var(DEV_USER_ENV);
             std::env::remove_var(DEV_GROUPS_ENV);
+            std::env::remove_var(DEV_DEPARTMENT_ENV);
+            std::env::remove_var(DEV_TITLE_ENV);
             headers
         }
         .expect("headers");
@@ -1206,6 +1300,8 @@ mod tests {
             vec![
                 ("X-Dev-User", "TEST\\someone".to_string()),
                 ("X-Dev-Groups", "Platform Team,Ops".to_string()),
+                ("X-Dev-Department", "Engineering".to_string()),
+                ("X-Dev-Title", "Staff Engineer".to_string()),
             ]
         );
         assert!(auth_headers("https://example.com/other.zip")

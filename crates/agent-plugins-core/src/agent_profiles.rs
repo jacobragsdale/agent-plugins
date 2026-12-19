@@ -126,6 +126,7 @@ impl AgentProfile {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProfileState {
+    pub selected: bool,
     pub target_id: TargetId,
     pub display_name: String,
     pub tier1: bool,
@@ -203,21 +204,22 @@ fn apply_detections(
     detections: &BTreeMap<TargetId, Detection>,
 ) -> (Vec<AgentProfile>, bool) {
     let selected = crate::state::kv_get::<Vec<TargetId>>(paths, SETUP_APPS);
-    let allowed = |id: &TargetId| match &selected {
-        Ok(Some(apps)) => apps.contains(id),
-        Ok(None) => true,
-        Err(_) => false,
+    let (detected, inconclusive) = match &selected {
+        Ok(Some(apps)) => (apps.clone(), Vec::new()),
+        Ok(None) => (
+            detections
+                .iter()
+                .filter(|(_, detection)| detection.detected)
+                .map(|(target, _)| *target)
+                .collect::<Vec<_>>(),
+            detections
+                .iter()
+                .filter(|(_, detection)| detection.inconclusive)
+                .map(|(target, _)| *target)
+                .collect::<Vec<_>>(),
+        ),
+        Err(_) => (Vec::new(), Vec::new()),
     };
-    let detected = detections
-        .iter()
-        .filter(|(id, detection)| detection.detected && allowed(id))
-        .map(|(target, _)| *target)
-        .collect::<Vec<_>>();
-    let inconclusive = detections
-        .iter()
-        .filter(|(id, detection)| detection.inconclusive && allowed(id))
-        .map(|(target, _)| *target)
-        .collect::<Vec<_>>();
     let _guard = profiles_lock();
     let (configured, damaged) = read_configured(paths);
     let enabled_before = enabled_targets(&configured);
@@ -267,7 +269,15 @@ pub fn set_enabled(
     Ok(materialize(&configured))
 }
 
+pub fn saved_setup_apps(paths: &SystemPaths) -> Vec<TargetId> {
+    crate::state::kv_get(paths, SETUP_APPS)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 pub fn states(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
+    let selected = saved_setup_apps(paths);
     let mut detections = detect_all();
     read(paths)
         .into_iter()
@@ -276,6 +286,7 @@ pub fn states(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
                 .remove(&profile.target_id)
                 .unwrap_or(NOT_DETECTED);
             Ok(AgentProfileState {
+                selected: selected.contains(&profile.target_id),
                 target_id: profile.target_id,
                 display_name: profile.target_id.display_name().to_string(),
                 tier1: profile.target_id.is_tier1(),

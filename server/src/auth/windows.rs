@@ -35,7 +35,7 @@ pub(super) async fn accept(s: &AppState, token: &str) -> Result<(Identity, Optio
         Ok((account, answer))
     })
     .await?;
-    let groups = if let Some(domain) = s.config.get("Auth__LdapDomain") {
+    let profile = if let Some(domain) = s.config.get("Auth__LdapDomain") {
         let (user, realm) = account.rsplit_once('@').ok_or_else(invalid)?;
         if !realm.eq_ignore_ascii_case(domain) {
             tracing::warn!("Unexpected realm");
@@ -45,9 +45,20 @@ pub(super) async fn accept(s: &AppState, token: &str) -> Result<(Identity, Optio
             .await
             .map_err(|_| unavailable())??
     } else {
-        vec![]
+        DirectoryProfile::default()
     };
-    Ok((directory::person(s, &account, None, groups).await?, answer))
+    Ok((
+        directory::person(
+            s,
+            &account,
+            None,
+            profile.groups,
+            profile.department.as_deref(),
+            profile.title.as_deref(),
+        )
+        .await?,
+        answer,
+    ))
 }
 
 fn unavailable() -> Error {
@@ -81,7 +92,14 @@ pub(super) async fn bind(c: &Config, domain: &str) -> Result<ldap3::Ldap> {
         .map_err(|_| unavailable())?;
     Ok(ldap)
 }
-async fn memberships(c: &Config, domain: &str, user: &str) -> Result<Vec<String>> {
+#[derive(Default)]
+struct DirectoryProfile {
+    groups: Vec<String>,
+    department: Option<String>,
+    title: Option<String>,
+}
+
+async fn memberships(c: &Config, domain: &str, user: &str) -> Result<DirectoryProfile> {
     let mut ldap = bind(c, domain).await?;
     let base = c.value(
         "Auth__LdapBase",
@@ -96,7 +114,7 @@ async fn memberships(c: &Config, domain: &str, user: &str) -> Result<Vec<String>
         ldap_escape(user)
     );
     let (mut users, _) = ldap
-        .search(&base, Scope::Subtree, &filter, vec!["1.1"])
+        .search(&base, Scope::Subtree, &filter, vec!["department", "title"])
         .await
         .and_then(|r| r.success())
         .map_err(|_| unavailable())?;
@@ -104,9 +122,21 @@ async fn memberships(c: &Config, domain: &str, user: &str) -> Result<Vec<String>
         tracing::warn!(matches = users.len(), "Expected a unique AD account");
         return Err(invalid());
     }
-    let dn = SearchEntry::construct(users.remove(0)).dn;
+    let entry = SearchEntry::construct(users.remove(0));
+    let dn = entry.dn;
+    let attr = |key: &str| {
+        entry
+            .attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .and_then(|(_, vals)| vals.first())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let department = attr("department");
+    let title = attr("title");
     let filter = format!(
-        "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={}))",
+        "(&(objectClass=group)(groupType:1.2.840.113556.1.4.803:=2147483648)(member:1.2.840.113556.1.4.1941:={}))",
         ldap_escape(dn)
     );
     let (rows, _) = ldap
@@ -120,5 +150,9 @@ async fn memberships(c: &Config, domain: &str, user: &str) -> Result<Vec<String>
         .filter_map(|row| SearchEntry::construct(row).attrs.remove("cn")?.pop())
         .collect();
     names.sort();
-    Ok(names)
+    Ok(DirectoryProfile {
+        groups: names,
+        department,
+        title,
+    })
 }

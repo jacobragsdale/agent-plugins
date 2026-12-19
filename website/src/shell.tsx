@@ -11,37 +11,74 @@ import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import type { ReactElement } from "react";
 
-import { useCatalog } from "#api/client.ts";
+import { useCatalog, useMe } from "#api/client.ts";
 import { isMcpServer } from "#catalog.ts";
+import { ActionTrackerObserver } from "#components/setup-banner.tsx";
 
-const places = [
+const basePlaces = [
   { label: "Discover", to: "/" },
   { label: "My setup", to: "/installed" },
   { label: "Teams", to: "/teams" },
   { label: "Publish", to: "/publish" },
 ] as const;
 
+const adminPlace = { label: "Admin", to: "/admin" } as const;
+
 function openPalette(): void {
   document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, key: "k" }));
 }
 
 export function Shell(): ReactElement {
+  const { data: me } = useMe();
   const { data: catalog } = useCatalog();
   const path = useLocation({ select: (l) => l.pathname });
   const navigate = useNavigate();
   const main = useRef<HTMLElement>(null);
-  const section = places.find((p) => p.to === path || path.startsWith(`${p.to}/`)) ?? places[0];
-  const browsing = section.to === "/";
+
+  const isAdmin = Boolean(me?.admin);
+  const navPlaces = isAdmin ? [...basePlaces.slice(0, 3), adminPlace] : basePlaces.slice(0, 3);
+  const allPlaces = [...basePlaces, adminPlace];
+  const section =
+    allPlaces.find((p) => p.to === path || (p.to !== "/" && path.startsWith(`${p.to}/`))) ??
+    basePlaces[0];
+  const browsing = path === "/" || path === "/explore" || path === "/skills" || path === "/mcp";
+  const ownsDetailTitle = path.startsWith("/p/") || path.startsWith("/bundles/");
+  const shellTitle =
+    path === "/explore"
+      ? "Explore · Agent Plugins"
+      : path === "/skills"
+        ? "Skills · Agent Plugins"
+        : path === "/mcp"
+          ? "MCP servers · Agent Plugins"
+          : `${section.label} · Agent Plugins`;
+
   useEffect(() => {
     main.current?.focus({ preventScroll: true });
   }, [path]);
+
   const commands: PaletteCommand[] = [
-    ...places.map(({ to, label }) => ({
+    ...basePlaces.map(({ to, label }) => ({
       group: "Navigate",
       id: to,
       label,
       run: () => void navigate({ to }),
     })),
+    ...(isAdmin
+      ? [
+          {
+            group: "Navigate",
+            id: adminPlace.to,
+            label: adminPlace.label,
+            run: () => void navigate({ to: adminPlace.to }),
+          },
+        ]
+      : []),
+    {
+      group: "Navigate",
+      id: "explore",
+      label: "Explore all plugins",
+      run: () => void navigate({ to: "/explore" }),
+    },
     {
       group: "Navigate",
       id: "skills",
@@ -67,7 +104,8 @@ export function Shell(): ReactElement {
   return (
     <ShortcutProvider>
       <TooltipProvider>
-        <title>{`${section.label} · Agent Plugins`}</title>
+        {!ownsDetailTitle && <title>{shellTitle}</title>}
+        <ActionTrackerObserver />
         <div className="min-h-dvh bg-[#f8f9fc] text-[#172641] dark:bg-background dark:text-foreground">
           <a
             href="#content"
@@ -88,12 +126,12 @@ export function Shell(): ReactElement {
                 aria-label="Main"
                 className="order-last flex w-full items-stretch justify-around gap-5 self-stretch text-sm font-medium md:order-none md:mr-auto md:ml-5 md:w-auto md:gap-8"
               >
-                {places.slice(0, 3).map((place) => (
+                {navPlaces.map((place) => (
                   <Link
                     key={place.to}
                     to={place.to}
-                    aria-current={place === section ? "page" : undefined}
-                    className={`flex min-h-[44px] items-center border-b-2 pt-0.5 transition-colors ${place === section ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+                    aria-current={place.to === section.to ? "page" : undefined}
+                    className={`flex min-h-[44px] items-center border-b-2 pt-0.5 transition-colors ${place.to === section.to ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
                   >
                     {place.label}
                   </Link>
@@ -128,9 +166,7 @@ export function Shell(): ReactElement {
             id="content"
             tabIndex={-1}
             className={
-              browsing && !path.startsWith("/p/")
-                ? "outline-none"
-                : "mx-auto max-w-[1140px] px-4 py-8 outline-none sm:px-8"
+              browsing ? "outline-none" : "mx-auto max-w-[1140px] px-4 py-8 outline-none sm:px-8"
             }
           >
             <Outlet />

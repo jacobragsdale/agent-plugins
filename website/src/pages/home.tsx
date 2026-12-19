@@ -46,7 +46,7 @@ export function DiscoverySearch({
           value={query}
           ref={input}
           aria-label="Search plugins"
-          placeholder="Search by task, tool, or team"
+          placeholder="What are you trying to do?"
           className="h-full min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {

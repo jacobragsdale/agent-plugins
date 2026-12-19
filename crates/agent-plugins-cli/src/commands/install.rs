@@ -166,7 +166,6 @@ fn outcome_lines(text: &mut Text, outcome: &OperationOutcome) {
 }
 
 fn sync_state(runtime: &RuntimeState) -> Result<AppState, CliError> {
-    agent_plugins_core::prepare_host();
     block_on(application::sync_app_state(runtime))
 }
 
@@ -633,7 +632,6 @@ fn install_local(path: &Path, args: &InstallArgs, session: &Session) -> Result<R
     };
     let excluded = excluded_apps(&paths, &args.targets, &args.exclude_apps)?;
     require_an_app(&paths)?;
-    agent_plugins_core::prepare_host();
     let runtime = RuntimeState::new();
     let installed = block_on(application::install_local(
         &runtime,

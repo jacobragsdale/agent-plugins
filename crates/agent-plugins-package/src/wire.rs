@@ -43,6 +43,27 @@ pub struct CatalogPackage {
     pub published_at: Option<String>,
     pub restricted: bool,
     pub shared_with_you: bool,
+    #[serde(default)]
+    pub quality_tier: String,
+    #[serde(default)]
+    pub official_override: bool,
+    #[serde(default)]
+    pub team_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_users_in_department: Option<u64>,
+}
+
+impl CatalogPackage {
+    /// Effective quality tier (`official`, `team`, or `community`), falling back
+    /// cleanly for older catalog snapshots that did not serialize `qualityTier`.
+    pub fn effective_quality_tier(&self) -> &str {
+        match self.quality_tier.as_str() {
+            "official" | "team" | "community" => &self.quality_tier,
+            _ if self.official_override || self.namespace == "official" => "official",
+            _ if self.team_name.is_some() => "team",
+            _ => "community",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

@@ -8,6 +8,7 @@ pub mod inspection;
 pub mod manifest;
 pub mod mcp;
 pub mod parallel;
+pub mod search;
 pub mod sources;
 pub mod staging;
 pub mod validate;

@@ -37,6 +37,23 @@ struct Event {
     p95_ms: Option<i32>,
     day: Option<NaiveDate>,
 }
+fn normalize_device(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if trimmed.len() > 12
+        && trimmed
+            .get(trimmed.len() - 12..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(":windows-vdi"))
+    {
+        format!("{}:windows", &trimmed[..trimmed.len() - 12])
+    } else {
+        trimmed.to_owned()
+    };
+    Some(normalized.chars().take(120).collect())
+}
+
 fn clean(values: Option<Vec<String>>, count: usize, len: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -107,14 +124,7 @@ impl Event {
     }
     async fn heartbeat(self, db: &mut PgConnection, id: i32) -> Result<bool> {
         let env = self.environment();
-        let device = self
-            .device
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(120)
-            .collect::<String>();
+        let device = normalize_device(self.device.as_deref()).unwrap_or_default();
         let installed = clean(self.installed, 2000, 81);
         let checks = filtered(&self.checks, 200, |k, v| {
             (1..=64).contains(&k.len())
@@ -226,9 +236,25 @@ pub(super) async fn record(
         } else {
             event.version
         };
-        if sqlx::query(r#"INSERT INTO "Events" ("UserId","Kind","OccurredAt","ClientVersion","PackageId","Version","FromVersion","Agents","ReceivedAt")
-            VALUES($1,$2,$3,$4,$5,left($6,64),left($7,64),$8,now()) ON CONFLICT DO NOTHING"#).bind(id).bind(kind).bind(event.occurred_at)
-            .bind(event.client_version).bind(package).bind(version).bind(event.from_version).bind(clean(event.agents,16,32)).execute(&mut *tx).await?.rows_affected()==0{duplicates+=1;}
+        let device = normalize_device(event.device.as_deref());
+        if sqlx::query(r#"INSERT INTO "Events" ("UserId","Kind","OccurredAt","ClientVersion","PackageId","Version","FromVersion","Agents","Device","ReceivedAt")
+            VALUES($1,$2,$3,$4,$5,left($6,64),left($7,64),$8,$9,now()) ON CONFLICT DO NOTHING"#)
+            .bind(id)
+            .bind(kind)
+            .bind(event.occurred_at)
+            .bind(event.client_version)
+            .bind(package)
+            .bind(version)
+            .bind(event.from_version)
+            .bind(clean(event.agents, 16, 32))
+            .bind(device)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 0
+        {
+            duplicates += 1;
+        }
     }
     if has_device {
         sqlx::query(r#"DELETE FROM "Heartbeats" WHERE "UserId"=$1 AND "Device"=''"#)

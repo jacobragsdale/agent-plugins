@@ -407,6 +407,7 @@ mod tests {
     ) -> AgentProfileState {
         let name = target.display_name();
         AgentProfileState {
+            selected: false,
             target_id: target,
             display_name: text(name),
             tier1: target.is_tier1(),

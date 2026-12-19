@@ -19,7 +19,7 @@
   input { width:19px; height:19px; margin:0; accent-color:var(--accent) }
   input[type="password"] { display:block; width:100%; height:38px; margin-top:6px; border:1px solid var(--line); border-radius:8px; padding:6px }
   label:has(input[type="password"]) { display:block }
-  footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px; margin-top:26px }
+  footer:not([hidden]) { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px; margin-top:26px }
   button { font:inherit; font-size:15px; font-weight:600; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; cursor:pointer; padding:10px 21px }
   button.primary { color:white; background:var(--accent); border-color:var(--accent) }
   button:disabled { opacity:.55; cursor:default }
@@ -51,6 +51,28 @@ const confirmButton = el("confirm");
 const choices = el("choices");
 const checked = () => [...choices.querySelectorAll("input:checked")].map(input=>input.value);
 let state;
+let pending;
+let busy = false;
+let doneSent = false;
+
+window.addEventListener("pagehide", event => {
+  if (event.persisted || busy || doneSent) return;
+  doneSent = true;
+  fetch("/api/setup/done", {
+    method:"POST", headers:{"X-Setup-Token":token},
+    body:JSON.stringify({reason:"unload"}), keepalive:true
+  }).catch(()=>{});
+});
+
+function portalLink(base, target) {
+  if (!base) return null;
+  const portal = new URL(base);
+  if (!["https:", "http:"].includes(portal.protocol)) return null;
+  const path = target ? (target.kind === "bundle" ? "bundles/" : "p/") +
+    target.id.split("/").map(encodeURIComponent).join("/") : "installed";
+  const next = new URL(portal.href.replace(/\/+$/, "") + "/" + path);
+  return next.origin === portal.origin ? next.href : null;
+}
 async function request(path,body) {
   const response = await fetch("/api/setup/"+path,{
     method:body?"POST":"GET", headers:{"X-Setup-Token":token}, body:JSON.stringify(body)
@@ -78,14 +100,22 @@ async function load(){
   choices.replaceChildren();
   el("message").textContent="";
   try {
-    state=await request("state");
+    state=await request(pending?"pending-review":"state");
+    if (doneSent) return;
+    if (state.finished) {
+      showResult({...state.finished,portalUrl:state.portalUrl});
+      return;
+    }
     if(state.action==="setup"){
       el("title").textContent="Choose your AI apps";
-      el("intro").textContent="We’ll save Agent Plugins on this computer and connect the apps you select. You can then find and install plugins from the marketplace.";
+      el("intro").textContent=state.pendingInstall
+        ?"We’ll save Agent Plugins on this computer, connect the apps you select, then let you review and install "+state.pendingInstall.name+"."
+        :"We’ll save Agent Plugins on this computer and connect the apps you select. You can then find and install plugins from the marketplace.";
       if(state.desktop){
         el("title").textContent="Update Agent Plugins";
         el("intro").textContent="We’ll keep your installed skills, replace the desktop app, and connect the apps below. Quit Agent Plugins from its tray icon before continuing. Confirm removal if Windows asks.";
       }
+      if(state.desktop && state.pendingInstall) el("intro").textContent+=" Then review and install "+state.pendingInstall.name+".";
       const more=document.createElement("details");
       const summary=document.createElement("summary");
       summary.textContent="Other supported apps";
@@ -132,9 +162,10 @@ async function load(){
   }catch(error){
     el("title").textContent="Couldn’t load details";
     message(error);
-    confirmButton.textContent="Try again";
+    const url = pending && portalLink(pending.portalUrl,pending.pendingInstall);
+    confirmButton.textContent=url?"Return to "+pending.pendingInstall.name+" and select Install":"Try again";
     confirmButton.disabled=false;
-    confirmButton.onclick=load;
+    confirmButton.onclick=url?()=>finish(url):load;
   }
 }
 async function apply(){
@@ -143,38 +174,72 @@ async function apply(){
     if(!input.reportValidity())return;
     settings[input.name]=input.value;
   }
+  busy=true;
   const original=confirmButton.textContent;
   confirmButton.disabled=el("cancel").disabled=true;
   confirmButton.textContent="Working…";
   try{
-    const data=await request("apply",{apps:checked(),settings,replace:state.desktop===true});
-    const names=data.connected?.map(app=>app.name).join(", ");
-    el("title").textContent=names?(data.synced?"Your apps are connected":"Apps configured"):({install:"Plugin installed",uninstall:"Plugin uninstalled",configure:"Settings saved"}[state.action]);
-    el("title").focus();
-    el("intro").textContent=names?"Restart "+names+" to use Agent Plugins.":"Restart your AI apps to see the change.";
-    if(data.upgraded && data.synced)el("title").textContent="Agent Plugins updated";
-    if(data.kept)el("intro").textContent="Your "+data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. "+el("intro").textContent;
-    choices.replaceChildren();
-    el("message").textContent=(data.warnings||[]).join("\n");
-    el("cancel").hidden=true;
-    confirmButton.textContent=data.portalUrl?"Go to my setup":"Finish";
-    confirmButton.onclick=()=>finish(data.portalUrl);
+    const data=await request(pending?"pending-apply":"apply",{apps:checked(),settings,replace:state.desktop===true});
+    showResult(data);
   }catch(error){
     message(error);
     confirmButton.textContent=original;
   }finally{
+    busy=false;
     confirmButton.disabled=el("cancel").disabled=false;
   }
 }
-async function finish(url){
-  await request("done",{}).catch(()=>{});
-  if(url)location.replace(url+"/installed");
-  else {
-    el("title").textContent="You can close this tab.";
-    el("intro").textContent=el("message").textContent="";
-    choices.replaceChildren();
-    document.querySelector("footer").hidden=true;
+function showResult(data){
+  const names=data.connected?.map(app=>app.name).join(", ");
+  const warnings=[...(data.warnings||[])];
+  let title=({install:"Plugin installed",uninstall:"Plugin uninstalled",configure:"Settings saved"})[data.action];
+  let intro="Restart your AI apps to see the change.";
+  if(names){
+    title=data.synced?(data.upgraded?"Agent Plugins updated":"Your apps are connected"):"Apps configured";
+    intro="Restart "+names+" to use Agent Plugins.";
+    if(data.kept)intro="Your "+data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. "+intro;
+  }else if(data.isBundle){
+    title=data.failed.length?"Bundle partially installed":"Bundle installed";
+    const count=data.completed.length;
+    intro=count+(count===1?" plugin is":" plugins are")+" ready. "+intro;
+    for(const failure of data.failed) warnings.push(failure.id+" — "+failure.message);
   }
+  el("title").textContent=title;
+  el("title").focus();
+  choices.replaceChildren();
+  el("message").textContent=warnings.join("\n");
+  confirmButton.disabled=false;
+  if(data.pendingInstall){
+    el("cancel").textContent="Finish";
+    confirmButton.textContent="Review & install "+data.pendingInstall.name;
+    confirmButton.onclick=()=>{
+      pending=data;
+      el("cancel").textContent="Cancel";
+      el("title").textContent="Loading review…";
+      el("intro").textContent="";
+      load();
+    };
+  }else{
+    intro+=" Close this tab to return to the marketplace.";
+    el("cancel").hidden=true;
+    const url=portalLink(data.portalUrl);
+    confirmButton.textContent=url?"Open my setup":"Finish";
+    confirmButton.onclick=()=>finish(url);
+  }
+  el("intro").textContent=intro;
+}
+
+async function finish(url){
+  if (doneSent) return;
+  doneSent=true;
+  confirmButton.disabled=el("cancel").disabled=true;
+  document.querySelector("footer").remove();
+  el("title").textContent="You can close this tab.";
+  el("intro").textContent="Close this tab to return to the marketplace.";
+  el("message").textContent="";
+  choices.replaceChildren();
+  await request("done",{}).catch(()=>{});
+  if(url)location.replace(url);
 }
 el("cancel").onclick=()=>finish();
 load();

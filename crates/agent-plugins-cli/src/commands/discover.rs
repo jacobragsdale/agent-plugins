@@ -9,6 +9,7 @@ use agent_plugins_core::app_state::{CatalogItemState, PackageKind};
 use agent_plugins_core::catalog::{CatalogComponent, CatalogComponentKind};
 use agent_plugins_core::delivery::{self, Catalog, CatalogPackage};
 use agent_plugins_core::install::ItemStatus;
+use agent_plugins_core::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
 use agent_plugins_core::{host_identity, marketplace};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -116,71 +117,53 @@ fn matches_all_words(fields: &[&str], query: &str) -> bool {
         .all(|word| haystack.contains(word))
 }
 
-/// Higher first: an exact id or name, then the whole query in the name,
-/// then `official`, then how many people use it.
-fn rank(package: &CatalogPackage, query: &str) -> (u8, u64) {
-    let query = query.trim().to_lowercase();
-    let name = package.name.to_lowercase();
-    let mut score = 0;
-    if !query.is_empty() && (package.package_id == query || name == query) {
-        score += 4;
-    }
-    if !query.is_empty() && name.contains(&query) {
-        score += 2;
-    }
-    if package.namespace == "official" {
-        score += 1;
-    }
-    (score, package.active_users.max(package.installs))
-}
-
 pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
     let query = args.query.join(" ");
     let (catalog, stale) = catalog()?;
     let wants_packages = args.kind != Some(SearchKind::Bundle);
     let wants_bundles = matches!(args.kind, None | Some(SearchKind::Bundle));
     let in_team = |namespace: &str| args.team.as_deref().is_none_or(|team| team == namespace);
-    let mut packages = catalog
-        .packages
-        .iter()
-        .filter(|_| wants_packages)
-        .filter(|package| package.deprecated.is_none())
-        .filter(|package| in_team(&package.namespace))
-        .filter(|package| match args.kind {
-            Some(SearchKind::Skill) => package.kind != "mcp",
-            Some(SearchKind::Mcp) => package.kind != "skill",
-            _ => true,
-        })
-        .filter(|package| {
-            args.tag.as_deref().is_none_or(|tag| {
-                package
-                    .tags
-                    .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(tag))
-            })
-        })
-        .filter(|package| {
-            let tags = package.tags.join(" ");
-            matches_all_words(
-                &[
-                    &package.id,
-                    &package.name,
-                    &package.description,
-                    &tags,
-                    &publisher(package),
-                    package.team_name.as_deref().unwrap_or_default(),
-                ],
-                &query,
-            )
-        })
-        .collect::<Vec<_>>();
-    packages.sort_by(|left, right| {
-        rank(right, &query)
-            .cmp(&rank(left, &query))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    let total_packages = packages.len();
-    packages.truncate(args.limit);
+    let kind_filter = match args.kind {
+        Some(SearchKind::Skill) => Some("skill"),
+        Some(SearchKind::Mcp) => Some("mcp"),
+        _ => None,
+    };
+    let tagged_packages: Vec<CatalogPackage>;
+    let package_pool: &[CatalogPackage] = match args.tag.as_deref() {
+        Some(tag) => {
+            tagged_packages = catalog
+                .packages
+                .iter()
+                .filter(|package| {
+                    package
+                        .tags
+                        .iter()
+                        .any(|candidate| candidate.eq_ignore_ascii_case(tag))
+                })
+                .cloned()
+                .collect();
+            &tagged_packages
+        }
+        None => &catalog.packages,
+    };
+    let mut hits = if wants_packages {
+        rank_packages(
+            package_pool,
+            &SearchOptions {
+                query: &query,
+                kind: kind_filter,
+                tier: None,
+                team: args.team.as_deref(),
+                mode: SearchMode::Explicit,
+                caller_teams: &[],
+                limit: usize::MAX,
+            },
+        )
+    } else {
+        Vec::new()
+    };
+    let total_packages = hits.len();
+    hits.truncate(args.limit);
     let mut bundles = catalog
         .bundles
         .iter()
@@ -196,19 +179,26 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
         "query": query,
         "stale": stale,
         "totalPackages": total_packages,
-        "packages": packages.iter().map(|package| json!({
-            "id": package.id,
-            "name": package.name,
-            "kind": package.kind,
-            "description": package.description,
-            "version": package.version,
-            "tags": package.tags,
-            "publisher": publisher(package),
-            "teamName": package.team_name,
-            "trustTier": package.trust_tier,
-            "installs": package.installs,
-            "activeUsers": package.active_users,
-        })).collect::<Vec<_>>(),
+        "packages": hits.iter().map(|hit| {
+            let package = hit.package;
+            json!({
+                "id": package.id,
+                "name": package.name,
+                "kind": package.kind,
+                "description": package.description,
+                "version": package.version,
+                "tags": package.tags,
+                "publisher": publisher(package),
+                "teamName": package.team_name,
+                "trustTier": package.trust_tier,
+                "qualityTier": package.effective_quality_tier(),
+                "teamVerified": package.team_verified,
+                "peerUsersInDepartment": package.peer_users_in_department.filter(|&n| n >= PEER_PRIVACY_FLOOR),
+                "reason": hit.reason,
+                "installs": package.installs,
+                "activeUsers": package.active_users,
+            })
+        }).collect::<Vec<_>>(),
         "bundles": bundles.iter().map(|bundle| json!({
             "id": bundle.id,
             "name": bundle.name,
@@ -223,21 +213,22 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
             "note: the marketplace could not be reached; these results come from the last sync.",
         );
     }
-    if packages.is_empty() && bundles.is_empty() {
+    if hits.is_empty() && bundles.is_empty() {
         text.line("Nothing matches.");
     }
-    let width = packages
+    let width = hits
         .iter()
-        .map(|package| package.id.len())
+        .map(|hit| hit.package.id.len())
         .chain(bundles.iter().map(|bundle| bundle.id.len()))
         .fold(28, usize::max);
-    if !packages.is_empty() {
+    if !hits.is_empty() {
         text.line(format!(
             "{:<width$} {:<6} {:<10} {:<18} {:>6}",
             "package", "kind", "version", "publisher", "users"
         ));
     }
-    for package in &packages {
+    for hit in &hits {
+        let package = hit.package;
         text.line(format!(
             "{:<width$} {:<6} {:<10} {:<18} {:>6}",
             package.id,
@@ -248,10 +239,10 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
         ));
         text.line(format!("    {}", truncate(&package.description, 100)));
     }
-    if total_packages > packages.len() {
+    if total_packages > hits.len() {
         text.line(format!(
             "… and {} more; narrow the search or raise --limit.",
-            total_packages - packages.len()
+            total_packages - hits.len()
         ));
     }
     if !bundles.is_empty() {
@@ -787,16 +778,45 @@ pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError>
         .filter(|app| app.detected)
         .map(|app| app.display_name.clone())
         .collect::<Vec<_>>();
-    let tier1 = apps.iter().any(|app| app.detected && app.tier1);
+    let selected: Vec<_> = apps
+        .iter()
+        .filter(|app| app.selected)
+        .map(|app| app.display_name.clone())
+        .collect();
+    let configured = selected.join(", ");
+    let found = detected.join(", ");
+    let message = match (selected.is_empty(), detected.is_empty()) {
+        (true, true) => "No supported AI app was found or configured.".to_string(),
+        (false, true) => {
+            format!("Configured for {configured}, but none were auto-detected in this session.")
+        }
+        (true, false) => format!("Found {found}. No apps selected in setup."),
+        (false, false) if selected == detected => format!("Found and configured {configured}."),
+        _ => format!("Configured for {configured}. Detected {found} in this session."),
+    };
+    let ready = if selected.is_empty() {
+        apps.iter().any(|app| app.detected && app.tier1)
+    } else {
+        apps.iter()
+            .filter(|app| app.selected)
+            .all(|app| app.detected)
+    };
     checks.push(json!({
         "id": "ai-apps",
-        "status": if tier1 { "pass" } else { "warn" },
-        "message": if detected.is_empty() {
-            "No supported AI app was found.".to_string()
+        "status": if ready { "pass" } else { "warn" },
+        "selectedApps":selected, "detectedApps":detected, "message":message,
+        "hint": (selected.is_empty() && detected.is_empty()).then_some(agent_profiles::INSTALL_AN_APP),
+    }));
+    let sync_scheduled = agent_plugins_core::env::scheduled_sync::status();
+    checks.push(json!({
+        "id": "scheduled-sync",
+        "status": if sync_scheduled { "pass" } else { "warn" },
+        "message": if sync_scheduled {
+            "Periodic background sync is scheduled.".to_string()
         } else {
-            format!("Found {}.", detected.join(", "))
+            "Periodic background sync is not scheduled.".to_string()
         },
-        "hint": (!tier1).then_some(agent_profiles::INSTALL_AN_APP),
+        "hint": (!sync_scheduled).then_some("Run `agent-plugins setup` to enable periodic background sync."),
     }));
     let data = json!({
         "ok": true,
