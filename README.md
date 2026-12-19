@@ -159,6 +159,7 @@ Clients report install, update, and uninstall events and a heartbeat with the AI
 
 - [CLI reference](docs/cli.md): every command, the JSON envelope, exit codes, `doctor`, `mcp-bridge`, and installing in a container.
 - [Publish from Git](docs/ci.md): repository layout, `agent-plugins.json`, tokens and OIDC publishers, and the pipeline templates in [`ci/`](ci/).
+- [Publishing with an agent](docs/publishing-plan.md) covers the proposed desktop and Git workflows, discovery metadata, and CLI design.
 - [Roll out Agent Plugins](docs/rollout.md): the server, upgrading from V1, the Windows fleet, containers, telemetry, incidents, and backups.
 - [Work on Agent Plugins](docs/development.md): the workspace, the verification loop, and the recurring changes.
 - [Simplification plan](SIMPLIFICATION_PLAN.md): the roadmap for streamlining the server, portal, and client.
