@@ -689,7 +689,8 @@ describe("external action tracker & bundle installs", () => {
     expect(dialog.textContent).toContain("Removes");
     expect(dialog.textContent).toContain("1 managed plugin");
     expect(dialog.textContent).toContain("Stays untouched");
-    expect(dialog.textContent).toContain("Close Cursor before continuing");
+    expect(dialog.textContent).toContain("You can reinstall anytime.");
+    expect(dialog.textContent).not.toContain("Close Cursor");
     act(() => within(dialog).getByRole("button", { name: "Cancel" }).click());
   });
 

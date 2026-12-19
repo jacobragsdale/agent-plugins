@@ -1,5 +1,4 @@
 import {
-  AlertTriangleIcon,
   Button,
   CheckCircle2Icon,
   CheckIcon,
@@ -972,10 +971,7 @@ function SetupDescription({
             </ul>
           </div>
 
-          <div className="flex items-center gap-2 rounded-lg border border-warning/35 bg-warning/8 px-3 py-2 text-xs text-foreground">
-            <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0 text-warning" />
-            <span>Close {targetApps} before continuing. You can reinstall anytime.</span>
-          </div>
+          <p className="text-xs text-muted-foreground">You can reinstall anytime.</p>
         </div>
       );
     }
