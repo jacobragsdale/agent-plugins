@@ -738,6 +738,16 @@ impl ClientEvent {
         self
     }
 
+    pub fn with_setup_exe(
+        mut self,
+        paths: &crate::paths::SystemPaths,
+        ledger: &crate::ledger::InstallationLedger,
+        exe: &std::path::Path,
+    ) -> Self {
+        self.setup = crate::application::setup_report_for_exe(paths, ledger, exe);
+        self
+    }
+
     pub fn heartbeat(
         agents: Vec<String>,
         installed: Vec<String>,

@@ -2,7 +2,9 @@
 
 mod items;
 mod setup;
-pub use setup::{apply_app_choices, connector_preview, set_connector_access, setup_report};
+pub use setup::{
+    apply_app_choices, connector_preview, set_connector_access, setup_report, setup_report_for_exe,
+};
 mod packages;
 mod project;
 mod reconcile;

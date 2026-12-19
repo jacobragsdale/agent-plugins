@@ -285,11 +285,11 @@ pub(super) fn approval(
                 let ledger = agent_plugins_core::executor::read_ledger(&paths)?;
                 let installed: std::collections::BTreeMap<_, _> = ledger
                     .items
-                    .into_iter()
+                    .iter()
                     .filter(|(_, item)| {
                         item.origin == agent_plugins_core::package::PackageOrigin::Marketplace
                     })
-                    .map(|(id, item)| (id, item.version))
+                    .map(|(id, item)| (id.clone(), item.version.clone()))
                     .collect();
                 result = bundle_summary(members, bulk, &installed);
                 marketplace::flush_events();
@@ -303,7 +303,8 @@ pub(super) fn approval(
                     installed.keys().cloned().collect(),
                     installed,
                     Default::default(),
-                );
+                )
+                .with_setup(&paths, &ledger);
                 if marketplace::post_events(&[json!(heartbeat)]).is_err() {
                     warnings.push("The marketplace couldn’t refresh your installed list. Run sync when online.".into());
                 }

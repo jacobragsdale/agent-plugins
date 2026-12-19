@@ -337,6 +337,7 @@ function ConnectedSetup({
   const remaining = apps.filter((id) => !agents.includes(id));
   const shared = apps.filter(sharedSkills);
   const manage: Manage = (action, id, name) => review?.({ action, kind: "setup", id, name });
+  const canReview = Boolean(review);
   const modern = Boolean(device.setup && review);
   const report = [
     device.device,
@@ -401,7 +402,7 @@ function ConnectedSetup({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <CopyButton label="Copy diagnostics" text="Copy diagnostics" size="sm" value={report} />
-              {modern && (
+              {canReview && (
                 <Button
                   size="sm"
                   variant="destructive"
@@ -414,7 +415,7 @@ function ConnectedSetup({
             </div>
           </div>
         )}
-        {delayed && modern && (
+        {delayed && canReview && (
           <div className={cn(panel, "border-destructive/30")}>
             <p className="text-sm">
               <strong>Sync overdue</strong> — showing last known settings.
@@ -561,6 +562,41 @@ function ConnectedSetup({
                   </Button>
                 </div>
               ))}
+        </section>
+      ) : canReview ? (
+        <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
+          <div className={heading}>
+            <h2 className="text-lg font-semibold">
+              Connected to {agents.map(formatAgentName).join(", ")}
+            </h2>
+            {pending ? (
+              <div className="flex items-center gap-3 text-sm">
+                <output>{pending.label}</output>
+                {pending.cancel && (
+                  <button
+                    type="button"
+                    onClick={pending.cancel}
+                    className="cursor-pointer py-1 font-medium text-primary hover:underline"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ) : (
+              !delayed && (
+                <button
+                  type="button"
+                  onClick={() => manage("scan", "agent-plugins", "Agent Plugins")}
+                  className="cursor-pointer py-1 text-sm font-medium text-primary hover:underline"
+                >
+                  Scan again
+                </button>
+              )
+            )}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Scan again to load agent settings from this computer.
+          </p>
         </section>
       ) : (
         <section className="space-y-3 rounded-xl border border-edge bg-card p-5">

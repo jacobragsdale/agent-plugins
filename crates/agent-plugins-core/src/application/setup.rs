@@ -15,15 +15,23 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub fn setup_report(paths: &SystemPaths, ledger: &InstallationLedger) -> Option<Value> {
+    let exe = crate::paths::cli_executable_for(paths)?;
+    setup_report_for_exe(paths, ledger, &exe)
+}
+
+pub fn setup_report_for_exe(
+    paths: &SystemPaths,
+    ledger: &InstallationLedger,
+    exe: &std::path::Path,
+) -> Option<Value> {
     let selected = agent_profiles::saved_setup_apps(paths);
     if selected.is_empty() {
         return None;
     }
-    let exe = crate::paths::cli_executable()?;
     let mut repair = Vec::new();
     for &id in &selected {
         let healthy = adapters::adapter(id)
-            .marketplace_entries(paths, &exe)
+            .marketplace_entries(paths, exe)
             .is_ok_and(|entries| {
                 entries.into_iter().all(|(path, format, root, expected)| {
                     let key = [root.to_owned(), "agent-plugins-marketplace".to_owned()];

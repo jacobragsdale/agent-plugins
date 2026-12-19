@@ -682,7 +682,7 @@ fn apply_setup(
         versions,
         std::collections::BTreeMap::new(),
     );
-    let event = event.with_setup(paths, &ledger);
+    let event = event.with_setup_exe(paths, &ledger, &exe);
     let synced = marketplace::post_events(&[json!(event)]).is_ok();
     if !synced {
         warnings.push("Your agents were configured, but the marketplace didn’t receive the update. Check your network and reopen setup to try again.");
