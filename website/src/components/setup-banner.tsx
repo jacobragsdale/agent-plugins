@@ -452,7 +452,7 @@ export function reconcileTrackedActions(me: Pick<Me, "app" | "devices"> | undefi
       }
       toast.add({
         title: `Installed ${entry.name}`,
-        description: `Try it in a new chat in ${appNames(me.devices?.find((d) => d.device === entry.device) ?? primaryDevice(me)) || "your connected agent"}.`,
+        description: `Ready in ${appNames(me.devices?.find((d) => d.device === entry.device) ?? primaryDevice(me)) || "your connected agent"}.`,
         type: "success",
       });
     } else {
@@ -686,8 +686,8 @@ export function HowItWorks({ agents = "" }: { readonly agents?: string }): React
               : "When you install your first plugin, Agent Plugins will help you connect an AI agent before you review the installation."}
           </p>
           <p>
-            Start a new chat{agents ? " in " + agents : ""} and try the example prompt on the plugin
-            page.
+            Run installed skills with their <code>/slash</code> command in chat
+            {agents ? " in " + agents : ""}. MCP server tools connect automatically.
           </p>
         </div>
       </DialogContent>

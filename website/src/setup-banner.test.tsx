@@ -385,7 +385,7 @@ describe("external action tracker & bundle installs", () => {
     expect(addSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Installed Overnight Batch Triage",
-        description: "Try it in a new chat in Cursor.",
+        description: "Ready in Cursor.",
         type: "success",
       }),
     );

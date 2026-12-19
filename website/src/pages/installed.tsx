@@ -13,7 +13,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
-import { useCatalog, useMe, usePreferences, useRestorePackage, usePackage } from "#api/client.ts";
+import { useCatalog, useMe, usePreferences, useRestorePackage } from "#api/client.ts";
 import type { ConnectedDevice, CatalogPackage } from "#api/client.ts";
 import {
   connectedAgents,
@@ -25,6 +25,7 @@ import {
 } from "#agent-choices.ts";
 import { isMcpServer } from "#catalog.ts";
 import { PluginIcon } from "#components/package-card.tsx";
+import { PluginUsage } from "#components/plugin-usage.tsx";
 import {
   deviceDisplayLabel,
   formatAgentName,
@@ -108,27 +109,19 @@ function PluginDetails({
   readonly device: ConnectedDevice;
   readonly manage: Manage | null;
 }) {
-  const detail = usePackage(pkg.namespace, pkg.packageId);
   const pending = useSetupProgress();
   const connector = isMcpServer(pkg);
   const hasSkill = pkg.kind === "mixed" || pkg.components.some((c) => c.kind === "skill");
   const info = device.setup?.packages[pkg.id];
+  const connected = connectedAgents(device);
   const connectorTargets = connector ? pluginAgents(device, pkg.id, true, false) : [];
   const targets = pluginAgents(device, pkg.id, connector, hasSkill);
-  const useSkillFallback = connector && hasSkill && connectorTargets.length === 0 && targets.length > 0;
-  const prompt =
-    detail.data?.listing?.examples?.[0] ||
-    (connector && !useSkillFallback
-      ? "Use " + pkg.name + " to show me what I can access. Ask before changing anything."
-      : "Use the " +
-        (pkg.components.find((c) => c.kind === "skill")?.name ?? pkg.name) +
-        " skill for my current task. Ask me for the inputs you need.");
   return (
     <div className="space-y-3 text-sm">
       {connector && manage && info && (
         <div className="flex flex-wrap items-center gap-2">
-          <span>Connector access</span>
-          {connectedAgents(device).map((id) => {
+          <span className="text-muted-foreground">Connector access</span>
+          {connected.map((id) => {
             const allowed = info.connectors.includes(id);
             return (
               <Button
@@ -151,44 +144,15 @@ function PluginDetails({
           })}
         </div>
       )}
-      {targets.length > 0 ? (
-        <>
-          <p>
-            Try this in a new chat in {agentList(targets, "disjunction")}.
-            {useSkillFallback &&
-              " Allow connector access above to use its MCP server tools too."}
-          </p>
-          <div
-            aria-busy={detail.isLoading}
-            className="flex flex-col items-start gap-3 rounded-lg bg-muted/60 p-3 sm:flex-row sm:items-center"
-          >
-            <div className="h-15 w-full min-w-0 overflow-y-auto wrap-anywhere sm:flex-1">
-              {detail.isLoading ? (
-                <div className="space-y-2 py-1">
-                  <Skeleton className="h-3 w-full" />
-                  <Skeleton className="h-3 w-2/3" />
-                </div>
-              ) : (
-                <>“{prompt}”</>
-              )}
-            </div>
-            {detail.isLoading ? (
-              <Skeleton className="h-9 w-32" />
-            ) : (
-              <CopyButton
-                value={prompt}
-                label={targets.length === 1 ? "Copy for " + agentList(targets) : "Copy prompt"}
-              />
-            )}
-          </div>
-        </>
-      ) : (
-        <p>
-          {connector && connectedAgents(device).length
-            ? "Allow connector access to try " + pkg.name + "."
-            : "No connected agent currently has this plugin."}
-        </p>
-      )}
+      <PluginUsage
+        pkg={pkg}
+        installed
+        targets={targets}
+        connected={connected}
+        connector={connector}
+        connectorActive={connectorTargets.length > 0}
+        surface="installed"
+      />
       <TextLink
         render={<Link to="/p/$ns/$pkg" params={{ ns: pkg.namespace, pkg: pkg.packageId }} />}
       >

@@ -45,6 +45,7 @@ import type { Provenance } from "#api/client.ts";
 import { hasSkill, isMcpServer, isMixedPackage, qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
 import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
+import { PluginUsage } from "#components/plugin-usage.tsx";
 import {
   allInstalledIds,
   deviceDisplayLabel,
@@ -182,11 +183,6 @@ export function PackagePage({
     null;
   const canPublish = detail.owned || Boolean(me?.admin);
   const canManage = detail.canManage ?? canManageNamespace(me, ns);
-  const agentPrompt =
-    detail.listing?.examples?.[0] ||
-    (isMcp
-      ? `Use ${detail.name} to show me what I can access. Ask before changing anything.`
-      : `Use the ${detail.components.find((c) => c.kind === "skill")?.name || detail.name} skill for my current task. Ask me for the inputs you need.`);
   const editPrompt = detail.managedByGit
     ? `Open ${detail.id} from ${detail.provenance?.sourceRepoUrl ?? "its Git repository"} (branch ${detail.provenance?.sourceBranch ?? "main"}), review its source and listing, validate locally with \`agent-plugins validate --audience shared --json\`, and prepare a PR.`
     : `Use the publish skill to inspect or update ${detail.id} (${detail.name}). Validate locally with \`agent-plugins validate --audience shared --json\` before requesting any preview.`;
@@ -201,11 +197,11 @@ export function PackagePage({
   const upgrade = needsUpgrade(me);
   const connected = hasApps(me) ? connectedAgents(primary) : [];
   const single = connected.length === 1 ? agentList(connected) : "";
+  const connectorTargets =
+    installed && !upgrade && isMcp ? pluginAgents(primary, detail.id, true, false) : [];
   const targets =
     installed && !upgrade ? pluginAgents(primary, detail.id, isMcp, pkgHasSkill) : connected;
   const apps = agentList(targets, "disjunction");
-  const needsAccess =
-    installed && connected.length > 0 && isMcp && primary?.setup?.packages[detail.id] && !apps;
 
   const readmeBody = detail.readme ? splitFrontmatter(detail.readme).body.trim() : "";
 
@@ -444,34 +440,15 @@ export function PackagePage({
 
             {!detail.revoked && detail.version && (
               <div className="space-y-3 border-t border-border/60 pt-4">
-                <h3 className="text-sm font-semibold">
-                  {installed && apps ? "Try it in " + apps : "Example prompt"}
-                </h3>
-                <p className="text-sm text-muted-foreground">
-                  {needsAccess ? (
-                    <TextLink render={<Link to="/installed" />}>
-                      Allow connector access{single ? " for " + single : ""} in My setup before
-                      trying this prompt.
-                    </TextLink>
-                  ) : installed && apps ? (
-                    "Paste this prompt into a new chat."
-                  ) : installed ? (
-                    "Check which agents can use " + detail.name + " in My setup."
-                  ) : !apps ? (
-                    "Connect an agent and install " + detail.name + " to try this prompt."
-                  ) : (
-                    "After installation, try this prompt in " + apps + "."
-                  )}
-                </p>
-                <div className="flex flex-col items-start justify-between gap-3 rounded-xl bg-primary/5 sm:flex-row p-4 text-sm wrap-anywhere">
-                  <span>“{agentPrompt}”</span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <CopyButton
-                      value={agentPrompt}
-                      label={installed && targets.length === 1 ? "Copy for " + apps : "Copy prompt"}
-                    />
-                  </div>
-                </div>
+                <PluginUsage
+                  pkg={detail}
+                  installed={installed && !upgrade}
+                  targets={targets}
+                  connected={connected}
+                  connector={isMcp}
+                  connectorActive={connectorTargets.length > 0}
+                  surface="detail"
+                />
                 {detail.managedByGit && (gitBranchUrl || gitCommitUrl) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                     {gitBranchUrl && (

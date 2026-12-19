@@ -18,6 +18,7 @@ import { deviceReview, keys } from "#api/client.ts";
 import type { BundleDetail, Catalog, ConnectedDevice, PackageDetail } from "#api/client.ts";
 
 import { agentList, connectedAgents, formatAgentName, sharedSkills } from "#agent-choices.ts";
+import { SlashCommandPill, skillCommands } from "#components/plugin-usage.tsx";
 
 const actions = {
   install: "Install",
@@ -52,7 +53,11 @@ type Preview = Pick<Target, "action" | "kind" | "id" | "device"> & {
 };
 // Only the helper knows which settings are already saved on this computer.
 // These hints reserve space, never supply input values or grant permission.
-type Draft = Preview & { pendingServers?: number; pendingSettings?: [string, string][] };
+type Draft = Preview & {
+  pendingServers?: number;
+  pendingSettings?: [string, string][];
+  commands?: readonly string[];
+};
 
 type Result = {
   error?: string;
@@ -162,6 +167,12 @@ export function useReview(device: ConnectedDevice | null) {
       }
       draft.pendingServers = pending;
       draft.pendingSettings = [...settings];
+      if (target.action === "install" && target.kind === "package") {
+        const pkg = items[0];
+        if (pkg && "packageId" in pkg) {
+          draft.commands = skillCommands(pkg);
+        }
+      }
     }
     open(target, draft);
   };
@@ -300,7 +311,9 @@ export function createReviewController(
       return;
     }
     setScreen({ review, phase: "done", result });
-    if (success) timer = window.setTimeout(() => setScreen(null), 2600);
+    const hasSlashCommand =
+      review.target.action === "install" && (review.draft.commands?.length ?? 0) > 0;
+    if (success && !hasSlashCommand) timer = window.setTimeout(() => setScreen(null), 2600);
   }
 
   function connectionTimeout(review: Review) {
@@ -688,17 +701,34 @@ export function DeviceReviewProvider({
                         </p>
                       ))
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="text-success">
-                          <CheckCircle2Icon className="size-5 shrink-0" />
-                        </span>
-                        {removing
-                          ? "Removed from this computer."
-                          : setup
-                            ? setupSuccess(target)
-                            : names.length
-                              ? "Try it in a new chat in " + agentList(names, "disjunction") + "."
-                              : "Check plugin access in My setup."}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-success">
+                            <CheckCircle2Icon className="size-5 shrink-0" />
+                          </span>
+                          {removing
+                            ? "Removed from this computer."
+                            : setup
+                              ? setupSuccess(target)
+                              : names.length
+                                ? target.kind === "package" &&
+                                  !screen.review.draft.commands?.length &&
+                                  (screen.review.draft.pendingServers || preview?.risks?.length)
+                                  ? `Ready in ${agentList(names, "disjunction")}. Tools are available in chat.`
+                                  : `Ready in ${agentList(names, "disjunction")}.`
+                                : "Check plugin access in My setup."}
+                        </div>
+                        {!removing &&
+                          !setup &&
+                          names.length > 0 &&
+                          (screen.review.draft.commands?.length ?? 0) > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 pl-7">
+                              <span className="text-muted-foreground">Run</span>
+                              {screen.review.draft.commands?.map((cmd) => (
+                                <SlashCommandPill key={cmd} command={cmd} />
+                              ))}
+                            </div>
+                          )}
                       </div>
                     )}
                   </output>
