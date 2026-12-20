@@ -40,11 +40,11 @@ impl Text {
     }
 }
 
-pub fn success_envelope(data: &Value) -> Value {
+fn success_envelope(data: &Value) -> Value {
     json!({ "ok": true, "data": data })
 }
 
-pub fn error_envelope(error: &CliError) -> Value {
+fn error_envelope(error: &CliError) -> Value {
     json!({ "ok": false, "error": error.to_json() })
 }
 
@@ -53,7 +53,7 @@ pub fn error_envelope(error: &CliError) -> Value {
 ///
 /// Unknown or misspelled field names produce human-readable warnings listing
 /// valid keys at that object level, never cutting JSON mid-document.
-pub fn project_fields(data: &Value, fields: &[String]) -> (Value, Vec<String>) {
+fn project_fields(data: &Value, fields: &[String]) -> (Value, Vec<String>) {
     let paths: Vec<Vec<&str>> = fields
         .iter()
         .map(|raw| {

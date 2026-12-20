@@ -91,27 +91,27 @@ fn trust_tier_classification() {
         "*.contoso.internal".to_string(),
         "mcp.exact.internal".to_string(),
     ];
-    assert!(is_internal_remote(
+    assert!(crate::publish::model::is_internal_url(
         Some("https://wiki.contoso.internal/mcp"),
         &allowed
     ));
-    assert!(is_internal_remote(
+    assert!(crate::publish::model::is_internal_url(
         Some("https://MCP.EXACT.INTERNAL/rpc"),
         &allowed
     ));
-    assert!(!is_internal_remote(
+    assert!(!crate::publish::model::is_internal_url(
         Some("http://wiki.contoso.internal/mcp"),
         &allowed
     ));
-    assert!(!is_internal_remote(
+    assert!(!crate::publish::model::is_internal_url(
         Some("https://contoso.internal/mcp"),
         &allowed
     ));
-    assert!(!is_internal_remote(
+    assert!(!crate::publish::model::is_internal_url(
         Some("https://evil.contoso.com/mcp"),
         &allowed
     ));
-    assert!(!is_internal_remote(None, &allowed));
+    assert!(!crate::publish::model::is_internal_url(None, &allowed));
 
     let local = wire::McpServerFacts {
         name: "local".to_string(),
@@ -524,20 +524,6 @@ async fn catalog_etag_head_304_counts_revoked_and_detail_readme_backfill() {
     .await
     .unwrap();
 
-    // Seed feedback (1 Open, 2 Resolved).
-    for status in ["Open", "Resolved", "Resolved"] {
-        sqlx::query(
-            r#"INSERT INTO "Feedback" ("PackageId", "SubmittedByUserId", "Kind", "Text", "ContextJson", "Status", "CreatedAt")
-               VALUES ($1, $2, 'Bug', 'note', '{}'::jsonb, $3, now())"#,
-        )
-        .bind(pkg_id)
-        .bind(reader.user_id.unwrap())
-        .bind(status)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
     // Seed installs & heartbeats (one recent, one >30 days old).
     sqlx::query(
         r#"INSERT INTO "Events" ("Kind", "OccurredAt", "ClientVersion", "PackageId", "Agents", "ReceivedAt", "UserId")
@@ -662,8 +648,6 @@ async fn catalog_etag_head_304_counts_revoked_and_detail_readme_backfill() {
     let detail = parse_json(&det_body);
     assert_eq!(detail["id"], "cat-owner/greet");
     assert_eq!(detail["readme"], "# Greeting Skill\nSays hello.\n");
-    assert_eq!(detail["feedback"]["open"], 1);
-    assert_eq!(detail["feedback"]["resolved"], 2);
     assert_eq!(detail["lane"], "personal");
     assert_eq!(detail["owned"], false);
     assert_eq!(detail["visibility"], "inherit");
@@ -989,7 +973,6 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
     let mut owner = seed_user(pool, "TEST\\tm-owner", "tm-owner", "Team Owner").await;
     let mut member = seed_user(pool, "TEST\\tm-member", "tm-member", "Team Member").await;
     let friend = seed_user(pool, "TEST\\tm-friend", "tm-friend", "Team Friend").await;
-    let stranger = seed_user(pool, "TEST\\tm-stranger", "tm-stranger", "Team Stranger").await;
     let mut admin = seed_user(pool, "TEST\\tm-admin", "tm-admin", "Team Admin").await;
     admin.is_admin = true;
 
@@ -1163,36 +1146,7 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
     assert_eq!(list_json[0]["memberCount"], 2);
     assert_eq!(list_json[0]["visibility"], "private");
 
-    // Directory hides private team from stranger, shows it to member, finds seen users.
-    let (_, _, dir_stranger_body) = send(
-        state,
-        stranger.clone(),
-        Method::GET,
-        "/directory?q=alpha",
-        None,
-        &[],
-    )
-    .await;
-    assert!(parse_json(&dir_stranger_body)["teams"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-
-    let (_, _, dir_member_body) = send(
-        state,
-        member.clone(),
-        Method::GET,
-        "/directory?q=alpha",
-        None,
-        &[],
-    )
-    .await;
-    assert_eq!(
-        parse_json(&dir_member_body)["teams"][0]["namespace"],
-        "alpha"
-    );
-
-    // Seed two packages in private team `alpha`, create bundle `alpha/kit`, test grantTeamItems + access-check + starter-kit + scoped token.
+    // Seed two packages in private team `alpha`, create bundle `alpha/kit`, test grantTeamItems + starter-kit + scoped token.
     let p1 = seed_package(pool, "alpha", "one", "One", "First", &[]).await;
     seed_version(
         pool,
@@ -1246,22 +1200,6 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
     .await;
     assert_eq!(bshare, StatusCode::OK);
 
-    let (_, _, chk_body) = send(
-        state,
-        owner.clone(),
-        Method::GET,
-        "/bundles/alpha/kit/access-check",
-        None,
-        &[],
-    )
-    .await;
-    let warnings = parse_json(&chk_body)["warnings"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0]["member"], "alpha/one");
-
     let friend_cat_before = View::load(state, &friend)
         .await
         .unwrap()
@@ -1274,7 +1212,7 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
         .all(|b| b.id != "alpha/kit"));
     assert!(friend_cat_before.package("alpha/one").is_none());
 
-    // Turn on grantTeamItems -> friend sees bundle & alpha/one (sharedWithYou: true), warnings clear.
+    // Turn on grantTeamItems -> friend sees bundle & alpha/one (sharedWithYou: true).
     let (bsave2, _, _) = send(
         state,
         owner.clone(),
@@ -1285,20 +1223,6 @@ async fn teams_directory_and_bundles_end_to_end_parity() {
     )
     .await;
     assert_eq!(bsave2, StatusCode::OK);
-
-    let (_, _, chk2_body) = send(
-        state,
-        owner.clone(),
-        Method::GET,
-        "/bundles/alpha/kit/access-check",
-        None,
-        &[],
-    )
-    .await;
-    assert!(parse_json(&chk2_body)["warnings"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 
     let friend_view = View::load(state, &friend).await.unwrap();
     let friend_cat = friend_view.catalog().await.unwrap();
@@ -1666,7 +1590,7 @@ async fn access_rules_edge_cases_ambiguous_member_cross_team_bundle_and_onboardi
     .await;
     assert_eq!(sh_b, StatusCode::OK);
 
-    // Put team-b/secret in a bundle in team-a; check conflict with package name and cross-team access-check.
+    // Put team-b/secret in a bundle in team-a.
     let (save_cross, _, _) = send(
         state,
         owner.clone(),
@@ -1677,36 +1601,6 @@ async fn access_rules_edge_cases_ambiguous_member_cross_team_bundle_and_onboardi
     )
     .await;
     assert_eq!(save_cross, StatusCode::OK);
-
-    // Without `?with=...`, warns "private to another team".
-    let (_, _, chk_broad) = send(
-        state,
-        owner.clone(),
-        Method::GET,
-        "/bundles/team-a/cross/access-check",
-        None,
-        &[],
-    )
-    .await;
-    assert_eq!(
-        parse_json(&chk_broad)["warnings"][0]["reason"],
-        "private to another team"
-    );
-
-    // With `?with=sharedops` (case-insensitive group match), warning clears.
-    let (_, _, chk_covered) = send(
-        state,
-        owner.clone(),
-        Method::GET,
-        "/bundles/team-a/cross/access-check?with=sharedops",
-        None,
-        &[],
-    )
-    .await;
-    assert!(parse_json(&chk_covered)["warnings"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 
     // GET /bundles/team-a/cross as publisher (who cannot see team-b/secret) reports hiddenMembers == 1.
     let (b_pub_st, _, b_pub_body) = send(
@@ -1774,186 +1668,5 @@ async fn access_rules_edge_cases_ambiguous_member_cross_team_bundle_and_onboardi
         admin_cat.onboarding_bundle.as_deref(),
         Some("official/onboarding")
     );
-    env.cleanup().await;
-}
-
-#[tokio::test]
-async fn get_mine_returns_spaces_packages_and_bundles_with_exact_parity() {
-    let Some(env) = TestHarness::setup().await else {
-        return;
-    };
-    let state = &env.state;
-    let pool = &state.db;
-
-    let mut owner = seed_user(pool, "TEST\\mine-owner", "mine-owner", "Mine Owner").await;
-    let mut pub_user = seed_user(pool, "TEST\\mine-pub", "mine-pub", "Mine Pub").await;
-
-    // Create a private team `mine-team`.
-    let (st, _, _) = send(
-        state,
-        owner.clone(),
-        Method::POST,
-        "/teams",
-        Some(
-            json!({"namespace": "mine-team", "displayName": "Mine Team", "visibility": "private"}),
-        ),
-        &[],
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-
-    owner.namespaces.push("mine-team".to_string());
-    owner.namespaces.push("official".to_string());
-    owner.is_admin = true;
-    owner.teams.push(Team {
-        namespace: "mine-team".to_string(),
-        display_name: "Mine Team".to_string(),
-        role: "Owner".to_string(),
-        owner: true,
-    });
-
-    // Add pub_user as team publisher (not owner) and official publisher (not admin).
-    let (add_st, _, _) = send(
-        state,
-        owner.clone(),
-        Method::PUT,
-        "/teams/mine-team/members",
-        Some(json!({"account": "TEST\\mine-pub", "role": "publisher"})),
-        &[],
-    )
-    .await;
-    assert_eq!(add_st, StatusCode::OK);
-    pub_user.namespaces.push("mine-team".to_string());
-    pub_user.namespaces.push("official".to_string());
-    pub_user.teams.push(Team {
-        namespace: "mine-team".to_string(),
-        display_name: "Mine Team".to_string(),
-        role: "Publisher".to_string(),
-        owner: false,
-    });
-
-    // Seed a personal pending-MCP package and a revoked team package, plus a bundle in mine-team.
-    let p_personal =
-        seed_package(pool, "mine-owner", "personal-pkg", "Personal", "Mine", &[]).await;
-    seed_version(
-        pool,
-        p_personal,
-        "1.0.0",
-        "mine-owner/personal-pkg/1.0.0.zip",
-        &"dd".repeat(32),
-        None,
-        Some(json!([{"name": "srv", "transport": "streamable-http", "url": "https://ext.example/mcp"}])),
-        "Pending",
-        None,
-        None,
-    )
-    .await;
-
-    let p_team = seed_package(pool, "mine-team", "team-pkg", "Team Pkg", "Live", &[]).await;
-    seed_version(
-        pool,
-        p_team,
-        "2.1.0",
-        "mine-team/team-pkg/2.1.0.zip",
-        &"ee".repeat(32),
-        Some(json!([{"name": "t", "path": "skills/t"}])),
-        None,
-        "NotRequired",
-        Some("# T"),
-        None,
-    )
-    .await;
-
-    let p_revoked = seed_package(pool, "mine-team", "revoked-pkg", "Revoked", "Gone", &[]).await;
-    seed_version(
-        pool,
-        p_revoked,
-        "1.0.0",
-        "mine-team/revoked-pkg/1.0.0.zip",
-        &"ff".repeat(32),
-        Some(json!([{"name": "r", "path": "skills/r"}])),
-        None,
-        "NotRequired",
-        Some("# R"),
-        None,
-    )
-    .await;
-    sqlx::query(
-        r#"UPDATE "Packages" SET "RevokedAt" = now(), "RevokedBy" = 'TEST\mine-owner', "DeprecatedAt" = now() WHERE "Id" = $1"#,
-    )
-    .bind(p_revoked)
-    .execute(pool)
-    .await
-    .unwrap();
-
-    let (b_st, _, _) = send(
-        state,
-        owner.clone(),
-        Method::PUT,
-        "/bundles/mine-team/starter",
-        Some(json!({"name": "Mine Starter", "members": ["mine-team/team-pkg"]})),
-        &[],
-    )
-    .await;
-    assert_eq!(b_st, StatusCode::OK);
-
-    // Owner GET /mine: personal (owner), mine-team (owner, private), official (owner since admin).
-    let (st_owner, _, body_owner) =
-        send(state, owner.clone(), Method::GET, "/mine", None, &[]).await;
-    assert_eq!(st_owner, StatusCode::OK);
-    let mine_owner = parse_json(&body_owner);
-    let spaces = mine_owner["spaces"].as_array().unwrap();
-    assert_eq!(spaces.len(), 3);
-    assert_eq!(spaces[0]["namespace"], "mine-owner");
-    assert_eq!(spaces[0]["displayName"], "Mine Owner");
-    assert_eq!(spaces[0]["lane"], "personal");
-    assert_eq!(spaces[0]["visibility"], "public");
-    assert_eq!(spaces[0]["role"], "owner");
-
-    assert_eq!(spaces[1]["namespace"], "mine-team");
-    assert_eq!(spaces[1]["displayName"], "Mine Team");
-    assert_eq!(spaces[1]["lane"], "team");
-    assert_eq!(spaces[1]["visibility"], "private");
-    assert_eq!(spaces[1]["role"], "owner");
-
-    assert_eq!(spaces[2]["namespace"], "official");
-    assert_eq!(spaces[2]["lane"], "official");
-    assert_eq!(spaces[2]["role"], "owner");
-
-    let pkgs = mine_owner["packages"].as_array().unwrap();
-    let personal_entry = pkgs
-        .iter()
-        .find(|p| p["id"] == "mine-owner/personal-pkg")
-        .expect("personal-pkg in mine");
-    assert_eq!(personal_entry["liveVersion"], "1.0.0");
-    assert_eq!(personal_entry["approval"], "pending");
-    assert_eq!(personal_entry["revoked"], false);
-    assert_eq!(personal_entry["visibility"], "inherit");
-    assert_eq!(personal_entry["effective"], "public");
-
-    let revoked_entry = pkgs
-        .iter()
-        .find(|p| p["id"] == "mine-team/revoked-pkg")
-        .expect("revoked-pkg in mine");
-    assert_eq!(revoked_entry["liveVersion"], Value::Null);
-    assert_eq!(revoked_entry["approval"], Value::Null);
-    assert_eq!(revoked_entry["revoked"], true);
-    assert_eq!(revoked_entry["deprecated"], true);
-    assert_eq!(revoked_entry["effective"], "private");
-
-    let bundles = mine_owner["bundles"].as_array().unwrap();
-    assert!(bundles.iter().any(|b| b["id"] == "mine-team/starter"));
-
-    // Non-owner publisher GET /mine: personal (owner), mine-team (member), official (member).
-    let (st_pub, _, body_pub) =
-        send(state, pub_user.clone(), Method::GET, "/mine", None, &[]).await;
-    assert_eq!(st_pub, StatusCode::OK);
-    let mine_pub = parse_json(&body_pub);
-    let pub_spaces = mine_pub["spaces"].as_array().unwrap();
-    assert_eq!(pub_spaces[0]["role"], "owner");
-    assert_eq!(pub_spaces[1]["namespace"], "mine-team");
-    assert_eq!(pub_spaces[1]["role"], "member");
-    assert_eq!(pub_spaces[2]["namespace"], "official");
-    assert_eq!(pub_spaces[2]["role"], "member");
     env.cleanup().await;
 }

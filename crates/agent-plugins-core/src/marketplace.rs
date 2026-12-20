@@ -12,7 +12,6 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,8 +26,6 @@ pub const DEV_DEPARTMENT_ENV: &str = "AGENT_PLUGINS_DEV_DEPARTMENT";
 pub const DEV_TITLE_ENV: &str = "AGENT_PLUGINS_DEV_TITLE";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Uploads carry up to 50 MB and the server validates them before answering.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// A failed request is tried at most this many more times.
 const RETRIES: u64 = 2;
 /// The longest a retry waits, even when the server's `Retry-After` asks for more.
@@ -37,6 +34,131 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 pub const CONNECT_FAILURE: &str = "Could not connect to";
 /// Closing words of the message for a request the server did not answer in time.
 pub const TIMED_OUT: &str = "timed out";
+/// Opening words of the message for an untrusted HTTPS certificate.
+pub const TLS_CERT_UNTRUSTED: &str = "The security certificate of";
+/// Marker for an HTTP 200 response whose Content-Type isn't JSON (proxy block / captive portal).
+pub const PROXY_INTERCEPTION: &str =
+    "instead of JSON (likely a proxy block or network sign-in page)";
+
+static DEFAULT_TIMEOUT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets a process-wide default request deadline (from CLI `--timeout`),
+/// honored by marketplace and artifact calls that don't pass an explicit timeout.
+pub fn set_default_timeout(timeout: Option<Duration>) {
+    use std::sync::atomic::Ordering;
+    let secs = timeout.map_or(0, |d| d.as_secs().max(1));
+    DEFAULT_TIMEOUT_SECS.store(secs, Ordering::Relaxed);
+}
+
+pub fn default_timeout_override() -> Option<Duration> {
+    use std::sync::atomic::Ordering;
+    let secs = DEFAULT_TIMEOUT_SECS.load(Ordering::Relaxed);
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+fn effective_timeout(default: Duration) -> Duration {
+    default_timeout_override().unwrap_or(default)
+}
+
+/// Shared network/transport failure classification used by `doctor` and `CliError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkFailureKind {
+    Dns,
+    TlsUntrustedCert,
+    ProxyAuthRequired,
+    ProxyInterception,
+    ConnectFailed,
+    Timeout,
+    ServerError,
+    ClientOutdated,
+}
+
+impl NetworkFailureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dns => "dns",
+            Self::TlsUntrustedCert => "tls_untrusted_cert",
+            Self::ProxyAuthRequired => "proxy_auth_required",
+            Self::ProxyInterception => "proxy_interception",
+            Self::ConnectFailed => "connect_failed",
+            Self::Timeout => "timeout",
+            Self::ServerError => "server_error",
+            Self::ClientOutdated => "client_outdated",
+        }
+    }
+}
+
+/// Classifies a marketplace transport or HTTP failure into a stable diagnostic
+/// cause so `doctor` and CLI error handling share one source of truth.
+pub fn classify_network_failure(status: Option<u16>, message: &str) -> Option<NetworkFailureKind> {
+    let lower = message.to_ascii_lowercase();
+    if status == Some(407)
+        || message.contains("HTTP 407")
+        || lower.contains("407 proxy")
+        || lower.contains("proxy authentication required")
+    {
+        return Some(NetworkFailureKind::ProxyAuthRequired);
+    }
+    if status == Some(426) {
+        return Some(NetworkFailureKind::ClientOutdated);
+    }
+    if status.is_some_and(|s| s >= 500 || s == 429)
+        || crate::artifact::server_busy(message)
+        || message.contains("answered HTTP 5")
+        || message.contains("answered HTTP 429")
+    {
+        return Some(NetworkFailureKind::ServerError);
+    }
+    if message.contains(TLS_CERT_UNTRUSTED) {
+        return Some(NetworkFailureKind::TlsUntrustedCert);
+    }
+    if message.contains(PROXY_INTERCEPTION) {
+        return Some(NetworkFailureKind::ProxyInterception);
+    }
+    if lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("name or service not known")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("no such host is known")
+        || lower.contains("nodename nor servname")
+    {
+        return Some(NetworkFailureKind::Dns);
+    }
+    if message.contains(TIMED_OUT)
+        || lower.contains("timed out")
+        || lower.contains("deadline has elapsed")
+    {
+        return Some(NetworkFailureKind::Timeout);
+    }
+    if message.contains(CONNECT_FAILURE)
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("unsuccessful tunnel")
+    {
+        return Some(NetworkFailureKind::ConnectFailed);
+    }
+    None
+}
+
+/// True when `content_type` is `application/json` or an `application/*+json`
+/// media type. Captive portals and proxy block pages typically return
+/// `text/html` with HTTP 200.
+pub fn is_json_content_type(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|value| {
+        value.split(';').next().is_some_and(|media| {
+            let media = media.trim();
+            media.eq_ignore_ascii_case("application/json")
+                || (media.len() > "application/+json".len()
+                    && media[..12].eq_ignore_ascii_case("application/")
+                    && media[media.len() - 5..].eq_ignore_ascii_case("+json"))
+        })
+    })
+}
+
+pub fn proxy_interception_error(url: &str, content_type: Option<&str>) -> String {
+    let ct = content_type.unwrap_or("an unknown content type");
+    format!("{url} answered with {ct} {PROXY_INTERCEPTION}.")
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Health {
@@ -46,119 +168,6 @@ pub struct Health {
     pub environment: String,
     #[serde(default)]
     pub auth_schemes: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Me {
-    pub account: String,
-    pub namespace: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub namespaces: Vec<String>,
-    #[serde(default)]
-    pub admin: bool,
-    #[serde(default)]
-    pub groups: Vec<String>,
-    #[serde(default)]
-    pub teams: Vec<TeamMembership>,
-    /// Suggestions on the caller's packages that wait for their answer.
-    #[serde(default)]
-    pub suggestions_waiting: u64,
-    /// Open reports and feedback on the caller's packages.
-    #[serde(default)]
-    pub reports_waiting: u64,
-    #[serde(default)]
-    pub unread_notifications: u64,
-}
-
-/// Something the marketplace tells a person: a suggestion waiting, a
-/// connector approved, a report answered.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Notification {
-    pub id: u64,
-    #[serde(default)]
-    pub kind: String,
-    pub text: String,
-    /// A portal path such as `/p/ns/id`.
-    #[serde(default)]
-    pub link: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub read: bool,
-}
-
-#[derive(Deserialize)]
-struct NotificationPage {
-    #[serde(default)]
-    items: Vec<Notification>,
-}
-
-const NOTIFICATIONS_SEEN_FILE: &str = "notifications-seen";
-
-/// Where this process last left the news, so a cursor file that can't be written doesn't
-/// bring the same news back every pass.
-// ponytail: in memory, so a restart shows it once more; fine for a file someone locked.
-static SEEN_FLOOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Marketplace news newer than what this PC already showed. The first look
-/// only remembers where the news stands, so nobody gets a backlog at once.
-pub fn new_notifications(cache_base: &Path) -> Result<Vec<Notification>, String> {
-    use std::sync::atomic::Ordering;
-    let seen_file = cache_base.join(NOTIFICATIONS_SEEN_FILE);
-    let saved = std::fs::read_to_string(&seen_file).ok();
-    let floor = Some(SEEN_FLOOR.load(Ordering::Relaxed)).filter(|floor| *floor > 0);
-    let seen = saved
-        .as_deref()
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .max(floor);
-    let path = match seen {
-        Some(seen) => format!("notifications?after={seen}&limit=50"),
-        // A saved place that can't be read is lost: what is unread stands in for what is new.
-        None if saved.is_some() => "notifications?limit=50".to_string(),
-        None => "notifications?limit=1".to_string(),
-    };
-    let page = api_json::<NotificationPage>(reqwest::Method::GET, &path, None)?;
-    let (newest, news) = match seen {
-        Some(seen) => after_seen(seen, page.items),
-        None => {
-            let newest = page.items.iter().map(|item| item.id).max().unwrap_or(0);
-            let unread = page.items.into_iter().filter(|item| !item.read);
-            (
-                newest,
-                if saved.is_some() {
-                    unread.collect()
-                } else {
-                    Vec::new()
-                },
-            )
-        }
-    };
-    SEEN_FLOOR.fetch_max(newest, Ordering::Relaxed);
-    let _ = std::fs::create_dir_all(cache_base);
-    let _ = crate::fs_retry::replace_file(&seen_file, newest.to_string().as_bytes());
-    Ok(news)
-}
-
-/// What a page adds after `seen`, whatever the server sent: only newer items, and
-/// a place that never moves back.
-fn after_seen(seen: u64, items: Vec<Notification>) -> (u64, Vec<Notification>) {
-    let news = items
-        .into_iter()
-        .filter(|item| item.id > seen)
-        .collect::<Vec<_>>();
-    let newest = news.iter().map(|item| item.id).max().unwrap_or(seen);
-    (newest, news)
-}
-
-/// A team the caller belongs to, as `/api/v2/me` lists it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamMembership {
-    pub namespace: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub owner: bool,
 }
 
 /// How the client identifies itself to the marketplace.
@@ -389,28 +398,47 @@ pub fn base_url() -> Result<&'static str, String> {
     locator::marketplace_base_url().ok_or_else(|| "No marketplace is configured.".to_string())
 }
 
-/// Server health plus the server's clock, for the preflight.
+/// Server health plus the server's clock, for `doctor`.
 #[derive(Clone, Debug)]
 pub struct HealthProbe {
     pub health: Health,
     pub server_epoch_seconds: Option<u64>,
 }
 
-pub fn fetch_health() -> Result<HealthProbe, String> {
-    let url = format!("{}/api/health", base_url()?);
-    let client = client()?;
-    let response = send(&url, || Ok(client.get(&url)))?;
+/// Single-shot unauthenticated `GET /api/health` probe with an explicit
+/// deadline and structured [`ApiError`] reporting (for `doctor`).
+pub fn fetch_health_probe(timeout: Duration) -> Result<HealthProbe, ApiError> {
+    let url = format!("{}/api/health", base_url().map_err(ApiError::Transport)?);
+    let client = client().map_err(ApiError::Transport)?;
+    let response = client
+        .get(&url)
+        .timeout(timeout)
+        .send()
+        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))?;
     if !response.status().is_success() {
-        return Err(failure(&url, response));
+        return Err(status_error(&url, response));
     }
     let server_epoch_seconds = response
         .headers()
         .get(reqwest::header::DATE)
         .and_then(|value| value.to_str().ok())
         .and_then(parse_http_date);
-    let health = response
-        .json::<Health>()
-        .map_err(|error| format!("{url} returned an unreadable health document: {error}"))?;
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    if !is_json_content_type(content_type.as_deref()) {
+        return Err(ApiError::Transport(proxy_interception_error(
+            &url,
+            content_type.as_deref(),
+        )));
+    }
+    let health = response.json::<Health>().map_err(|error| {
+        ApiError::Transport(format!(
+            "{url} returned an unreadable health document: {error}"
+        ))
+    })?;
     Ok(HealthProbe {
         health,
         server_epoch_seconds,
@@ -430,23 +458,6 @@ pub fn optional_metadata<T: serde::de::DeserializeOwned>(path: &str) -> Option<T
         .ok()?
         .json()
         .ok()
-}
-
-pub fn fetch_me() -> Result<Me, String> {
-    request_json::<Me>(reqwest::Method::GET, "me", None).map_err(|error| match error.status() {
-        Some(401) => match auth_mode() {
-            AuthMode::Token(kind) => format!(
-                "The marketplace didn't accept the {} in {TOKEN_ENV} (HTTP 401). It may have expired or been revoked.",
-                kind.describe()
-            ),
-            _ => "The marketplace didn't accept this computer's Windows sign-in (HTTP 401)."
-                .to_string(),
-        },
-        Some(403) => {
-            "The marketplace recognized your account but doesn't allow it (HTTP 403).".to_string()
-        }
-        _ => error.into(),
-    })
 }
 
 /// The V2 API prefix every marketplace call but `/api/health` lives under.
@@ -524,7 +535,7 @@ pub fn request(
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<String, ApiError> {
-    request_with_timeout(method, path, body, REQUEST_TIMEOUT)
+    request_with_timeout(method, path, body, effective_timeout(REQUEST_TIMEOUT))
 }
 
 /// Calls `/api/v2/{path}` with an explicit request deadline.
@@ -533,6 +544,27 @@ pub fn request_with_timeout(
     path: &str,
     body: Option<&serde_json::Value>,
     timeout: Duration,
+) -> Result<String, ApiError> {
+    send_api_request(method, path, body, timeout, true)
+}
+
+/// Calls `/api/v2/{path}` once (no retries) with an explicit request deadline,
+/// for fast diagnostic probes like `doctor`.
+pub fn request_once_with_timeout(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<String, ApiError> {
+    send_api_request(method, path, body, timeout, false)
+}
+
+fn send_api_request(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+    retry_get: bool,
 ) -> Result<String, ApiError> {
     let url = api_url(path)?;
     let client = client().map_err(ApiError::Transport)?;
@@ -543,7 +575,7 @@ pub fn request_with_timeout(
         }
         authorize(request, &url)
     };
-    let response = if method == reqwest::Method::GET {
+    let response = if retry_get && method == reqwest::Method::GET {
         send(&url, request).map_err(ApiError::Transport)?
     } else {
         request()
@@ -554,9 +586,24 @@ pub fn request_with_timeout(
     if !response.status().is_success() {
         return Err(status_error(&url, response));
     }
-    response
+    if response.status() == StatusCode::NO_CONTENT {
+        return Ok(String::new());
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let text = response
         .text()
-        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))
+        .map_err(|error| ApiError::Transport(describe_error(&url, &error)))?;
+    if !text.trim().is_empty() && !is_json_content_type(content_type.as_deref()) {
+        return Err(ApiError::Transport(proxy_interception_error(
+            &url,
+            content_type.as_deref(),
+        )));
+    }
+    Ok(text)
 }
 
 /// [`request`], read as JSON.
@@ -571,34 +618,6 @@ pub fn request_json<T: serde::de::DeserializeOwned>(
             "The marketplace answered {API_PREFIX}/{path} with something Agent Plugins can't read: {error}"
         ))
     })
-}
-
-/// [`request`] with the error as its message, for callers that only show it.
-pub fn api(
-    method: reqwest::Method,
-    path: &str,
-    body: Option<&serde_json::Value>,
-) -> Result<String, String> {
-    request(method, path, body).map_err(String::from)
-}
-
-/// [`request_json`] with the error as its message.
-pub fn api_json<T: serde::de::DeserializeOwned>(
-    method: reqwest::Method,
-    path: &str,
-    body: Option<&serde_json::Value>,
-) -> Result<T, String> {
-    request_json(method, path, body).map_err(String::from)
-}
-
-/// Posts a multipart upload (a package or a whole repository) to
-/// `/api/v2/{path}` as the caller, once, with a longer timeout than other
-/// requests. Returns the status and body of a successful answer.
-pub fn upload(
-    path: &str,
-    form: reqwest::blocking::multipart::Form,
-) -> Result<(u16, String), ApiError> {
-    upload_with_timeout(path, form, UPLOAD_TIMEOUT)
 }
 
 /// Posts a multipart upload to `/api/v2/{path}` with an explicit deadline.
@@ -655,11 +674,6 @@ pub fn target_path(target: &str) -> Result<&str, String> {
             "{target} is not a marketplace name such as data-team or data-team/review."
         ))
     }
-}
-
-/// `value` percent-encoded for a query string.
-pub fn query(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -738,16 +752,6 @@ impl ClientEvent {
         self
     }
 
-    pub fn with_setup_exe(
-        mut self,
-        paths: &crate::paths::SystemPaths,
-        ledger: &crate::ledger::InstallationLedger,
-        exe: &std::path::Path,
-    ) -> Self {
-        self.setup = crate::application::setup_report_for_exe(paths, ledger, exe);
-        self
-    }
-
     pub fn heartbeat(
         agents: Vec<String>,
         installed: Vec<String>,
@@ -816,23 +820,12 @@ pub fn post_events(events: &[serde_json::Value]) -> Result<(), String> {
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    if !is_events_receipt(content_type) {
+    if !is_json_content_type(content_type) {
         return Err(format!(
             "{url} answered with a page that isn't the marketplace's receipt, such as a network sign-in page; the events are kept for the next sync."
         ));
     }
     Ok(())
-}
-
-/// Only the marketplace's JSON receipt means the events arrived: a captive portal or a
-/// proxy answers 200 with its own page, and treating that as delivered lost the outbox.
-fn is_events_receipt(content_type: Option<&str>) -> bool {
-    content_type.is_some_and(|value| {
-        value
-            .split(';')
-            .next()
-            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
-    })
 }
 
 static PENDING_REPORTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
@@ -1168,35 +1161,16 @@ mod tests {
 
     #[test]
     fn only_a_json_receipt_counts_as_delivered_events() {
-        assert!(is_events_receipt(Some("application/json; charset=utf-8")));
-        assert!(!is_events_receipt(Some("text/html")));
-        assert!(!is_events_receipt(None));
+        assert!(is_json_content_type(Some(
+            "application/json; charset=utf-8"
+        )));
+        assert!(!is_json_content_type(Some("text/html")));
+        assert!(!is_json_content_type(None));
     }
 
     /// A self-signed certificate for localhost, trusted by nothing.
     const UNTRUSTED_CERT: &str = "MIIBmzCCAUGgAwIBAgIUIZ9hVrKfJCOuFKdb1Zd33iDfPtQwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MDkyNTIzMjQzMVoYDzIxMjYwOTAxMjMyNDMxWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARE7SSKUxTn0A8dvGU1K/qf/T9G72d0wm/uJv87lytJL0gPpV6hPx0tU5GDQCV0Oz2EHwYx1HQbYoODY/6ar6nbo28wbTAdBgNVHQ4EFgQUHk3lyxGNYjjzyehPdmOg7A4Oz3cwHwYDVR0jBBgwFoAUHk3lyxGNYjjzyehPdmOg7A4Oz3cwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZIzj0EAwIDSAAwRQIgemn/lCbAzkY29XruQGhqv6GODMc4LNqOyXtsi+IiyccCIQCmxyNRDAdG7pZ6zEhfzGvSlACSHd1Wh2ww6KZqY1HG4A==";
     const UNTRUSTED_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVn0geI0c5K0ur9wiOznRIE+iSyRmDlk4mwQFBtIv7kShRANCAARE7SSKUxTn0A8dvGU1K/qf/T9G72d0wm/uJv87lytJL0gPpV6hPx0tU5GDQCV0Oz2EHwYx1HQbYoODY/6ar6nb";
-
-    #[test]
-    fn news_is_only_what_came_after_the_saved_place() {
-        let item = |id| Notification {
-            id,
-            kind: String::new(),
-            text: format!("news {id}"),
-            link: None,
-            read: false,
-        };
-        // A server that ignores `after` sends the newest page, older items included.
-        let (newest, news) = after_seen(40, vec![item(42), item(41), item(40), item(39)]);
-        assert_eq!(newest, 42);
-        assert_eq!(
-            news.iter().map(|item| item.id).collect::<Vec<_>>(),
-            [42, 41]
-        );
-        // One that sends only older items never moves the place back.
-        let (newest, news) = after_seen(40, vec![item(39), item(30)]);
-        assert_eq!((newest, news.len()), (40, 0));
-    }
 
     #[test]
     fn a_platform_verifier_reason_reads_as_words() {
@@ -1287,7 +1261,6 @@ mod tests {
         assert!(target_path("data-team/review/extra").is_err());
         assert!(target_path("../admin").is_err());
         assert!(namespace_path("data-team/review").is_err());
-        assert_eq!(query("CORP\\jane doe"), "CORP%5Cjane+doe");
     }
 
     #[test]

@@ -19,9 +19,8 @@ const PIPE_BYTES: usize = 64 * 1024;
 ///
 /// `errorKind` is an [`super::ErrorClass`] name (`auth_401`, `forbidden_403`,
 /// `timeout`, `http_5xx`, `rpc_error`, `proxy_error`), a refusal
-/// (`missing_env`, `missing_runtime`, `auth_policy`, `spawn`), `no_response`,
-/// or `bridge_error` (the server could not be bridged at all, such as an
-/// undeclared variable).
+/// (`missing_env`, `auth_policy`), `no_response`, or `bridge_error` (the
+/// server could not be bridged at all, such as an undeclared variable).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTestReport {
@@ -30,15 +29,13 @@ pub struct McpTestReport {
     pub http_status: Option<u16>,
     pub error_kind: Option<String>,
     pub missing_env: Vec<String>,
-    pub missing_runtime: Option<String>,
     pub server_name: Option<String>,
     pub tool_count: Option<usize>,
     pub message: String,
 }
 
-/// Connects, lists the tools, and disconnects within `timeout`. A stdio
-/// server's command is looked up on PATH first.
-pub async fn test_connection(
+/// Connects, lists the tools, and disconnects within `timeout`.
+pub(crate) async fn test_connection(
     target: &BridgeTarget,
     policy: &BridgePolicy,
     env: &dyn EnvSource,
@@ -181,7 +178,6 @@ fn interpret(
             error_kind: Some(refusal.kind.to_string()),
             message: refusal.message,
             missing_env: refusal.missing_env,
-            missing_runtime: refusal.missing_runtime,
             ..report
         };
     }

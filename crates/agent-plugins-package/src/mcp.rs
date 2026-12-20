@@ -329,10 +329,6 @@ impl McpServer {
         }
     }
 
-    pub fn is_remote(&self) -> bool {
-        !matches!(self, McpServer::Stdio { .. })
-    }
-
     /// How a remote server signs in (`negotiate` or `entra`); `None` when it
     /// does not, and for a local server.
     pub fn auth(&self) -> Option<&'static str> {

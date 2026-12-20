@@ -165,6 +165,8 @@ pub struct Provenance {
     pub source_branch: Option<String>,
     pub source_path: Option<String>,
     pub source_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_root: Option<String>,
     pub managed_by_git: bool,
 }
 

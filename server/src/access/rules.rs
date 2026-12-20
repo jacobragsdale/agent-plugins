@@ -554,23 +554,19 @@ async fn check_package_shared_floor(
     ns: &str,
     package_id: &str,
 ) -> Result<()> {
-    let row: Option<(i32, Option<serde_json::Value>)> = sqlx::query_as(
-        r#"SELECT "Id", "ListingJson" FROM "Packages" WHERE "Namespace" = $1 AND "PackageId" = $2"#,
+    let pkg_row_id: Option<i32> = sqlx::query_scalar(
+        r#"SELECT "Id" FROM "Packages" WHERE "Namespace" = $1 AND "PackageId" = $2"#,
     )
     .bind(ns)
     .bind(package_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((pkg_row_id, pkg_listing)) = row else {
+    let Some(pkg_row_id) = pkg_row_id else {
         // Bundles don't carry component discovery.yaml files.
         return Ok(());
     };
-    let ver_row: Option<(
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-    )> = sqlx::query_as(
-        r#"SELECT "SkillsJson", "McpServersJson", "ListingJson"
+    let ver_row: Option<(Option<serde_json::Value>, Option<serde_json::Value>)> = sqlx::query_as(
+        r#"SELECT "SkillsJson", "McpServersJson"
                FROM "PackageVersions"
                WHERE "PackageId" = $1 AND NOT "Yanked" AND "PurgedAt" IS NULL
                ORDER BY "PublishedAt" DESC
@@ -579,16 +575,11 @@ async fn check_package_shared_floor(
     .bind(pkg_row_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((skills_json, mcp_json, ver_listing)) = ver_row else {
+    let Some((skills_json, mcp_json)) = ver_row else {
         return Ok(());
     };
-    let issues = validate_stored_listing_for_shared(
-        ns,
-        package_id,
-        skills_json.as_ref(),
-        mcp_json.as_ref(),
-        ver_listing.as_ref().or(pkg_listing.as_ref()),
-    );
+    let issues =
+        validate_stored_listing_for_shared(ns, package_id, skills_json.as_ref(), mcp_json.as_ref());
     if !issues.is_empty() {
         let first_msg = issues[0].message.clone();
         return Err(Error::invalid(format!(
@@ -605,7 +596,6 @@ pub(crate) fn validate_stored_listing_for_shared(
     package_id: &str,
     skills_json: Option<&serde_json::Value>,
     mcp_json: Option<&serde_json::Value>,
-    _pkg_listing: Option<&serde_json::Value>,
 ) -> Vec<agent_plugins_package::listing::ListingIssue> {
     use agent_plugins_package::listing::{
         normalize_and_validate_mcp_server, normalize_and_validate_skill, AudienceFloor,

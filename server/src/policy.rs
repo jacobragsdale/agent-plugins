@@ -79,7 +79,7 @@ fn permit(s: &AppState, req: &Request, path: &str, user: &Identity) -> Option<Re
     if user.is_machine && !upload && path != "/events" {
         return Some(Error::forbidden("A pipeline or token can only publish and report usage. Anything else takes a person signed in.").into_response());
     }
-    if user.is_blocked && !matches!(path, "/events" | "/notifications/read") {
+    if user.is_blocked && path != "/events" {
         return Some(Error::forbidden("Your account is blocked from changing anything in the marketplace. Contact the marketplace admins.").into_response());
     }
     s.limits

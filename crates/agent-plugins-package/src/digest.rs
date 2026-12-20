@@ -2,10 +2,9 @@
 //!
 //! A digest is the identity Agent Plugins records in an install marker, so the
 //! algorithm itself is frozen: the same directory has to keep hashing to the
-//! same bytes forever. How often it runs is not frozen. A refresh asks for the
+//! same bytes forever. How often it runs is not frozen. A sync asks for the
 //! digest of an installed skill more than once — to decide whether an automatic
-//! update applies, and again to derive the skill's status — and a refresh
-//! happens on launch, on window focus, and every fifteen minutes. Each answer
+//! update applies, and again to derive the skill's status. Each answer
 //! costs one open and one full read of every file in the skill, which on
 //! Windows is one antivirus scan per file.
 //!
@@ -190,14 +189,7 @@ fn hash_directory_as(root: &Path, with_leftovers: bool) -> Result<String, String
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; READ_BUFFER_BYTES];
     hash_directory_entries(root, root, &mut hasher, &mut buffer, with_leftovers)?;
-    let digest = hasher.finalize();
-    let mut encoded = String::with_capacity(digest.len() * 2);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    Ok(encoded)
+    Ok(crate::hash::hex_encode(&hasher.finalize()))
 }
 
 fn hash_directory_entries(

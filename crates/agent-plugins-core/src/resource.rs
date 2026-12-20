@@ -13,9 +13,6 @@ use std::path::PathBuf;
 pub enum CapabilityResult {
     Native,
     LosslessTranslation,
-    LossyTranslation {
-        losses: Vec<String>,
-    },
     Unsupported {
         reason: String,
     },
@@ -27,10 +24,7 @@ pub enum CapabilityResult {
 
 impl CapabilityResult {
     pub fn is_supported(&self) -> bool {
-        matches!(
-            self,
-            Self::Native | Self::LosslessTranslation | Self::LossyTranslation { .. }
-        )
+        matches!(self, Self::Native | Self::LosslessTranslation)
     }
 }
 
@@ -44,10 +38,6 @@ pub enum StructuredFormat {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PathMaterialization {
-    /// Directory copy without SKILL.md rewriting. Tests construct this; adapters
-    /// currently emit [`Self::AgentSkill`].
-    #[cfg_attr(not(test), allow(dead_code))]
-    Copy,
     AgentSkill {
         effective_name: String,
         /// The person's `disable-model-invocation`, only when it differs from the source's.
@@ -96,7 +86,6 @@ impl DesiredResource {
             Self::Path(resource) => {
                 hash_field(&mut hasher, resource.source_digest.as_bytes());
                 match &resource.materialization {
-                    PathMaterialization::Copy => hash_field(&mut hasher, b"copy"),
                     PathMaterialization::AgentSkill {
                         effective_name,
                         disable_model_invocation,
@@ -236,7 +225,10 @@ mod tests {
             kind: OwnedPathKind::Directory,
             source: PathBuf::from("/tmp/source/review"),
             source_digest: source_digest.to_string(),
-            materialization: PathMaterialization::Copy,
+            materialization: PathMaterialization::AgentSkill {
+                effective_name: "acme-review".to_string(),
+                disable_model_invocation: None,
+            },
         })
     }
 

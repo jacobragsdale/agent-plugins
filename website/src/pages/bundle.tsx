@@ -111,7 +111,6 @@ export function BundlePage({
           <InstallAction
             id={detail.id}
             name={detail.name}
-            label="Install bundle"
             kind="bundle"
             memberIds={visibleMemberIds}
             memberNames={memberNames}

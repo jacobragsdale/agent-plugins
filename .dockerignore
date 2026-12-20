@@ -1,10 +1,7 @@
 .git
 **/node_modules
-website/.angular
 website/dist
 website/.shots
-dist
-src-tauri/target
+website/.vitest
 target
 .claude
-src-tauri/gen

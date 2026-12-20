@@ -26,34 +26,28 @@ import type { ConnectedDevice, DownloadsManifest, Me } from "#api/client.ts";
 
 import { useReview, useSetupProgress } from "./device-review.tsx";
 import { RefreshButton } from "./feedback.tsx";
+import { PlugIcon } from "./package-card.tsx";
 
-export type TargetKind = "package" | "bundle";
-export type TrackedActionKind = "install" | "uninstall";
-export type TrackedActionPhase = "idle" | "waiting" | "timeout";
+type TargetKind = "package" | "bundle";
+type TrackedActionKind = "install" | "uninstall";
+type TrackedActionPhase = "waiting" | "timeout";
 
-export interface PendingTarget {
+interface PendingTarget {
   readonly id: string;
-  readonly name: string;
   readonly kind: TargetKind;
-  readonly memberIds?: readonly string[] | undefined;
-  readonly memberNames?: Readonly<Record<string, string>> | undefined;
 }
 
-export interface TrackedAction {
+interface TrackedAction {
   readonly key: string;
   readonly action: TrackedActionKind;
   readonly targetId: string;
-  readonly targetKind: TargetKind;
   readonly name: string;
   readonly device: string | null;
   readonly trackedIds: readonly string[];
-  readonly memberNames?: Readonly<Record<string, string>> | undefined;
   readonly phase: TrackedActionPhase;
   readonly startedAt: number;
   readonly openingToastId: string | null;
 }
-
-export { formatAgentName } from "#agent-choices.ts";
 
 const ENVIRONMENT_LABELS: Readonly<Record<string, string>> = {
   "windows-vdi": "Windows VDI",
@@ -66,7 +60,7 @@ const ENVIRONMENT_LABELS: Readonly<Record<string, string>> = {
   darwin: "macOS",
 };
 
-export function formatEnvironmentName(env?: string | null): string | null {
+function formatEnvironmentName(env?: string | null): string | null {
   if (!env) return null;
   return ENVIRONMENT_LABELS[env.toLowerCase()] ?? env;
 }
@@ -236,16 +230,9 @@ export function readPendingTarget(): PendingTarget | null {
     const parsed = JSON.parse(raw) as Partial<PendingTarget>;
     if (
       typeof parsed.id === "string" &&
-      typeof parsed.name === "string" &&
       (parsed.kind === "package" || parsed.kind === "bundle")
     ) {
-      return {
-        id: parsed.id,
-        name: parsed.name,
-        kind: parsed.kind,
-        memberIds: Array.isArray(parsed.memberIds) ? parsed.memberIds : undefined,
-        memberNames: parsed.memberNames,
-      };
+      return { id: parsed.id, kind: parsed.kind };
     }
     return null;
   } catch {
@@ -259,8 +246,8 @@ export function readPendingTarget(): PendingTarget | null {
 // even after InstallAction / UninstallAction unmounts.
 // ---------------------------------------------------------------------------
 
-export const INSTALL_POLL_MS = 2000;
-export const INSTALL_TIMEOUT_MS = 18000;
+const INSTALL_POLL_MS = 2000;
+const INSTALL_TIMEOUT_MS = 18000;
 
 type Listener = () => void;
 
@@ -283,7 +270,7 @@ function dismissToast(toastId: string | null): void {
   }
 }
 
-export function trackedActionKey(
+function trackedActionKey(
   action: TrackedActionKind,
   targetId: string,
   device?: string | null,
@@ -291,7 +278,7 @@ export function trackedActionKey(
   return `${action}:${targetId}:${device ?? ""}`;
 }
 
-export function subscribeTrackedActions(listener: Listener): () => void {
+function subscribeTrackedActions(listener: Listener): () => void {
   actionListeners.add(listener);
   return () => {
     actionListeners.delete(listener);
@@ -302,7 +289,7 @@ export function getTrackedActionsSnapshot(): ReadonlyMap<string, TrackedAction> 
   return actionEntries;
 }
 
-export function findTrackedAction(
+function findTrackedAction(
   snapshot: ReadonlyMap<string, TrackedAction>,
   action: TrackedActionKind,
   targetId: string,
@@ -311,7 +298,7 @@ export function findTrackedAction(
   return snapshot.get(trackedActionKey(action, targetId, device));
 }
 
-export function isTrackedActionComplete(
+function isTrackedActionComplete(
   entry: Pick<TrackedAction, "action" | "device" | "trackedIds">,
   me: Pick<Me, "app" | "devices"> | undefined,
 ): boolean {
@@ -372,11 +359,9 @@ export function startTrackedAction(input: {
     key,
     action: input.action,
     targetId: input.targetId,
-    targetKind: input.targetKind,
     name: input.name,
     device: input.device ?? null,
     trackedIds: [...input.trackedIds],
-    memberNames: input.memberNames,
     phase: "waiting",
     startedAt,
     openingToastId,
@@ -412,7 +397,7 @@ export function startTrackedAction(input: {
   return true;
 }
 
-export function clearTrackedAction(key: string): void {
+function clearTrackedAction(key: string): void {
   const existing = actionEntries.get(key);
   const timer = actionTimers.get(key);
   if (timer !== undefined) {
@@ -690,22 +675,39 @@ export function HowItWorks({ agents = "" }: { readonly agents?: string }): React
               aria-hidden="true"
               className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#e6f0fa] text-[#295d87] dark:bg-primary/15 dark:text-primary"
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                className="size-4"
-              >
-                <path d="M9 3v5m6-5v5M4 8h16M6 8v4a6 6 0 0 0 12 0V8m-6 10v4" />
-              </svg>
+              <PlugIcon className="size-4" />
             </span>
             <div className="space-y-0.5">
               <p className="font-medium text-foreground">MCP servers</p>
               <p className="text-muted-foreground">
                 Live connections to tools like Jira or your warehouse. Their tools appear
                 automatically in chat.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <span
+              aria-hidden="true"
+              className="grid size-8 shrink-0 place-items-center rounded-lg bg-success/10 text-success"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4"
+              >
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+            </span>
+            <div className="space-y-0.5">
+              <p className="font-medium text-foreground">Ask your agent</p>
+              <p className="text-muted-foreground">
+                Once connected, ask {agents || "your AI agent"} to find plugins, check what’s
+                installed, or troubleshoot a connection—it will link you right back here to install
+                in one click.
               </p>
             </div>
           </div>
@@ -849,15 +851,15 @@ export function SetupDialog({
   }, [open, ready, refetch]);
 
   useEffect(() => {
-    if (!open || !id || !name) return undefined;
-    savePendingTarget({ id, name, kind, memberIds, memberNames });
+    if (!open || !id) return undefined;
+    savePendingTarget({ id, kind });
     return () => {
       const pending = readPendingTarget();
       if (pending?.id === id && pending.kind === kind) {
         savePendingTarget(null);
       }
     };
-  }, [open, id, name, kind, memberIds, memberNames]);
+  }, [open, id, kind]);
 
   useEffect(() => {
     if (open && allInstalled && id) {
@@ -886,11 +888,6 @@ export function SetupDialog({
       onOpenChange={(next) => {
         setOpen(next);
         onOpenChange?.(next);
-        if (next && id && name) {
-          savePendingTarget({ id, name, kind, memberIds, memberNames });
-        } else if (!next) {
-          if (id) savePendingTarget(null);
-        }
       }}
     >
       <DialogTrigger render={trigger} />
@@ -909,9 +906,11 @@ export function SetupDialog({
             {ready
               ? id
                 ? "Review the changes before installing " + (name ?? id) + "."
-                : connected.length > 1
-                  ? "You can now install plugins for " + agentList(connected) + "."
-                  : "Choose a plugin to install or manage your connection in My setup."
+                : connected.length > 0
+                  ? "Browse plugins here, manage your setup in My setup, or ask " +
+                    agentList(connected, "disjunction") +
+                    " in chat to find plugins or troubleshoot."
+                  : "Choose a plugin to install, manage your connection in My setup, or ask your agent in chat to find plugins or troubleshoot."
               : upgrade
                 ? "Update Agent Plugins to manage your plugins here."
                 : id
@@ -1256,12 +1255,16 @@ export function UninstallAction({
   readonly device?: string | null | undefined;
 }): ReactElement {
   const me = useMe();
-  const effectiveDevice = device === undefined ? primaryDevice(me.data)?.device : device;
+  const targetDevice =
+    device && me.data?.devices
+      ? (me.data.devices.find((d) => d.device === device) ?? primaryDevice(me.data))
+      : primaryDevice(me.data);
+  const effectiveDevice = device === undefined ? targetDevice?.device : device;
   const activeEntry = useTrackedAction("uninstall", id, effectiveDevice);
   const waiting = activeEntry?.phase === "waiting";
   const timedOut = activeEntry?.phase === "timeout";
 
-  const review = useReview(primaryDevice(me.data));
+  const review = useReview(targetDevice);
   const pending = useSetupProgress();
   if (review) {
     return (

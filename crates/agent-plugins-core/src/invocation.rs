@@ -36,11 +36,6 @@ pub fn set(overrides: &mut Overrides, item_id: &str, component: &CatalogComponen
     overrides.insert(key, manual);
 }
 
-/// Clears an explicit override, returning to the safe manual default.
-pub fn clear(overrides: &mut Overrides, item_id: &str, component: &CatalogComponent) {
-    overrides.remove(&key(item_id, &component.id));
-}
-
 /// Whether the skill is effectively manual (`true` by default unless the user
 /// explicitly opted into automatic use).
 pub fn effective(overrides: &Overrides, item_id: &str, component: &CatalogComponent) -> bool {

@@ -5,7 +5,7 @@
 //! `.claude-plugin/plugin.json`, a `skills/` folder, and, when the plugin
 //! carries MCP servers, `.mcp.json`. The export reads Manifest v2 package
 //! roots (the same immutable per-version archives the marketplace serves), so
-//! the web portal, the desktop app, and the CLI produce the same bytes.
+//! the web portal and the CLI produce the same bytes.
 
 use crate::catalog::{materialize_agent_skill, read_manifest_catalog, CatalogComponentKind};
 use crate::mcp::McpServer;
@@ -25,7 +25,7 @@ pub struct CoworkPlugin {
     pub author: Option<String>,
 }
 
-/// What an export wrote, for `--json` output and the window.
+/// What an export wrote, for `--json` output.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoworkSummary {

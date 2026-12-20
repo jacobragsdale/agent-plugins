@@ -6,8 +6,7 @@ use super::{
 };
 use agent_plugins_core::{
     agent_profiles::{self, TargetId},
-    application, executor, marketplace,
-    package::PackageOrigin,
+    application, executor,
     paths::SystemPaths,
 };
 use serde_json::{json, Value};
@@ -126,21 +125,7 @@ pub(super) fn report(paths: &SystemPaths) -> Result<Option<Value>, String> {
         .into_iter()
         .map(|t| t.as_str().to_string())
         .collect();
-    let versions = ledger
-        .items
-        .iter()
-        .filter(|(_, r)| r.origin == PackageOrigin::Marketplace)
-        .map(|(id, r)| (id.clone(), r.version.clone()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let event = marketplace::ClientEvent::heartbeat(
-        apps,
-        versions.keys().cloned().collect(),
-        versions,
-        Default::default(),
-    )
-    .with_setup(paths, &ledger);
-    marketplace::post_events(&[json!(event)])?;
-    Ok(event.setup)
+    super::post_heartbeat(paths, &ledger, apps)
 }
 
 pub(super) fn apply(

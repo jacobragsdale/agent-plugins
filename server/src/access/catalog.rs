@@ -16,13 +16,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use super::bundles::{mine_views, BundleView};
 use super::{
-    approval_text, effective, format_dt, is_team_verified, lane, latest_version,
-    load_catalog_packages, load_directory_linked_teams, load_publishers, load_verified_teams,
-    min_utc, parse_mcp_servers, parse_semver, parse_skills, peer_counts_for_department,
-    publisher_of, quality_tier, team_name, trust_tier, PackageRow, PublisherInfo, PublisherView,
-    VersionRow, View, Visibility,
+    approval_text, effective, format_dt, is_team_verified, lane, load_catalog_packages,
+    load_directory_linked_teams, load_publishers, load_verified_teams, min_utc, parse_mcp_servers,
+    parse_semver, parse_skills, peer_counts_for_department, publisher_of, quality_tier, team_name,
+    trust_tier, PackageRow, PublisherInfo, PublisherView, VersionRow, View, Visibility,
 };
 use crate::{AppState, Error, Identity, Result};
 
@@ -53,13 +51,6 @@ struct VersionView {
     review_note: Option<String>,
     provenance: Option<wire::Provenance>,
     listing_revision: i32,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FeedbackSummary {
-    open: i64,
-    resolved: i64,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -102,7 +93,6 @@ struct PackageDetail {
     restricted: bool,
     shared_with_you: bool,
     versions: Vec<VersionView>,
-    feedback: FeedbackSummary,
     readme: Option<String>,
     lane: &'static str,
     owned: bool,
@@ -182,145 +172,6 @@ pub(super) async fn get_catalog(
         resp_headers.insert(header::CONTENT_LENGTH, len);
     }
     Ok(response)
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceView {
-    namespace: String,
-    display_name: String,
-    lane: &'static str,
-    visibility: Visibility,
-    role: &'static str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MyPackageView {
-    id: String,
-    namespace: String,
-    package_id: String,
-    name: String,
-    live_version: Option<String>,
-    approval: Option<&'static str>,
-    revoked: bool,
-    managed_by_git: bool,
-    deprecated: bool,
-    visibility: Visibility,
-    effective: Visibility,
-    installs: u64,
-    active_users: u64,
-    updated_at: DateTime<Utc>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MineView {
-    spaces: Vec<SpaceView>,
-    packages: Vec<MyPackageView>,
-    bundles: Vec<BundleView>,
-}
-
-/// `GET /api/v2/mine`
-pub(super) async fn get_mine(
-    State(state): State<AppState>,
-    Extension(user): Extension<Identity>,
-) -> Result<Json<MineView>> {
-    let view = View::load(&state, &user).await?;
-    let namespaces = &user.namespaces;
-    let publishers = if namespaces.is_empty() {
-        HashMap::new()
-    } else {
-        load_publishers(&state.db, Some(namespaces)).await?
-    };
-    let counts = super::counts(&state.db).await?;
-
-    let spaces: Vec<SpaceView> = namespaces
-        .iter()
-        .map(|ns| {
-            let publisher = publishers.get(ns);
-            let space_lane = lane(ns, publisher);
-            let owner = match space_lane {
-                "team" => user.is_team_owner(ns),
-                "official" => user.is_admin,
-                _ => true,
-            };
-            let display_name = if space_lane == "personal" {
-                user.display_name.clone()
-            } else {
-                publisher
-                    .map(|p| p.display_name.clone())
-                    .unwrap_or_else(|| "Official".to_string())
-            };
-            SpaceView {
-                namespace: ns.clone(),
-                display_name,
-                lane: space_lane,
-                visibility: if effective(&view.rules, ns, None).0 {
-                    Visibility::Private
-                } else {
-                    Visibility::Public
-                },
-                role: if owner { "owner" } else { "member" },
-            }
-        })
-        .collect();
-
-    let packages: Vec<MyPackageView> = if namespaces.is_empty() {
-        Vec::new()
-    } else {
-        let all_packages = load_catalog_packages(&state.db).await?;
-        let ns_set: HashSet<&str> = namespaces.iter().map(String::as_str).collect();
-        all_packages
-            .into_iter()
-            .filter(|p| ns_set.contains(p.namespace.as_str()))
-            .map(|package| {
-                let canonical = package.canonical_id();
-                let (live_version, approval) = match latest_version(&package) {
-                    Some(v) => (
-                        Some(v.version.clone()),
-                        Some(approval_text(&v.mcp_approval)),
-                    ),
-                    None => (None, None),
-                };
-                let (installs, active_users) = counts.get(&canonical).copied().unwrap_or((0, 0));
-                let is_private =
-                    effective(&view.rules, &package.namespace, Some(&package.package_id)).0;
-                MyPackageView {
-                    id: canonical.clone(),
-                    namespace: package.namespace,
-                    package_id: package.package_id,
-                    name: package.name,
-                    live_version,
-                    approval,
-                    revoked: package.revoked_at.is_some(),
-                    managed_by_git: package.managed_by_git,
-                    deprecated: package.deprecated_at.is_some(),
-                    visibility: view
-                        .rules
-                        .get(&canonical)
-                        .map(|r| r.visibility)
-                        .unwrap_or(Visibility::Inherit),
-                    effective: if is_private {
-                        Visibility::Private
-                    } else {
-                        Visibility::Public
-                    },
-                    installs,
-                    active_users,
-                    updated_at: package.updated_at,
-                }
-            })
-            .collect()
-    };
-
-    let bundles = mine_views(&view, namespaces).await?;
-
-    Ok(Json(MineView {
-        spaces,
-        packages,
-        bundles,
-    }))
 }
 
 /// `GET /api/v2/packages/{ns}/{packageId}`
@@ -691,9 +542,14 @@ pub(super) async fn get_recommendations(
     }))
 }
 
-pub(super) async fn build_live_entries(
+async fn load_live_catalog_data(
     view: &View,
-) -> Result<(Vec<wire::CatalogPackage>, HashSet<String>)> {
+) -> Result<(
+    Vec<PackageRow>,
+    HashMap<String, PublisherInfo>,
+    Vec<wire::CatalogPackage>,
+    HashSet<String>,
+)> {
     let packages = load_catalog_packages(&view.state.db).await?;
     let publishers = load_publishers(&view.state.db, None).await?;
     let counts = super::counts(&view.state.db).await?;
@@ -721,46 +577,32 @@ pub(super) async fn build_live_entries(
             peer_count,
         ));
     }
+    Ok((packages, publishers, entries, verified_teams))
+}
+
+pub(super) async fn build_live_entries(
+    view: &View,
+) -> Result<(Vec<wire::CatalogPackage>, HashSet<String>)> {
+    let (_, _, entries, verified_teams) = load_live_catalog_data(view).await?;
     Ok((entries, verified_teams))
 }
 
 pub(super) async fn build_catalog(view: &View) -> Result<wire::Catalog> {
-    let packages = load_catalog_packages(&view.state.db).await?;
-    let publishers = load_publishers(&view.state.db, None).await?;
-    let counts = super::counts(&view.state.db).await?;
-    let verified_teams = load_verified_teams(&view.state.db).await?;
-    let directory_linked_teams = load_directory_linked_teams(&view.state.db).await?;
-    let peer_counts =
-        peer_counts_for_department(&view.state.db, view.user.department.as_deref()).await?;
-
-    let mut entries = Vec::with_capacity(packages.len());
-    let mut facts: HashMap<String, (u32, u32)> = HashMap::new();
-    for package in &packages {
-        let Some(live) = view.live(package) else {
-            continue;
-        };
-        let canonical = package.canonical_id();
-        let pkg_counts = counts.get(&canonical).copied().unwrap_or((0, 0));
-        let peer_count = peer_counts.get(&canonical).copied();
-        let entry = build_entry(
-            package,
-            live,
-            view,
-            publishers.get(&package.namespace),
-            pkg_counts,
-            &verified_teams,
-            &directory_linked_teams,
-            peer_count,
-        );
-        let skill_count = entry
-            .components
-            .iter()
-            .filter(|c| c.kind == "skill")
-            .count() as u32;
-        let server_count = entry.mcp_servers.len() as u32;
-        facts.insert(entry.id.clone(), (skill_count, server_count));
-        entries.push(entry);
-    }
+    let (packages, publishers, entries, _) = load_live_catalog_data(view).await?;
+    let facts: HashMap<String, (u32, u32)> = entries
+        .iter()
+        .map(|entry| {
+            let skill_count = entry
+                .components
+                .iter()
+                .filter(|c| c.kind == "skill")
+                .count() as u32;
+            (
+                entry.id.clone(),
+                (skill_count, entry.mcp_servers.len() as u32),
+            )
+        })
+        .collect();
 
     #[derive(sqlx::FromRow)]
     struct RawBundle {
@@ -991,25 +833,6 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         })
         .collect();
 
-    let feedback_rows: Vec<(String, i64)> = sqlx::query_as(
-        r#"SELECT "Status", COUNT(*)::bigint
-           FROM "Feedback"
-           WHERE "PackageId" = $1
-           GROUP BY "Status""#,
-    )
-    .bind(package.id)
-    .fetch_all(&view.state.db)
-    .await?;
-    let mut open = 0;
-    let mut resolved = 0;
-    for (status, count) in feedback_rows {
-        if status == "Open" {
-            open += count;
-        } else if status == "Resolved" {
-            resolved += count;
-        }
-    }
-
     let has_group_binding: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM "TeamGroupBindings" WHERE "Namespace" = $1)"#,
     )
@@ -1127,7 +950,6 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
         restricted: is_private,
         shared_with_you: view.shared_with_you(ns, Some(id)),
         versions,
-        feedback: FeedbackSummary { open, resolved },
         readme,
         lane: lane(ns, publisher),
         owned: view.user.owns(ns),
@@ -1459,6 +1281,7 @@ fn provenance(version: &VersionRow, managed_by_git: bool) -> Option<wire::Proven
             source_branch: version.source_branch.clone(),
             source_path: version.source_path.clone(),
             source_commit: version.source_commit.clone(),
+            source_root: version.source_root.clone(),
             managed_by_git,
         })
 }

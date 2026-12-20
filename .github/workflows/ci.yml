@@ -179,7 +179,7 @@ jobs:
       - name: Install Kerberos build dependencies
         run: sudo apt-get update && sudo apt-get install -y libclang-dev libkrb5-dev
       - run: cargo clippy --locked -p agent-plugins-server --features kerberos --all-targets -- -D warnings
-      - name: API, database upgrades and OpenAPI contracts
+      - name: API, database upgrades and integration tests
         run: cargo test --locked -p agent-plugins-server --features kerberos -- --test-threads=4
 
       - name: Include the Windows helper in the server image
@@ -213,7 +213,7 @@ jobs:
           trap 'docker stop marketplace-api-ci' EXIT
           base=http://127.0.0.1:8080
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/api/health"
-          for file in / /schema/v2/source-manifest.schema.json /downloads/linux-x64/agent-plugins /downloads/linux-x64/agent-plugins.tar.gz /downloads/windows-x64/agent-plugins.exe; do
+          for file in / /schema/v2/source-manifest.schema.json /schema/v2/discovery.schema.json /downloads/linux-x64/agent-plugins /downloads/linux-x64/agent-plugins.tar.gz /downloads/windows-x64/agent-plugins.exe; do
             curl -fsS -o /dev/null "$base$file"
           done
           docker exec marketplace-api-ci /app/downloads/linux-x64/agent-plugins --version

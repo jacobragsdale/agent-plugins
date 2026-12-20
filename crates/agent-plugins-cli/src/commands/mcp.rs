@@ -5,17 +5,17 @@
 //! terminal, never from the command line.
 
 use super::discover::is_installed;
-use super::{block_on, cached_state, paths, Target};
+use super::{block_on, paths, Target};
 use crate::cli::{EnvCommand, McpCommand};
 use crate::error::CliError;
 use crate::output::{Report, Text};
-use crate::terminal;
+use crate::terminal::{self, Session};
 use agent_plugins_core::app_state::CatalogItemState;
 use agent_plugins_core::application;
 use agent_plugins_core::mcp_bridge::{self, McpTestReport};
 use serde_json::{json, Value};
 
-pub fn mcp(command: McpCommand) -> Result<Report, CliError> {
+pub fn mcp(command: McpCommand, session: &Session) -> Result<Report, CliError> {
     match command {
         McpCommand::Env(args) => match args.command {
             Some(EnvCommand::Set {
@@ -38,7 +38,7 @@ pub fn mcp(command: McpCommand) -> Result<Report, CliError> {
                 .with_hint("Or save a variable with `agent-plugins mcp env set <NAME> --prompt`.")),
             },
         },
-        McpCommand::Test { target, app } => test(&target, &app),
+        McpCommand::Test { target, app } => test(&target, &app, session.timeout),
     }
 }
 
@@ -48,17 +48,7 @@ fn package(text: &str) -> Result<(Target, CatalogItemState), CliError> {
     if target.version.is_some() {
         return Err(CliError::usage("Name the package without a version."));
     }
-    let id = target.package_id();
-    let item = cached_state()?
-        .items
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            CliError::not_found(format!(
-                "{id} is neither installed nor in the catalog saved at the last sync."
-            ))
-            .with_hint("Run `agent-plugins sync`, or check the name with `agent-plugins search`.")
-        })?;
+    let item = super::known_item(&target.package_id())?;
     Ok((target, item))
 }
 
@@ -174,7 +164,7 @@ fn set(
     )
 }
 
-fn test(text: &str, app: &str) -> Result<Report, CliError> {
+fn test(text: &str, app: &str, timeout: Option<std::time::Duration>) -> Result<Report, CliError> {
     let (target, item) = package(text)?;
     if !is_installed(item.status) {
         return Err(
@@ -189,7 +179,10 @@ fn test(text: &str, app: &str) -> Result<Report, CliError> {
         None => item.id.clone(),
     };
     let paths = paths()?;
-    let report = block_on(mcp_bridge::test_installed(&paths, &server, app))?;
+    let deadline = timeout.unwrap_or(mcp_bridge::TEST_TIMEOUT);
+    let report = block_on(mcp_bridge::test_installed_with_timeout(
+        &paths, &server, app, deadline,
+    ))?;
     let data =
         serde_json::to_value(&report).map_err(|error| CliError::internal(error.to_string()))?;
     if report.ok {
@@ -214,10 +207,6 @@ fn test_failure(server: &str, report: &McpTestReport, data: Value) -> CliError {
         Some("missing_env") => CliError::validation(message).with_hint(format!(
             "Set {} with `agent-plugins mcp env set <NAME> --prompt`.",
             report.missing_env.join(", ")
-        )),
-        Some("missing_runtime") => CliError::validation(message).with_hint(format!(
-            "Install {} first; `agent-plugins doctor` checks uv.",
-            report.missing_runtime.as_deref().unwrap_or("its runtime")
         )),
         _ => CliError::validation(message),
     };

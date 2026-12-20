@@ -1,23 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_plugins_package::wire;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgConnection;
 
 use super::{
-    effective, lane, load_publishers, not_owner, publisher_of, split, PublisherView, View,
-    Visibility, OFFICIAL_NAMESPACE,
+    effective, lane, load_publishers, not_owner, publisher_of, PublisherView, View, Visibility,
 };
 use crate::{db, AppState, Error, Identity, Result};
 
 const MAX_MEMBERS: usize = 50;
-const PRIVATE_TO_ANOTHER_TEAM: &str = "private to another team";
-const PRIVATE_TO_THIS_TEAM: &str =
-    "private to this team; turn on grantTeamItems to share it through the bundle";
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -47,25 +42,6 @@ pub(super) struct BundleView {
     visibility: Visibility,
     effective: Visibility,
     grant_team_items: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct AccessWarning {
-    member: String,
-    reason: &'static str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct AccessCheckView {
-    warnings: Vec<AccessWarning>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(super) struct AccessCheckQuery {
-    with: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -146,7 +122,7 @@ pub(super) async fn save(
         )));
     }
 
-    claim_publisher(&mut tx, &ns).await?;
+    crate::publish::claim_publisher(&mut tx, &ns, Utc::now()).await?;
 
     let existing_grant: Option<bool> = sqlx::query_scalar(
         r#"SELECT "GrantTeamItems" FROM "Bundles" WHERE "Namespace" = $1 AND "BundleId" = $2"#,
@@ -213,65 +189,6 @@ pub(super) async fn get(
     Ok(Json(load_bundle_view(&state, &user, &ns, &id).await?))
 }
 
-/// `GET /api/v2/bundles/{ns}/{id}/access-check?with=...`
-pub(super) async fn access_check(
-    State(state): State<AppState>,
-    Extension(user): Extension<Identity>,
-    Path((ns, id)): Path<(String, String)>,
-    Query(query): Query<AccessCheckQuery>,
-) -> Result<Json<AccessCheckView>> {
-    let view = View::load(&state, &user).await?;
-    let bundle = visible_bundle(&view, &ns, &id).await?;
-    if !user.owns(&ns) {
-        return Err(not_owner(&user.account, &ns));
-    }
-
-    let entries: Vec<&str> = query
-        .with
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let broad = entries.is_empty() && !effective(&view.rules, &ns, Some(&id)).0;
-    let mut warnings = Vec::new();
-
-    for member in &bundle.members {
-        let (member_ns, member_id) = split(member);
-        let (is_private, lists) = effective(&view.rules, member_ns, member_id);
-        if !is_private {
-            continue;
-        }
-        if member_ns == ns {
-            if !bundle.grant_team_items {
-                warnings.push(AccessWarning {
-                    member: member.clone(),
-                    reason: PRIVATE_TO_THIS_TEAM,
-                });
-            }
-            continue;
-        }
-
-        let covered = !broad
-            && !entries.is_empty()
-            && entries.iter().all(|entry| {
-                lists.iter().any(|rule| {
-                    rule.teams.iter().any(|t| t == entry)
-                        || rule.groups.iter().any(|g| g.eq_ignore_ascii_case(entry))
-                })
-            });
-        if !covered {
-            warnings.push(AccessWarning {
-                member: member.clone(),
-                reason: PRIVATE_TO_ANOTHER_TEAM,
-            });
-        }
-    }
-
-    Ok(Json(AccessCheckView { warnings }))
-}
-
 /// `DELETE /api/v2/bundles/{ns}/{id}`
 pub(super) async fn delete(
     State(state): State<AppState>,
@@ -305,25 +222,6 @@ pub(super) async fn delete(
     db::audit(&mut tx, &user.account, "bundle.delete", &target, None).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-pub(super) async fn mine_views(view: &View, namespaces: &[String]) -> Result<Vec<BundleView>> {
-    if namespaces.is_empty() {
-        return Ok(Vec::new());
-    }
-    let bundles: Vec<BundleRow> = sqlx::query_as(
-        r#"SELECT "Namespace" AS namespace, "BundleId" AS bundle_id, "Name" AS name,
-                  "Description" AS description, "Members" AS members,
-                  "GrantTeamItems" AS grant_team_items, "UpdatedBy" AS updated_by,
-                  "UpdatedAt" AS updated_at
-           FROM "Bundles"
-           WHERE "Namespace" = ANY($1)
-           ORDER BY "Namespace", "BundleId""#,
-    )
-    .bind(namespaces)
-    .fetch_all(&view.state.db)
-    .await?;
-    build_bundle_views(view, bundles).await
 }
 
 async fn load_bundle_view(
@@ -419,27 +317,6 @@ async fn visible_bundle(view: &View, ns: &str, id: &str) -> Result<BundleRow> {
         Some(bundle) if view.can_see_bundle(&bundle.namespace, &bundle.bundle_id) => Ok(bundle),
         _ => Err(Error::not_found(&format!("The bundle {ns}/{id}"))),
     }
-}
-
-async fn claim_publisher(conn: &mut PgConnection, ns: &str) -> Result<()> {
-    let exists: bool =
-        sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "Publishers" WHERE "Namespace" = $1)"#)
-            .bind(ns)
-            .fetch_one(&mut *conn)
-            .await?;
-    if !exists {
-        if ns != OFFICIAL_NAMESPACE {
-            return Err(Error::not_found(&format!("The namespace {ns}")));
-        }
-        sqlx::query(
-            r#"INSERT INTO "Publishers" ("Namespace", "DisplayName", "Kind", "FirstSeenAt", "LastPublishedAt")
-               VALUES ($1, 'Official', 'Official', now(), '0001-01-01T00:00:00Z'::timestamptz)"#,
-        )
-        .bind(ns)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
 }
 
 fn check_target(user: &Identity, ns: &str, id: &str) -> Result<()> {

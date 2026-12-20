@@ -1,7 +1,7 @@
 //! Source manifests for portable packages.
 //!
 //! Publishing is strict: [`SourceManifest::from_slice`] refuses unknown fields
-//! and any invalid package. The app reads fetched manifests with
+//! and any invalid package. The client reads fetched manifests with
 //! [`SourceManifest::from_slice_tolerant`], which ignores fields a newer
 //! publisher added and drops only the packages it cannot use.
 
@@ -212,25 +212,6 @@ impl SourceManifest {
                 .map_err(|error| format!("Could not parse agent-plugins.json: {error}"))?;
         }
         Ok((manifest, errors))
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        let source = self.source();
-        validate_source_id(&source.id)?;
-        validate_text(&source.name, "source.name", 1, 120)?;
-        validate_text(&source.description, "source.description", 1, 1024)?;
-        let Self::V2(manifest) = self;
-        if manifest.version != SOURCE_MANIFEST_VERSION || manifest.packages.is_empty() {
-            return Err("agent-plugins.json does not publish any packages.".to_string());
-        }
-        let mut ids = BTreeSet::new();
-        for package in &manifest.packages {
-            validate_package(package)?;
-            if !ids.insert(&package.id) {
-                return Err(format!("Duplicate package id: {}", package.id));
-            }
-        }
-        Ok(())
     }
 
     pub fn source(&self) -> &ManifestSource {

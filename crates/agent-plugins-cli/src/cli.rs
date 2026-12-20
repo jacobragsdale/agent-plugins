@@ -33,8 +33,6 @@ pub enum Command {
     /// Handle an agent-plugins:// link from the web portal.
     #[command(after_help = cli_meta::HELP_HANDLE_LINK)]
     HandleLink(HandleLinkArgs),
-    /// Run the 3-tool marketplace MCP server over stdio (AI agents start this).
-    McpMarketplace,
 
     /// Who the marketplace thinks you are, and how this computer signs in.
     #[command(after_help = cli_meta::HELP_WHOAMI)]
@@ -51,7 +49,7 @@ pub enum Command {
     /// The AI agents on this computer and whether Agent Plugins configures them.
     #[command(after_help = cli_meta::HELP_AGENTS)]
     Agents,
-    /// Check PATH, optional uv availability, and detected AI agents.
+    /// Check marketplace connectivity, proxy/TLS, sign-in, PATH, optional uv, and AI agents.
     #[command(after_help = cli_meta::HELP_DOCTOR)]
     Doctor(DoctorArgs),
 
@@ -70,7 +68,7 @@ pub enum Command {
     /// Fetch the catalog and bring every installed package in line with it.
     #[command(after_help = cli_meta::HELP_SYNC)]
     Sync,
-    /// Local settings: skill invocation, agent targets, proactive suggestions, and declined packages.
+    /// Local settings: skill invocation, agent targets, and declined packages.
     Config(ConfigArgs),
     /// MCP server variables and connection tests.
     Mcp(McpArgs),
@@ -93,10 +91,6 @@ pub enum Command {
     /// Check the recorded status of a server-issued publish plan after a timeout or retry.
     #[command(after_help = cli_meta::HELP_PUBLISH_STATUS)]
     PublishStatus(PublishStatusArgs),
-
-    /// Take this program's folder off the user PATH (the uninstaller runs it).
-    #[command(hide = true)]
-    RemoveFromPath,
 }
 
 #[derive(Debug, Args)]
@@ -166,7 +160,7 @@ pub struct ListArgs {
 
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
-    /// Repair what can be repaired: uv settings, the package index, PATH, NO_PROXY.
+    /// Repair what can be repaired (add agent-plugins to the user PATH).
     #[arg(long)]
     pub fix: bool,
 }
@@ -283,20 +277,7 @@ pub enum ConfigCommand {
         #[arg(long)]
         approve_mcp: bool,
     },
-    /// Enable or disable proactive marketplace suggestions in MCP (default off).
-    #[command(
-        group(ArgGroup::new("toggle").required(true).args(["on", "off"])),
-        after_help = cli_meta::HELP_CONFIG_SUGGESTIONS
-    )]
-    Suggestions {
-        /// Opt into proactive suggestions for official and admin-verified team packages.
-        #[arg(long)]
-        on: bool,
-        /// Disable proactive suggestions (explicit search remains available).
-        #[arg(long)]
-        off: bool,
-    },
-    /// Decline a package from future suggestions (persists across package updates).
+    /// Hide a package from future search results (persists across package updates).
     #[command(after_help = cli_meta::HELP_CONFIG_DECLINE)]
     Decline {
         /// <ns>/<package>

@@ -36,14 +36,24 @@ fn clean_managed(paths: &SystemPaths) -> Result<(), String> {
         executor::uninstall_components(paths, id, None)
             .map_err(|_| "Close your AI agents and retry to finish removing managed plugins.")?;
     }
-    let digest: Option<String> = state::kv_get(paths, setup::BUNDLED_PUBLISH_SKILL_KV)?;
-    if let Some(digest) = digest {
-        for base in [".agents", ".claude"] {
-            let dir = paths.home.join(base).join("skills/official-publish");
-            let path = dir.join("SKILL.md");
-            if fs::read(&path).is_ok_and(|b| ledger::bytes_digest(&b) == digest) {
-                delete(&path)?;
-                let _ = fs::remove_dir(dir);
+    for (kv_key, folders) in [
+        (setup::BUNDLED_CLI_SKILL_KV, &["agent-plugins"][..]),
+        (
+            setup::BUNDLED_PUBLISH_SKILL_KV,
+            &["publish", "official-publish"][..],
+        ),
+    ] {
+        let digest: Option<String> = state::kv_get(paths, kv_key)?;
+        if let Some(digest) = digest {
+            for base in [".agents", ".claude"] {
+                for folder in folders {
+                    let dir = paths.home.join(base).join("skills").join(folder);
+                    let path = dir.join("SKILL.md");
+                    if fs::read(&path).is_ok_and(|b| ledger::bytes_digest(&b) == digest) {
+                        delete(&path)?;
+                        let _ = fs::remove_dir(dir);
+                    }
+                }
             }
         }
     }
@@ -222,7 +232,9 @@ mod tests {
         };
         let selected = [agent_plugins_core::agent_profiles::TargetId::Cursor];
         setup::configure_apps(&paths, &selected, false).unwrap();
-        let publish = paths.home.join(".agents/skills/official-publish/SKILL.md");
+        let cli_skill = paths.home.join(".agents/skills/agent-plugins/SKILL.md");
+        let publish = paths.home.join(".agents/skills/publish/SKILL.md");
+        assert!(cli_skill.is_file());
         assert!(publish.is_file());
         fs::write(&publish, "custom").unwrap();
         let keep = paths.local_data.join("agent-plugins/keep.txt");
@@ -232,6 +244,7 @@ mod tests {
         clean_state(&paths).unwrap();
         assert_eq!(fs::read_to_string(keep).unwrap(), "user file");
         assert_eq!(fs::read_to_string(publish).unwrap(), "custom");
+        assert!(!cli_skill.exists());
         assert!(!state::path(&paths).exists());
     }
 }

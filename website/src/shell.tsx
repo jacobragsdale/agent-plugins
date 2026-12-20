@@ -8,7 +8,7 @@ import {
 } from "@basis/ui";
 import type { PaletteCommand } from "@basis/ui";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { ReactElement } from "react";
 
 import { useCatalog, useMe, usePreferences } from "#api/client.ts";
@@ -44,10 +44,10 @@ export function Shell(): ReactElement {
   const { data: catalog } = useCatalog();
   const exclusions = usePreferences().data?.exclusions;
   const catalogPackages = catalog?.packages;
-  const visiblePackages = useMemo(() => {
-    const hidden = new Set(exclusions ?? []);
-    return (catalogPackages ?? []).filter((pkg) => !pkg.deprecated && !hidden.has(pkg.id));
-  }, [catalogPackages, exclusions]);
+  const hidden = new Set(exclusions ?? []);
+  const visiblePackages = (catalogPackages ?? []).filter(
+    (pkg) => !pkg.deprecated && !hidden.has(pkg.id),
+  );
 
   const path = useLocation({ select: (l) => l.pathname });
   const navigate = useNavigate();
@@ -111,31 +111,28 @@ export function Shell(): ReactElement {
     },
   ];
 
-  const searchEntities = useCallback(
-    async (query: string): Promise<readonly PaletteCommand[]> => {
-      const trimmed = query.trim();
-      if (!trimmed) return [];
-      const matches = matchingPackages(visiblePackages, { q: trimmed }, EMPTY_INSTALLED);
-      return matches.slice(0, 50).map((pkg) => ({
-        id: pkg.id,
-        keywords: [
-          trimmed,
-          pkg.id,
-          pkg.namespace,
-          pkg.teamName ?? "",
-          ...pkg.tags,
-          ...(pkg.aliases ?? []),
-          ...(pkg.capabilities ?? []),
-          ...(pkg.systems ?? []),
-          pkg.description,
-        ],
-        label: pkg.name,
-        run: () =>
-          void navigate({ params: { ns: pkg.namespace, pkg: pkg.packageId }, to: "/p/$ns/$pkg" }),
-      }));
-    },
-    [navigate, visiblePackages],
-  );
+  async function searchEntities(query: string): Promise<readonly PaletteCommand[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const matches = matchingPackages(visiblePackages, { q: trimmed }, EMPTY_INSTALLED);
+    return matches.slice(0, 50).map((pkg) => ({
+      id: pkg.id,
+      keywords: [
+        trimmed,
+        pkg.id,
+        pkg.namespace,
+        pkg.teamName ?? "",
+        ...pkg.tags,
+        ...(pkg.aliases ?? []),
+        ...(pkg.capabilities ?? []),
+        ...(pkg.systems ?? []),
+        pkg.description,
+      ],
+      label: pkg.name,
+      run: () =>
+        void navigate({ params: { ns: pkg.namespace, pkg: pkg.packageId }, to: "/p/$ns/$pkg" }),
+    }));
+  }
 
   return (
     <ShortcutProvider>

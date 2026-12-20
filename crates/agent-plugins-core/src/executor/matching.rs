@@ -174,10 +174,3 @@ pub fn plan_satisfied(ledger: &InstallationLedger, plan: &OperationPlan) -> Resu
     }
     Ok(true)
 }
-
-pub(super) fn plan_matches_ledger(
-    ledger: &InstallationLedger,
-    plan: &OperationPlan,
-) -> Result<bool, String> {
-    plan_satisfied(ledger, plan)
-}

@@ -37,7 +37,7 @@ pub fn validate_source(input: &str) -> Result<SourceValidationReport, String> {
     Ok(report)
 }
 
-/// Publishing is strict even though the app reads fetched manifests
+/// Publishing is strict even though the client reads fetched manifests
 /// tolerantly: the manifest must parse with no unknown field or bad package.
 fn require_strict_manifest(root: &Path) -> Result<(), String> {
     let path = root.join(SOURCE_MANIFEST_FILE);

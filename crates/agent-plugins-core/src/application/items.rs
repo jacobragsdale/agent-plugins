@@ -508,7 +508,6 @@ fn plan_entries(
             let status = quick_status(paths, &ledger, catalog.as_ref(), id);
             BulkPlanEntry {
                 id: id.clone(),
-                status,
                 will_run: match action {
                     BulkAction::Install => matches!(
                         status,
@@ -535,7 +534,6 @@ pub async fn plan_items(
     locked(runtime, "Plan", move || {
         let paths = SystemPaths::from_system()?;
         Ok(ItemsPlan {
-            action,
             entries: plan_entries(&paths, &ids, action)?,
         })
     })
@@ -664,61 +662,6 @@ pub async fn install_local(
     .await
 }
 
-/// Writes a Claude Cowork plugin zip at `out_path` for the package or bundle
-/// `id`. Installed packages export the version on this computer; others the
-/// catalog's current version, downloaded and verified like an install.
-pub async fn export_cowork(
-    id: String,
-    out_path: String,
-) -> Result<crate::cowork::CoworkSummary, String> {
-    run_blocking("Cowork export", move || {
-        let paths = SystemPaths::from_system()?;
-        let catalog = crate::delivery::cached_catalog(&paths).unwrap_or_default();
-        let (members, plugin) = match catalog.bundles.iter().find(|bundle| bundle.id == id) {
-            Some(bundle) => (
-                bundle.members.clone(),
-                crate::cowork::CoworkPlugin {
-                    name: id.replace('/', "-"),
-                    version: "1.0.0".to_string(),
-                    description: bundle.description.clone(),
-                    author: None,
-                },
-            ),
-            None => {
-                let package = known_package(&paths, &id)?;
-                let version = match package.origin {
-                    PackageOrigin::Marketplace => package.version.clone(),
-                    PackageOrigin::Local { .. } => "0.0.0".to_string(),
-                };
-                let author = catalog
-                    .package(&id)
-                    .and_then(|listed| listed.publisher.as_ref())
-                    .map(|publisher| {
-                        publisher
-                            .display_name
-                            .clone()
-                            .unwrap_or_else(|| publisher.account.clone())
-                    });
-                (
-                    vec![id.clone()],
-                    crate::cowork::CoworkPlugin {
-                        name: id.replace('/', "-"),
-                        version,
-                        description: package.item.description.clone(),
-                        author,
-                    },
-                )
-            }
-        };
-        let roots = members
-            .iter()
-            .map(|member| known_package(&paths, member).map(|package| package.root))
-            .collect::<Result<Vec<_>, _>>()?;
-        crate::cowork::export(&plugin, &roots, Path::new(&out_path))
-    })
-    .await
-}
-
 /// An installed MCP server as `agent-plugins mcp-bridge` runs it.
 #[derive(Clone, Debug)]
 pub struct ResolvedMcpServer {
@@ -789,69 +732,6 @@ pub fn resolve_mcp_server(paths: &SystemPaths, server: &str) -> Result<ResolvedM
     })
 }
 
-pub async fn reset_app(runtime: &RuntimeState) -> Result<BulkResult, String> {
-    let _sync_guard = runtime.sync_lock.lock().await;
-    let _guard = runtime.operation_lock.lock().await;
-    run_blocking("Reset", move || {
-        let paths = SystemPaths::from_system()?;
-        // Reset must work when the ledger cannot be read; the executor then
-        // removes what it can find and the state wipe takes the rest.
-        let records = crate::executor::read_ledger(&paths)
-            .map(|ledger| ledger.items.into_keys().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let outcome = match crate::executor::reset_app(&paths) {
-            Ok(outcome) => outcome,
-            Err(message) => {
-                let failures = records
-                    .into_iter()
-                    .map(|id| BulkFailure {
-                        id,
-                        message: format!("App reset transaction rolled back: {message}"),
-                    })
-                    .collect();
-                return Ok(BulkResult {
-                    completed: Vec::new(),
-                    failures,
-                    backup_paths: Vec::new(),
-                });
-            }
-        };
-        if crate::executor::read_ledger(&paths)
-            .is_ok_and(|ledger| !ledger.read_only && !ledger.items.is_empty())
-        {
-            return Ok(BulkResult {
-                completed: Vec::new(),
-                failures: vec![BulkFailure {
-                    id: "app".to_string(),
-                    message: "Resources were reset, but ledger cleanup was incomplete.".to_string(),
-                }],
-                backup_paths: Vec::new(),
-            });
-        }
-        wipe_app_state(&paths)?;
-        Ok(BulkResult {
-            completed: records,
-            failures: Vec::new(),
-            backup_paths: outcome.backup_paths,
-        })
-    })
-    .await
-}
-
-fn wipe_app_state(paths: &SystemPaths) -> Result<(), String> {
-    crate::state::forget_connection(paths);
-    for root in paths.state_roots() {
-        match crate::fs_retry::remove_dir_all(&root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!("Could not remove {}: {error}", root.display()));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,7 +771,10 @@ mod tests {
         assert_eq!(resolved.component_id, "server");
         assert_eq!(resolved.name, "data-team-query");
         assert_eq!(resolved.environment, ["WAREHOUSE_REGION"]);
-        assert!(resolved.server.is_remote());
+        assert!(matches!(
+            resolved.server,
+            crate::mcp::McpServer::StreamableHttp { .. } | crate::mcp::McpServer::Sse { .. }
+        ));
         assert!(resolve_mcp_server(&paths, "data-team/other").is_err());
         assert!(resolve_mcp_server(&paths, "data-team/warehouse/sql").is_err());
     }
@@ -925,18 +808,5 @@ mod tests {
         .expect("marketplace install");
         let error = install_local_at(&paths, &source, None, false, false).expect_err("refused");
         assert!(error.contains("from the marketplace"), "{error}");
-    }
-
-    #[test]
-    fn wiping_the_app_state_removes_every_state_root() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = test_paths(root.path());
-        crate::state::kv_set(&paths, "probe", &1).expect("state");
-        for state_root in paths.state_roots() {
-            std::fs::create_dir_all(&state_root).expect("root");
-        }
-        wipe_app_state(&paths).expect("wipe");
-        assert!(paths.state_roots().iter().all(|path| !path.exists()));
-        wipe_app_state(&paths).expect("missing roots are fine");
     }
 }

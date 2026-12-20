@@ -1,11 +1,10 @@
 //! Changes to this computer: install, export, update, uninstall, sync, config.
 //!
-//! Every change goes through core's application service, the same calls the
-//! window makes, so it takes the same locks and bumps `state.db`'s revision;
-//! an open window sees the change on its next poll.
+//! Every change goes through core's application service, taking the ledger
+//! lock and committing changes transactionally.
 
 use super::discover::{catalog, is_installed, scratch_dir};
-use super::{base_url, block_on, cached_state, paths, status_word, Target};
+use super::{base_url, block_on, cached_state, known_item, paths, status_word, Target};
 use crate::cli::{ConfigCommand, ExportArgs, ExportFormat, InstallArgs, UninstallArgs, UpdateArgs};
 use crate::error::CliError;
 use crate::output::{listed, Report, Text};
@@ -120,7 +119,7 @@ fn excluded_apps(
     Ok(Some(keep_out.into_iter().collect()))
 }
 
-pub(crate) fn app_id(name: &str) -> Result<TargetId, CliError> {
+fn app_id(name: &str) -> Result<TargetId, CliError> {
     TargetId::ALL
         .into_iter()
         .find(|target| target.as_str() == name)
@@ -716,12 +715,13 @@ struct ExportSource {
     scratch: Option<PathBuf>,
 }
 
-pub fn export(args: &ExportArgs) -> Result<Report, CliError> {
+pub fn export(args: &ExportArgs, session: &Session) -> Result<Report, CliError> {
     let source = match &args.local {
         Some(path) => local_export_source(path)?,
-        None => {
-            marketplace_export_source(&Target::parse(args.target.as_deref().unwrap_or_default())?)?
-        }
+        None => marketplace_export_source(
+            &Target::parse(args.target.as_deref().unwrap_or_default())?,
+            session.timeout,
+        )?,
     };
     let result = match args.format {
         ExportFormat::Cowork => export_cowork(&source, &args.out),
@@ -767,13 +767,16 @@ fn local_export_source(path: &Path) -> Result<ExportSource, CliError> {
     })
 }
 
-fn marketplace_export_source(target: &Target) -> Result<ExportSource, CliError> {
+fn marketplace_export_source(
+    target: &Target,
+    timeout: Option<std::time::Duration>,
+) -> Result<ExportSource, CliError> {
     if target.component.is_some() {
         return Err(CliError::usage(
             "Export a package or a bundle, not one component.",
         ));
     }
-    let (catalog, _) = catalog()?;
+    let (catalog, _) = catalog(timeout)?;
     let paths = paths()?;
     let base = base_url()?;
     let id = target.package_id();
@@ -794,13 +797,21 @@ fn marketplace_export_source(target: &Target) -> Result<ExportSource, CliError> 
     };
     let download = |listed: &delivery::CatalogPackage, pinned: bool| {
         let (url, digest) = if pinned {
-            delivery::version_archive(base, &listed.id, &listed.version)
+            delivery::version_archive_with_timeout(base, &listed.id, &listed.version, timeout)
                 .map_err(CliError::from_core)?
         } else {
             (listed.archive_url.clone(), listed.archive_digest.clone())
         };
-        delivery::fetch_package(&paths, base, &listed.id, &listed.version, &url, &digest)
-            .map_err(CliError::from_core)
+        delivery::fetch_package_with_timeout(
+            &paths,
+            base,
+            &listed.id,
+            &listed.version,
+            &url,
+            &digest,
+            timeout,
+        )
+        .map_err(CliError::from_core)
     };
     if let Some(bundle) = catalog.bundles.iter().find(|bundle| bundle.id == id) {
         if target.version.is_some() {
@@ -1347,26 +1358,6 @@ pub fn config(command: ConfigCommand, session: &Session) -> Result<Report, CliEr
             }
             Report::new(json!({ "id": id, "servers": changed }), text.into_string())
         }
-        ConfigCommand::Suggestions { on, off: _ } => {
-            let paths = paths()?;
-            let mut prefs =
-                agent_plugins_core::preferences::read(&paths).map_err(CliError::from_core)?;
-            prefs.proactive_suggestions = on;
-            agent_plugins_core::preferences::write(&paths, &prefs).map_err(CliError::from_core)?;
-            let mut text = Text::default();
-            if on {
-                text.line("Proactive marketplace suggestions are now enabled (official and admin-verified team packages only).");
-            } else {
-                text.line("Proactive marketplace suggestions are now disabled (explicit search remains available).");
-            }
-            Report::new(
-                json!({
-                    "proactiveSuggestions": prefs.proactive_suggestions,
-                    "declinedPackages": prefs.declined_list(),
-                }),
-                text.into_string(),
-            )
-        }
         ConfigCommand::Decline { target, undo } => {
             let target = Target::parse(&target)?;
             if target.component.is_some() || target.version.is_some() {
@@ -1407,12 +1398,10 @@ pub fn config(command: ConfigCommand, session: &Session) -> Result<Report, CliEr
 
             let mut text = Text::default();
             if undo {
-                text.line(format!(
-                    "Restored {id} to marketplace search and suggestions."
-                ));
+                text.line(format!("Restored {id} to marketplace search."));
             } else {
                 text.line(format!(
-                    "Declined {id}; it will stay hidden from suggestions even after updates."
+                    "Declined {id}; it will stay hidden from search results even after updates."
                 ));
             }
             Report::new(
@@ -1430,18 +1419,4 @@ pub fn config(command: ConfigCommand, session: &Session) -> Result<Report, CliEr
 
 fn args_name(id: &str, component: Option<&str>) -> String {
     component.map_or_else(|| id.to_string(), |component| format!("{id}/{component}"))
-}
-
-/// The package as the last sync knew it, installed or in the catalog.
-fn known_item(id: &str) -> Result<CatalogItemState, CliError> {
-    cached_state()?
-        .items
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            CliError::not_found(format!(
-                "{id} is neither installed nor in the catalog saved at the last sync."
-            ))
-            .with_hint("Run `agent-plugins sync`, or check the name with `agent-plugins search`.")
-        })
 }

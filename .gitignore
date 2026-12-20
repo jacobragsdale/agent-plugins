@@ -8,8 +8,6 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
-dist-ssr
 *.local
 *.tsbuildinfo
 
@@ -30,11 +28,5 @@ dist-ssr
 server/releases/*
 !server/releases/manifest.json
 
-# Angular build cache
-.angular
-
 # Rust workspace build output
 /target
-
-# Local schemas left behind by the retired desktop build
-/src-tauri/gen/

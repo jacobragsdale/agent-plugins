@@ -2,13 +2,22 @@ import { themeChangeEvent, toast } from "@basis/ui";
 import { act, cleanup, render, screen, within } from "@basis/ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { ReactNode } from "react";
+import type { AnchorHTMLAttributes, ReactNode } from "react";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { to?: string }) => (
+    <a href={rest.to ?? "/"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 
 import { keys } from "#api/client.ts";
 import type { Me } from "#api/client.ts";
 import { DeviceReviewProvider, useReview } from "#components/device-review.tsx";
 import { QualityTierBadge } from "#components/package-card.tsx";
 import {
+  HowItWorks,
   InstallAction,
   SetupBanner,
   SetupDialog,
@@ -651,7 +660,7 @@ describe("external action tracker & bundle installs", () => {
 
   it("renders a structured Removes / Stays untouched layout for Uninstall Agent Plugins", () => {
     const device = {
-      device: "DESKTOP-QD3AGCK:windows",
+      device: "CONTOSO-PC:windows",
       version: "2.3.6",
       agents: ["cursor"],
       installed: ["official/sql-migration-review"],
@@ -722,5 +731,22 @@ describe("external action tracker & bundle installs", () => {
       });
       document.removeEventListener("keydown", listener);
     }
+  });
+
+  it("explains asking the connected agent in How it works and the post-connect dialog", () => {
+    render(<HowItWorks agents="Cursor" />);
+    act(() => screen.getByRole("button", { name: "How it works" }).click());
+    const howDialog = screen.getByRole("dialog");
+    expect(howDialog.textContent).toContain("Ask your agent");
+    expect(howDialog.textContent).toContain("ask Cursor to find plugins");
+    expect(howDialog.textContent).toContain("link you right back here to install in one click");
+    cleanup();
+
+    renderWithMe(
+      makeMe([]),
+      <SetupDialog initiallyOpen trigger={<button type="button">Connect</button>} />,
+    );
+    const postConnect = screen.getByRole("dialog");
+    expect(postConnect.textContent).toContain("ask Cursor in chat to find plugins or troubleshoot");
   });
 });

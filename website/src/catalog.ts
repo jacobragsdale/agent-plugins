@@ -219,12 +219,7 @@ export function matchingPackages(
     .sort((a, b) => {
       const byName = a.pkg.name.localeCompare(b.pkg.name);
       if (search.sort === "name") return byName;
-      if (search.sort === "newest") {
-        return (
-          (Date.parse(b.pkg.publishedAt ?? "") || 0) - (Date.parse(a.pkg.publishedAt ?? "") || 0) ||
-          byName
-        );
-      }
+      if (search.sort === "newest") return compareByNewest(a.pkg, b.pkg);
       if (tokens.length > 0 && b.score !== a.score) return b.score - a.score;
       return b.pkg.activeUsers - a.pkg.activeUsers || b.pkg.installs - a.pkg.installs || byName;
     })
@@ -241,7 +236,7 @@ function compareByNewest(a: CatalogPackage, b: CatalogPackage): number {
   return diff !== 0 ? diff : a.name.localeCompare(b.name);
 }
 
-export interface ResolvedCatalogResults {
+interface ResolvedCatalogResults {
   readonly results: readonly CatalogPackage[];
   readonly tabCounts: SearchCountsByKind;
   readonly reasonById: ReadonlyMap<string, string>;

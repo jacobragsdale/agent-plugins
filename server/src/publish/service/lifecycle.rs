@@ -432,20 +432,6 @@ pub async fn delete_package(
             pkg.name
         )));
     }
-    if !user.is_admin {
-        let open_report: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(SELECT 1 FROM "Reports" WHERE "PackageId" = $1 AND "ResolvedAt" IS NULL)"#,
-        )
-        .bind(pkg.id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if open_report {
-            return Err(Error::conflict(format!(
-                "Someone reported a problem with {} that the marketplace admins haven't closed yet, so it can't be deleted. Ask the admins to look at the report.",
-                pkg.name
-            )));
-        }
-    }
 
     let paths: Vec<String> = versions
         .iter()

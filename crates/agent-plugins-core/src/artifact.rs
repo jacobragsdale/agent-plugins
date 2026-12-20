@@ -28,18 +28,25 @@ pub struct DownloadedBytes {
     pub bytes: Vec<u8>,
     pub digest: String,
     pub validators: ArtifactValidators,
+    pub content_type: Option<String>,
 }
 
-/// Downloads the artifact. With `cached` validators the request is
-/// conditional, and `Ok(None)` means the server answered 304 Not Modified.
-pub fn download_artifact(
+/// Downloads the artifact, honoring an explicit request deadline (or the
+/// process-wide `--timeout` override when `timeout` is `None`). With `cached`
+/// validators the request is conditional, and `Ok(None)` means 304 Not Modified.
+pub fn download_artifact_with_timeout(
     url: &str,
     cached: Option<&ArtifactValidators>,
+    timeout: Option<Duration>,
 ) -> Result<Option<DownloadedBytes>, String> {
     let target = fetch_url(url)?;
     let client = client()?;
+    let effective_timeout = timeout.or_else(crate::marketplace::default_timeout_override);
     let response = crate::marketplace::send(&target, || {
         let mut request = client.get(&target);
+        if let Some(deadline) = effective_timeout {
+            request = request.timeout(deadline);
+        }
         if let Some(cached) = cached {
             if let Some(etag) = &cached.etag {
                 request = request.header(IF_NONE_MATCH, etag);
@@ -55,6 +62,7 @@ pub fn download_artifact(
     }
     let response = require_success(response, "Could not download the artifact")?;
     let validators = validators_from_headers(response.headers());
+    let content_type = header_text(response.headers().get(reqwest::header::CONTENT_TYPE));
     if let Some(length) = response.content_length() {
         if length > MAX_DOWNLOAD_BYTES {
             return Err("The artifact is larger than the 50 MB download limit.".to_string());
@@ -84,6 +92,7 @@ pub fn download_artifact(
         bytes,
         digest,
         validators,
+        content_type,
     }))
 }
 
@@ -489,7 +498,7 @@ mod tests {
         fs::write(tree.path().join("extra.txt"), "changed").expect("change");
         let second = zip_bytes(tree.path(), None);
         let (url, _, _) = serve_fixture(first.clone(), None, None);
-        let downloaded = download_artifact(&url, None)
+        let downloaded = download_artifact_with_timeout(&url, None, None)
             .expect("download")
             .expect("body");
         assert_eq!(downloaded.digest, sha256_hex(&first));
@@ -502,10 +511,13 @@ mod tests {
         let body = zip_bytes(tree.path(), None);
         let (url, counts, _) =
             serve_fixture(body, Some("\"abc\""), Some("Wed, 21 Oct 2015 07:28:00 GMT"));
-        let first = download_artifact(&url, None).expect("get").expect("body");
+        let first = download_artifact_with_timeout(&url, None, None)
+            .expect("get")
+            .expect("body");
         assert_eq!(first.validators.etag.as_deref(), Some("\"abc\""));
         assert_eq!(
-            download_artifact(&url, Some(&first.validators)).expect("conditional"),
+            download_artifact_with_timeout(&url, Some(&first.validators), None)
+                .expect("conditional"),
             None,
             "a matching If-None-Match is answered with 304"
         );
@@ -535,9 +547,10 @@ mod tests {
                 );
             }
         });
-        let downloaded = download_artifact(&format!("http://{address}/source.zip"), None)
-            .expect("retried")
-            .expect("body");
+        let downloaded =
+            download_artifact_with_timeout(&format!("http://{address}/source.zip"), None, None)
+                .expect("retried")
+                .expect("body");
         assert_eq!(downloaded.validators.etag.as_deref(), Some("\"v\""));
     }
 
@@ -546,7 +559,7 @@ mod tests {
         let closed = TcpListener::bind("127.0.0.1:0").expect("bind");
         let dead = format!("http://{}/gone.zip", closed.local_addr().expect("addr"));
         drop(closed);
-        let error = download_artifact(&dead, None).expect_err("refused");
+        let error = download_artifact_with_timeout(&dead, None, None).expect_err("refused");
         assert!(is_connect_failure(&error), "{error}");
         assert!(is_transient(&error));
         assert!(is_gone("Could not download the artifact (HTTP 404): x"));
@@ -586,15 +599,15 @@ mod tests {
                 });
             }
         });
-        download_artifact(&url, None).expect("first");
-        download_artifact(&url, None).expect("second");
+        download_artifact_with_timeout(&url, None, None).expect("first");
+        download_artifact_with_timeout(&url, None, None).expect("second");
         assert_eq!(
             *connections.lock().expect("lock"),
             1,
             "one pooled connection"
         );
         crate::marketplace::reset_http_clients();
-        download_artifact(&url, None).expect("after reset");
+        download_artifact_with_timeout(&url, None, None).expect("after reset");
         assert_eq!(*connections.lock().expect("lock"), 2, "a fresh client");
     }
 

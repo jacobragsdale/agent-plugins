@@ -1,6 +1,4 @@
 //! Local user discovery preferences stored in `state.db`:
-//! - Proactive suggestions (`mode: "nudge"` in `mcp-marketplace`) are gated
-//!   separately and default to off until the user opts in.
 //! - Declined packages persist across package updates so a dismissed result
 //!   stays hidden unless the user restores it.
 
@@ -13,8 +11,6 @@ pub const KV_NAME: &str = "discovery-preferences";
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiscoveryPreferences {
-    /// Whether proactive (`nudge`) marketplace suggestions are opted in.
-    pub proactive_suggestions: bool,
     /// Canonical `namespace/package` IDs declined by the user; kept across updates.
     pub declined_packages: BTreeSet<String>,
 }
@@ -26,10 +22,6 @@ impl DiscoveryPreferences {
 
     pub fn restore(&mut self, package_id: &str) -> bool {
         self.declined_packages.remove(package_id)
-    }
-
-    pub fn is_declined(&self, package_id: &str) -> bool {
-        self.declined_packages.contains(package_id)
     }
 
     pub fn declined_list(&self) -> Vec<String> {
@@ -57,19 +49,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preferences_default_to_explicit_only_and_persist_declines() {
+    fn preferences_persist_declines_and_ignore_legacy_fields() {
         let root = tempfile::tempdir().expect("root");
         let paths = crate::state::tests::test_paths(root.path());
         let mut prefs = read(&paths).expect("default");
-        assert!(!prefs.proactive_suggestions);
         assert!(prefs.declined_packages.is_empty());
 
         assert!(prefs.decline("operations/overnight"));
-        prefs.proactive_suggestions = true;
         write(&paths, &prefs).expect("write");
 
         let loaded = read(&paths).expect("read");
-        assert!(loaded.proactive_suggestions);
-        assert!(loaded.is_declined("operations/overnight"));
+        assert!(loaded.declined_packages.contains("operations/overnight"));
+
+        let legacy: DiscoveryPreferences = serde_json::from_str(
+            r#"{"proactiveSuggestions":true,"declinedPackages":["operations/overnight"]}"#,
+        )
+        .expect("legacy");
+        assert!(legacy.declined_packages.contains("operations/overnight"));
     }
 }

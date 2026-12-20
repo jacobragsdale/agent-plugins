@@ -30,11 +30,7 @@ fn run(mut args: Vec<std::ffi::OsString>) -> i32 {
         args.push("setup".into());
     }
     // Older Windows registrations pass the URL directly.
-    if args.len() == 2
-        && args[1]
-            .to_str()
-            .is_some_and(agent_plugins_core::deep_link::looks_like_link)
-    {
+    if args.len() == 2 && args[1].to_str().is_some_and(looks_like_link) {
         args.insert(1, "handle-link".into());
     }
     let cli = match Cli::try_parse_from(&args) {
@@ -43,9 +39,6 @@ fn run(mut args: Vec<std::ffi::OsString>) -> i32 {
     };
     // MCP stdio servers speak JSON-RPC on stdout to the AI app that started them,
     // so nothing else may print there.
-    if let Command::McpMarketplace = &cli.command {
-        return commands::mcp_marketplace::run();
-    }
     if let Command::McpBridge(bridge) = &cli.command {
         return agent_plugins_core::mcp_bridge::run_installed(&bridge.server, &bridge.app);
     }
@@ -55,6 +48,12 @@ fn run(mut args: Vec<std::ffi::OsString>) -> i32 {
     let result = commands::dispatch(cli.command, &session);
     agent_plugins_core::marketplace::flush_events();
     output::finish(result, json, &cli.fields)
+}
+
+fn looks_like_link(arg: &str) -> bool {
+    const PREFIX: &str = "agent-plugins:";
+    arg.get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
 }
 
 /// `--json` appears before any `--`, so a usage error gets the envelope too.
@@ -158,7 +157,7 @@ mod tests {
         assert!(wants_json(&args(&["agent-plugins", "install", "--json"])));
         assert!(!wants_json(&args(&[
             "agent-plugins",
-            "feedback",
+            "show",
             "a/b",
             "--",
             "--json"

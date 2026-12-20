@@ -15,6 +15,22 @@ pub fn remove(dir: &Path) -> Result<bool, String> {
     change(|path| super::path_list::remove(path, dir))
 }
 
+/// True when `dir` is already listed in the saved user PATH (Windows only).
+pub fn contains(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        super::windows::user_env("PATH")
+            .ok()
+            .flatten()
+            .is_some_and(|current| super::path_list::prepend(&current, dir).is_none())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
 #[cfg(windows)]
 fn change(edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, String> {
     let current = super::windows::user_env("PATH")?.unwrap_or_default();

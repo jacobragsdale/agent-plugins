@@ -41,8 +41,6 @@ struct PackageRow {
     official_override: bool,
     source_binding_id: Option<i32>,
     detached_at: Option<DateTime<Utc>>,
-    #[allow(dead_code)]
-    detached_from_repo_url: Option<String>,
     listing_revision: i32,
     listing_digest: Option<String>,
     listing_json: Option<sqlx::types::Json<Value>>,
@@ -84,7 +82,7 @@ macro_rules! package_cols {
     () => {
         r#""Id", "Namespace", "PackageId", "Name", "Description", "Tags",
     "CreatedAt", "RevokedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride",
-    "SourceBindingId", "DetachedAt", "DetachedFromRepoUrl",
+    "SourceBindingId", "DetachedAt",
     "ListingRevision", "ListingDigest", "ListingJson", "ContentDigest""#
     };
 }
@@ -359,7 +357,7 @@ pub async fn dry_run_package(
                 namespace: input.namespace.clone(),
                 package_id: Some(input.package_id.clone()),
                 binding_id: None,
-                target_visibility: input.visibility.map(|v| v.as_db_str().to_string()),
+                target_visibility: input.visibility.map(|v| v.as_db().to_string()),
                 archive_digest,
                 content_digest: Some(checked.content_digest),
                 listing_digest: Some(checked.listing_digest),
@@ -395,16 +393,11 @@ async fn describe_effective_readers(
     let mut rules = crate::access::load_rules(&state.db).await?;
     if let Some(vis) = requested_visibility {
         let target = format!("{ns}/{package_id}");
-        let mapped = match vis {
-            crate::publish::model::Visibility::Inherit => crate::access::Visibility::Inherit,
-            crate::publish::model::Visibility::Public => crate::access::Visibility::Public,
-            crate::publish::model::Visibility::Private => crate::access::Visibility::Private,
-        };
         rules
             .entry(target)
-            .and_modify(|r| r.visibility = mapped)
+            .and_modify(|r| r.visibility = vis)
             .or_insert(crate::access::Rule {
-                visibility: mapped,
+                visibility: vis,
                 user_ids: Vec::new(),
                 teams: Vec::new(),
                 groups: Vec::new(),

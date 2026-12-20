@@ -175,21 +175,60 @@ impl TargetSpec {
         })
     }
 
-    /// Render the built-in marketplace MCP helper (`agent-plugins mcp-marketplace`)
-    /// through the same dialect and paths used for installed servers.
-    pub fn marketplace_entries(
+    /// The folder this target reads skills from, when it reads them from disk.
+    pub fn skill_root(self, paths: &SystemPaths) -> Option<PathBuf> {
+        let home = &paths.home;
+        match self.skill {
+            SkillProjection::NativeClaude => Some(home.join(".claude").join("skills")),
+            SkillProjection::SharedAgents => Some(home.join(".agents").join("skills")),
+            SkillProjection::ClaudeAccountUpload => None,
+        }
+    }
+
+    /// Config locations where older versions wrote the retired
+    /// `agent-plugins-marketplace` MCP entry.
+    pub fn legacy_marketplace_mcp_locations(
         self,
         paths: &SystemPaths,
-        executable: &Path,
-    ) -> Result<Vec<McpEntry>, String> {
-        let server = McpServer::Stdio {
-            command: executable.display().to_string(),
-            args: vec!["mcp-marketplace".to_string()],
-            env: BTreeMap::new(),
-            cwd: None,
-            env_metadata: BTreeMap::new(),
-        };
-        self.mcp_entries(&server, paths, "")
+    ) -> Vec<(PathBuf, StructuredFormat, &'static str)> {
+        let home = &paths.home;
+        match self.mcp {
+            McpMapping::ClaudeCode => vec![(
+                home.join(".claude.json"),
+                StructuredFormat::Json,
+                "mcpServers",
+            )],
+            McpMapping::Cursor => vec![(
+                home.join(".cursor").join("mcp.json"),
+                StructuredFormat::Json,
+                "mcpServers",
+            )],
+            McpMapping::GithubCopilot => {
+                let mut entries = vec![(
+                    home.join(".copilot").join("mcp-config.json"),
+                    StructuredFormat::Json,
+                    "mcpServers",
+                )];
+                for user in vscode_user_dirs(paths) {
+                    entries.push((user.join("mcp.json"), StructuredFormat::Jsonc, "servers"));
+                }
+                entries
+            }
+            McpMapping::CodexToml { relative } => {
+                vec![(home.join(relative), StructuredFormat::Toml, "mcp_servers")]
+            }
+            McpMapping::OpenCode => vec![(
+                home.join(".config").join("opencode").join("opencode.jsonc"),
+                StructuredFormat::Jsonc,
+                "mcp",
+            )],
+            McpMapping::ClaudeDesktop => vec![(
+                claude_desktop_config_path(paths),
+                StructuredFormat::Json,
+                "mcpServers",
+            )],
+            McpMapping::Unsupported(_) => Vec::new(),
+        }
     }
 
     /// Where and how this target keeps `server`, or the plain reason it
@@ -263,32 +302,32 @@ impl TargetSpec {
                 "mcp",
                 opencode_mcp_value(server),
             )]),
-            McpMapping::ClaudeDesktop => {
-                // The MSIX build reads a virtualized copy under its package
-                // folder, which exists once the app has been launched. The
-                // roaming path serves the older installer and macOS.
-                let package = paths.local_data.join("Packages").join(CLAUDE_DESKTOP_MSIX);
-                let document = if package.is_dir() {
-                    package
-                        .join("LocalCache")
-                        .join("Roaming")
-                        .join("Claude")
-                        .join("claude_desktop_config.json")
-                } else {
-                    paths
-                        .config
-                        .join("Claude")
-                        .join("claude_desktop_config.json")
-                };
-                Ok(vec![(
-                    document,
-                    StructuredFormat::Json,
-                    "mcpServers",
-                    json_server(server, EnvSyntax::Dollar, None),
-                )])
-            }
+            McpMapping::ClaudeDesktop => Ok(vec![(
+                claude_desktop_config_path(paths),
+                StructuredFormat::Json,
+                "mcpServers",
+                json_server(server, EnvSyntax::Dollar, None),
+            )]),
             McpMapping::Unsupported(reason) => Err(reason.to_string()),
         }
+    }
+}
+
+/// The MSIX build of Claude Desktop reads a virtualized copy under its package
+/// folder once launched; the roaming path serves the older installer and macOS.
+fn claude_desktop_config_path(paths: &SystemPaths) -> PathBuf {
+    let package = paths.local_data.join("Packages").join(CLAUDE_DESKTOP_MSIX);
+    if package.is_dir() {
+        package
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    } else {
+        paths
+            .config
+            .join("Claude")
+            .join("claude_desktop_config.json")
     }
 }
 
@@ -710,12 +749,7 @@ pub fn skill_display_root(target_id: TargetId) -> &'static str {
 
 /// The folder `target_id` reads skills from, when it reads them from disk.
 pub fn skill_root(target_id: TargetId, paths: &SystemPaths) -> Option<PathBuf> {
-    let home = &paths.home;
-    match adapter(target_id).skill {
-        SkillProjection::NativeClaude => Some(home.join(".claude").join("skills")),
-        SkillProjection::SharedAgents => Some(home.join(".agents").join("skills")),
-        SkillProjection::ClaudeAccountUpload => None,
-    }
+    adapter(target_id).skill_root(paths)
 }
 
 pub fn managed_skill_roots(paths: &SystemPaths) -> Vec<PathBuf> {

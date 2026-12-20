@@ -5,7 +5,7 @@ use crate::fs_retry;
 use crate::install::OperationOutcome;
 use crate::ledger::{
     self, BindingRecord, InstallationLedger, InstallationRecord, OwnedPathKind, OwnedResource,
-    OwnedStructuredEntry, ResourceRecord,
+    ResourceRecord,
 };
 use crate::managed_documents;
 use crate::package::{InstallScope, PackageSnapshot};
@@ -26,13 +26,12 @@ pub const ALREADY_INSTALLED: &str = "is already installed.";
 mod matching;
 mod stage;
 
-use activate::{commit, persist_reset_ledger};
+use activate::commit;
 use journal::{
     cleanup_staging, read_ledger_raw, recover_unless_busy, JournalMutation, TransactionJournal,
     JOURNAL_FILE,
 };
-use matching::plan_matches_ledger;
-use stage::{identical_to_desired, mutation_backup, stage_changes, StageRequest};
+use stage::{identical_to_desired, stage_changes, StageRequest};
 
 pub use journal::recover;
 pub use matching::{installation_state, plan_satisfied, resource_state, ContentState};
@@ -462,7 +461,7 @@ pub fn install_components(
             && record.origin == package.origin
             && already_selected
             && !stale_bindings
-            && plan_matches_ledger(&ledger_state, &plan)?
+            && plan_satisfied(&ledger_state, &plan)?
         {
             return Err(format!("{} {ALREADY_INSTALLED}", item.id));
         }
@@ -693,129 +692,6 @@ pub fn install_batch(
             .collect(),
         warnings,
     })
-}
-
-/// Removes everything Agent Plugins installed. Reset is also the way out of
-/// a damaged or newer ledger, so without a usable one it removes what the
-/// ledger names and leaves the rest to the state wipe.
-pub fn reset_app(paths: &SystemPaths) -> Result<OperationOutcome, String> {
-    let _lock = TransactionLock::acquire(paths)?;
-    // An undo still pending holds the person's originals beside their files;
-    // wiping its journal would leave them hidden there for good.
-    recover(paths)?;
-    let usable = read_ledger(paths);
-    if !usable.as_ref().is_ok_and(|ledger| !ledger.read_only) {
-        let resources = usable
-            .map(|ledger| ledger.resources.into_values().collect::<Vec<_>>())
-            .unwrap_or_default();
-        return Ok(OperationOutcome {
-            backup_paths: best_effort_remove(paths, &resources),
-            ..OperationOutcome::default()
-        });
-    }
-    let installed = read_ledger(paths)?
-        .items
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-    let (_, mut backup_paths) = force_detach_installations(paths, &installed, "app-reset")?;
-    backup_paths.sort();
-    backup_paths.dedup();
-    Ok(OperationOutcome {
-        backup_paths,
-        ..OperationOutcome::default()
-    })
-}
-
-fn force_detach_installations(
-    paths: &SystemPaths,
-    installation_ids: &[String],
-    label: &str,
-) -> Result<(InstallationLedger, Vec<String>), String> {
-    let mut next = read_ledger_raw(paths)?;
-    let mut removed = Vec::new();
-    for installation_id in installation_ids {
-        removed.extend(detach_installation(&mut next, installation_id));
-    }
-    let mut backup_paths = Vec::new();
-    if !removed.is_empty() {
-        match commit_forced_removal(paths, &mut next, &removed, label) {
-            Ok(backups) => backup_paths.extend(backups),
-            Err(_) => {
-                persist_reset_ledger(paths, &mut next, label)?;
-                backup_paths.extend(best_effort_remove(paths, &removed));
-            }
-        }
-    }
-    Ok((next, backup_paths))
-}
-
-fn commit_forced_removal(
-    paths: &SystemPaths,
-    next: &mut InstallationLedger,
-    removed: &[ResourceRecord],
-    label: &str,
-) -> Result<Vec<String>, String> {
-    let transaction_id = transaction_id(label);
-    let (journal, _, backup_paths) = stage_changes(&StageRequest {
-        paths,
-        transaction_id: &transaction_id,
-        plan: &OperationPlan::default(),
-        removed,
-        remaining_ledger: next,
-        replace_unmanaged: false,
-        force_modified: true,
-    })?;
-    next.last_transaction_id = Some(transaction_id);
-    commit(paths, &journal, next)?;
-    Ok(backup_paths
-        .into_iter()
-        .map(|path| path.display().to_string())
-        .collect())
-}
-
-fn best_effort_remove(paths: &SystemPaths, removed: &[ResourceRecord]) -> Vec<String> {
-    let mut backup_paths = Vec::new();
-    for resource in removed {
-        match &resource.owned {
-            OwnedResource::Path(owned) => {
-                if let Some(backup) = best_effort_remove_path(paths, Path::new(&owned.path)) {
-                    backup_paths.push(backup);
-                }
-            }
-            OwnedResource::StructuredEntry(owned) => {
-                let _ = strip_structured_entry(Path::new(&owned.document_path), owned);
-            }
-        }
-    }
-    backup_paths
-}
-
-fn best_effort_remove_path(paths: &SystemPaths, target: &Path) -> Option<String> {
-    if !path_entry_exists(target) {
-        return None;
-    }
-    if let Ok(backup) = mutation_backup(paths, target, true) {
-        if fs_retry::rename(target, &backup).is_ok() {
-            return Some(backup.display().to_string());
-        }
-    }
-    let _ = remove_any(target);
-    None
-}
-
-fn strip_structured_entry(path: &Path, owned: &OwnedStructuredEntry) -> Result<(), String> {
-    let original = managed_documents::read_or_empty(path, owned.format)?;
-    let updated = managed_documents::remove_entries(
-        &original,
-        owned.format,
-        std::slice::from_ref(&owned.key_path),
-    )?;
-    if updated != original {
-        fs_retry::replace_file(path, &updated)
-            .map_err(|error| format!("Could not update {}: {error}", path.display()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1739,7 +1615,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn reset_finishes_a_pending_undo_or_refuses() {
+    fn recovery_keeps_pending_undo_journal_when_rollback_cannot_run() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
@@ -1768,7 +1644,7 @@ mod tests {
 
         // The folder can't change yet, so the undo can't run.
         fs::set_permissions(&skills, fs::Permissions::from_mode(0o555)).expect("read-only");
-        let refused = reset_app(&paths);
+        let refused = recover(&paths);
         fs::set_permissions(&skills, fs::Permissions::from_mode(0o755)).expect("writable");
         assert!(refused.expect_err("refused").contains(UNDO_PENDING));
         assert!(
@@ -1776,7 +1652,7 @@ mod tests {
             "the undo is still owed"
         );
 
-        reset_app(&paths).expect("reset");
+        recover(&paths).expect("recover");
         assert_eq!(fs::read_to_string(&target).expect("target"), "original");
         assert!(!backup.exists());
         assert!(!paths.app_data().join(JOURNAL_FILE).exists());
@@ -1896,28 +1772,6 @@ mod tests {
         assert!(paths.home.join(".agents/skills/acme-old").is_dir());
         assert!(!paths.home.join(".agents/skills/acme-new").exists());
         assert_eq!(read_ledger(&paths).expect("ledger").items.len(), 1);
-    }
-
-    #[test]
-    fn app_reset_uninstalls_installs_even_when_the_source_is_no_longer_configured() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
-            .expect("enable");
-        let (snapshot, item) = fixture(root.path());
-        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
-        reset_app(&paths).expect("reset");
-        assert!(!paths.home.join(".agents/skills/acme-review").exists());
-        assert!(read_ledger(&paths).expect("ledger").items.is_empty());
-    }
-
-    #[test]
-    fn app_reset_is_a_noop_when_nothing_is_installed() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        let outcome = reset_app(&paths).expect("reset");
-        assert!(outcome.backup_paths.is_empty());
-        assert!(read_ledger(&paths).expect("ledger").items.is_empty());
     }
 
     #[test]

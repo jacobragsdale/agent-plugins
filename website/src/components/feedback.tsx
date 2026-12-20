@@ -60,6 +60,13 @@ export function RefreshButton({
   );
 }
 
+export function notifyError(err: unknown, fallback: string): void {
+  toast.add({
+    title: err instanceof Error ? err.message : fallback,
+    type: "destructive",
+  });
+}
+
 export async function confirmRemoval(
   question: string,
   run: () => Promise<unknown>,
@@ -70,9 +77,6 @@ export async function confirmRemoval(
     await run();
     toast.add({ title: success, type: "success" });
   } catch (error) {
-    toast.add({
-      title: error instanceof Error ? error.message : "Couldn't save the change. Try again.",
-      type: "destructive",
-    });
+    notifyError(error, "Couldn't save the change. Try again.");
   }
 }

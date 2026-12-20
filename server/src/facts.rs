@@ -121,12 +121,8 @@ pub struct SkillFacts {
     pub negative_examples: Option<Vec<String>>,
     #[serde(default)]
     pub depends_on_mcp: Option<Vec<String>>,
-    #[serde(default)]
-    pub fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<agent_plugins_package::listing::NormalizedListing>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<agent_plugins_package::listing::ComponentReviewFacts>,
 }
 
 fn null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>

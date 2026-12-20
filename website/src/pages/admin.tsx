@@ -41,7 +41,6 @@ import {
   useAdminAudit,
   useAdminOverview,
   useAdminPackages,
-  useAdminRevokePackage,
   useAdminReviews,
   useAdminTaxonomy,
   useAdminTeams,
@@ -49,21 +48,15 @@ import {
   useDeleteTaxonomySystem,
   useMe,
   usePromoteOfficial,
+  useRevokePackage,
   useUpsertTaxonomySystem,
   useVerifyTeam,
 } from "#api/client.ts";
 import type { AdminPackageRow, AdminTeamRow, PublicReview, QualityTier } from "#api/client.ts";
+import { formatAgentName } from "#agent-choices.ts";
 import { QualityTierBadge } from "#components/package-card.tsx";
-import { formatAgentName } from "#components/setup-banner.tsx";
 
-import { RefreshButton, confirmRemoval } from "#components/feedback.tsx";
-
-function notifyError(err: unknown, fallback: string): void {
-  toast.add({
-    title: err instanceof Error ? err.message : fallback,
-    type: "destructive",
-  });
-}
+import { RefreshButton, confirmRemoval, notifyError } from "#components/feedback.tsx";
 
 function asQualityTier(value: string): QualityTier {
   if (value === "official" || value === "team" || value === "community") return value;
@@ -186,7 +179,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
 
         {review.mcpServers.length > 0 && (
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h3 className="text-xs font-semibold uppercase text-muted-foreground">
               MCP servers ({review.mcpServers.length})
             </h3>
             <div className="space-y-2">
@@ -263,7 +256,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
 
 function GovernanceRow({ row }: { readonly row: AdminPackageRow }): ReactElement {
   const promote = usePromoteOfficial();
-  const revoke = useAdminRevokePackage();
+  const revoke = useRevokePackage(row.namespace, row.packageId);
   const nativeOfficial = row.namespace === "official" && !row.officialOverride;
 
   async function toggleOfficial() {
@@ -288,7 +281,7 @@ function GovernanceRow({ row }: { readonly row: AdminPackageRow }): ReactElement
       return;
     const doneMessage = next ? `Revoked ${row.name}.` : `Restored ${row.name}.`;
     try {
-      await revoke.mutateAsync({ ns: row.namespace, pkg: row.packageId, revoke: next });
+      await revoke.mutateAsync(next);
       toast.add({ title: doneMessage, type: "success" });
     } catch (err) {
       notifyError(err, "Could not update revocation status.");
@@ -309,7 +302,7 @@ function GovernanceRow({ row }: { readonly row: AdminPackageRow }): ReactElement
           <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
             <span>{row.id}</span>
             <span>·</span>
-            <span>{row.kind === "mcp" ? "MCP" : "Skill"}</span>
+            <span>{row.kind === "mcp" ? "MCP" : row.kind === "mixed" ? "Mixed" : "Skill"}</span>
           </div>
         </div>
       </TableCell>

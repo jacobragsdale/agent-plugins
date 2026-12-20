@@ -26,18 +26,36 @@ impl BridgePolicy {
     /// is authoritative, so a user variable cannot widen it. Otherwise
     /// [`ALLOWED_AUTH_DOMAINS_ENV`].
     pub fn from_system() -> Self {
+        Self::from_system_with_source().0
+    }
+
+    /// Same as [`Self::from_system`], also reporting where the list came from
+    /// (`"policy"`, `"env"`, or `"unset"`).
+    pub fn from_system_with_source() -> (Self, &'static str) {
         #[cfg(windows)]
         {
             if let Some(allowed_auth_domains) = machine_policy() {
-                return Self {
-                    allowed_auth_domains,
-                };
+                return (
+                    Self {
+                        allowed_auth_domains,
+                    },
+                    "policy",
+                );
             }
         }
-        Self {
-            allowed_auth_domains: std::env::var(ALLOWED_AUTH_DOMAINS_ENV)
-                .map(|value| parse_domain_list(&value))
-                .unwrap_or_default(),
+        match std::env::var(ALLOWED_AUTH_DOMAINS_ENV) {
+            Ok(value) if !value.trim().is_empty() => (
+                Self {
+                    allowed_auth_domains: parse_domain_list(&value),
+                },
+                "env",
+            ),
+            _ => (
+                Self {
+                    allowed_auth_domains: Vec::new(),
+                },
+                "unset",
+            ),
         }
     }
 

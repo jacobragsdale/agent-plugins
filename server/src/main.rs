@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .trim_end_matches('/')
         .replace("*:", "0.0.0.0:");
     let app = AppState::new(config).await?;
-    if let Err(error) = agent_plugins_server::seed::seed_if_empty(&app).await {
+    if let Err(error) = agent_plugins_server::seed_if_empty(&app).await {
         tracing::warn!(?error, "Could not seed development data");
     }
     let listener = tokio::net::TcpListener::bind(address).await?;

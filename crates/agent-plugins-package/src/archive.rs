@@ -5,15 +5,6 @@ use std::io::{self, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 const MAX_ARCHIVE_ENTRIES: usize = 2 * MAX_SOURCE_FILES;
 
-/// Publishing accepts only ZIP files. Preserve a bare skills/ or mcp/ package tree.
-pub fn extract(bytes: &[u8], destination: &Path) -> Result<(), String> {
-    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
-    extract_zip(bytes, destination)?;
-    if !destination.join("skills").exists() && !destination.join("mcp").exists() {
-        unwrap_single_directory(destination)?;
-    }
-    validate_catalog_tree(destination)
-}
 pub fn extract_source_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
     if looks_like_json(bytes) {
         return Err("This download is a JSON document, not a package archive.".to_string());

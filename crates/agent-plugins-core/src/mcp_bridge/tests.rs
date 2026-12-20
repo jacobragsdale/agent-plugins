@@ -1131,7 +1131,6 @@ async fn the_connection_test_reports_the_server_and_its_tools() {
             http_status: Some(200),
             error_kind: None,
             missing_env: Vec::new(),
-            missing_runtime: None,
             server_name: Some("mock-warehouse".to_string()),
             tool_count: Some(2),
             message: "Connected to mock-warehouse: 2 tools.".to_string(),

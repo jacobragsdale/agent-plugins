@@ -8,13 +8,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use super::{
-    account_username, effective, load_rules, split, valid_namespace, PersonView, Rule, TeamRef,
-    View, Visibility, MAX_ENTRY_LENGTH, OFFICIAL_NAMESPACE,
+    account_username, effective, load_rules, split, valid_namespace, Rule, View, Visibility,
+    MAX_ENTRY_LENGTH, OFFICIAL_NAMESPACE,
 };
 use crate::auth::{self, canonical, Team};
 use crate::{db, AppState, Error, Identity, Result};
 
-const MAX_DIRECTORY_RESULTS: i64 = 10;
 const MAX_GROUPS: usize = 50;
 
 #[derive(Serialize)]
@@ -78,13 +77,6 @@ pub(super) struct TeamSummary {
     verified: bool,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct DirectoryView {
-    people: Vec<PersonView>,
-    teams: Vec<TeamRef>,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct CreateTeamRequest {
@@ -137,12 +129,8 @@ pub(super) struct SubjectQuery {
     subject: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(super) struct DirectoryQuery {
-    q: Option<String>,
-}
-
+#[derive(sqlx::FromRow)]
+#[sqlx(rename_all = "PascalCase")]
 struct TeamRow {
     display_name: String,
     starter_kit_namespace: Option<String>,
@@ -830,73 +818,6 @@ pub(super) async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/v2/directory?q=...`
-pub(super) async fn directory(
-    State(state): State<AppState>,
-    Extension(user): Extension<Identity>,
-    Query(query): Query<DirectoryQuery>,
-) -> Result<Json<DirectoryView>> {
-    let text = query.q.as_deref().unwrap_or("").trim();
-    if text.is_empty() {
-        return Ok(Json(DirectoryView {
-            people: Vec::new(),
-            teams: Vec::new(),
-        }));
-    }
-
-    let escaped = text
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    let pattern = format!("%{escaped}%");
-
-    let people_rows: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT "Account", "DisplayName"
-           FROM "Users"
-           WHERE "LastSeenAt" IS NOT NULL
-             AND ("Account" ILIKE $1 ESCAPE '\' OR "DisplayName" ILIKE $1 ESCAPE '\')
-           ORDER BY "DisplayName"
-           LIMIT $2"#,
-    )
-    .bind(&pattern)
-    .bind(MAX_DIRECTORY_RESULTS)
-    .fetch_all(&state.db)
-    .await?;
-
-    let people = people_rows
-        .into_iter()
-        .map(|(account, display_name)| PersonView {
-            account,
-            display_name,
-        })
-        .collect();
-
-    let team_rows: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT p."Namespace", p."DisplayName"
-           FROM "Publishers" p
-           WHERE p."Kind" = 'Team'
-             AND EXISTS (SELECT 1 FROM "TeamMembers" m WHERE m."Namespace" = p."Namespace")
-             AND (p."Namespace" ILIKE $1 ESCAPE '\' OR p."DisplayName" ILIKE $1 ESCAPE '\')
-           ORDER BY p."Namespace""#,
-    )
-    .bind(&pattern)
-    .fetch_all(&state.db)
-    .await?;
-
-    let view = View::load(&state, &user).await?;
-    let teams = team_rows
-        .into_iter()
-        .filter(|(ns, _)| view.can_see(ns, None))
-        .take(MAX_DIRECTORY_RESULTS as usize)
-        .map(|(namespace, display_name)| TeamRef {
-            namespace,
-            display_name,
-        })
-        .collect();
-
-    Ok(Json(DirectoryView { people, teams }))
-}
-
 async fn load_team_view(state: &AppState, user: &Identity, ns: &str) -> Result<TeamView> {
     let team = find_team(&state.db, ns).await?;
     let member_rows: Vec<(String, String, String, DateTime<Utc>)> = sqlx::query_as(
@@ -994,25 +915,10 @@ async fn load_team_view(state: &AppState, user: &Identity, ns: &str) -> Result<T
 }
 
 async fn find_team(db: &PgPool, ns: &str) -> Result<TeamRow> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        display_name: String,
-        starter_kit_namespace: Option<String>,
-        starter_kit_bundle_id: Option<String>,
-        admin_verified_at: Option<DateTime<Utc>>,
-        admin_verified_by: Option<String>,
-        admin_verification_note: Option<String>,
-        admin_verification_expires_at: Option<DateTime<Utc>>,
-    }
-
-    let row: Option<Row> = sqlx::query_as(
-        r#"SELECT "DisplayName" AS display_name,
-                  "StarterKitNamespace" AS starter_kit_namespace,
-                  "StarterKitBundleId" AS starter_kit_bundle_id,
-                  "AdminVerifiedAt" AS admin_verified_at,
-                  "AdminVerifiedBy" AS admin_verified_by,
-                  "AdminVerificationNote" AS admin_verification_note,
-                  "AdminVerificationExpiresAt" AS admin_verification_expires_at
+    let row: Option<TeamRow> = sqlx::query_as(
+        r#"SELECT "DisplayName", "StarterKitNamespace", "StarterKitBundleId",
+                  "AdminVerifiedAt", "AdminVerifiedBy", "AdminVerificationNote",
+                  "AdminVerificationExpiresAt"
            FROM "Publishers"
            WHERE "Namespace" = $1 AND "Kind" = 'Team'"#,
     )
@@ -1020,16 +926,7 @@ async fn find_team(db: &PgPool, ns: &str) -> Result<TeamRow> {
     .fetch_optional(db)
     .await?;
 
-    row.map(|r| TeamRow {
-        display_name: r.display_name,
-        starter_kit_namespace: r.starter_kit_namespace,
-        starter_kit_bundle_id: r.starter_kit_bundle_id,
-        admin_verified_at: r.admin_verified_at,
-        admin_verified_by: r.admin_verified_by,
-        admin_verification_note: r.admin_verification_note,
-        admin_verification_expires_at: r.admin_verification_expires_at,
-    })
-    .ok_or_else(|| Error::not_found(&format!("The team {ns}")))
+    row.ok_or_else(|| Error::not_found(&format!("The team {ns}")))
 }
 
 async fn owned_team(db: &PgPool, user: &Identity, ns: &str) -> Result<TeamRow> {

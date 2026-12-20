@@ -44,16 +44,6 @@ pub fn cli_executable() -> Option<PathBuf> {
     cli_executable_from(std::env::current_exe().ok(), installed)
 }
 
-pub fn cli_executable_for(paths: &SystemPaths) -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(PathBuf::from("/opt/agent-plugins/agent-plugins"));
-    }
-    cli_executable_from(
-        std::env::current_exe().ok(),
-        Some(paths.helper_executable()),
-    )
-}
-
 #[derive(Clone, Debug)]
 pub struct SystemPaths {
     pub home: PathBuf,

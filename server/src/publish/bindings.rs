@@ -329,7 +329,7 @@ async fn create(
     .bind(&protected_ref)
     .bind(&source_root)
     .bind(&pipeline_subject)
-    .bind(default_vis.as_db_str())
+    .bind(default_vis.as_db())
     .bind(&user.account)
     .fetch_one(&mut *tx)
     .await?;

@@ -7,37 +7,14 @@ use crate::ledger::{InstallationLedger, InstallationRecord};
 use crate::package::PackageSnapshot;
 use crate::paths::SystemPaths;
 use crate::resource::{
-    stable_id, BindingPlan, CompatibilityReport, DesiredPath, DesiredResource, OperationPlan,
-    PathMaterialization,
+    normalized_path, stable_id, BindingPlan, CompatibilityReport, DesiredPath, DesiredResource,
+    OperationPlan, PathMaterialization,
 };
-use serde::Serialize;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const REDETECT_INTERVAL: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourcePreview {
-    pub id: String,
-    pub kind: String,
-    pub identity: String,
-    pub consumers: Vec<String>,
-    pub shared: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallPreview {
-    pub installation_id: String,
-    pub compatibility: Vec<CompatibilityReport>,
-    pub resources: Vec<ResourcePreview>,
-    pub warnings: Vec<String>,
-    pub trust_tier: u8,
-    pub requires_approval: bool,
-    pub risk_details: Vec<String>,
-}
 
 /// Plans `package` for every enabled app. Only global (per-person) installs
 /// are planned today.
@@ -241,10 +218,10 @@ fn validate_document_identity_collisions(plan: &OperationPlan) -> Result<(), Str
     for resource in plan.resources.values() {
         match &resource.desired {
             DesiredResource::Path(path) => {
-                path_resources.insert(normalize(&path.path));
+                path_resources.insert(normalized_path(&path.path));
             }
             DesiredResource::StructuredEntry(entry) => {
-                documents.insert(normalize(&entry.document_path));
+                documents.insert(normalized_path(&entry.document_path));
             }
         }
     }
@@ -300,27 +277,11 @@ pub fn preflight_installed_conflicts(
     Ok(())
 }
 
-/// Trust tier of a set of components: 3 runs an MCP server, 2 adds a skill.
-fn trust_tier(components: &[&crate::catalog::CatalogComponent]) -> u8 {
-    if components
+/// Whether installing these components needs explicit MCP approval.
+pub fn requires_approval(components: &[&crate::catalog::CatalogComponent]) -> bool {
+    components
         .iter()
         .any(|component| component.kind == CatalogComponentKind::McpServer)
-    {
-        3
-    } else if components
-        .iter()
-        .any(|component| component.kind == CatalogComponentKind::Skill)
-    {
-        2
-    } else {
-        1
-    }
-}
-
-/// Whether installing these components needs the explicit Tier 3 approval.
-/// The app asks before it installs; the CLI takes `--approve-mcp`.
-pub fn requires_approval(components: &[&crate::catalog::CatalogComponent]) -> bool {
-    trust_tier(components) >= 3
 }
 
 /// Whether every MCP entry the plan writes for `component_id` (every
@@ -352,6 +313,21 @@ pub fn mcp_entries_owned(
     })
 }
 
+fn planned_components<'a>(
+    item: &'a CatalogItem,
+    plan: &OperationPlan,
+) -> Vec<&'a crate::catalog::CatalogComponent> {
+    let planned_ids = plan
+        .compatibility
+        .iter()
+        .map(|entry| entry.component_id.as_str())
+        .collect::<BTreeSet<_>>();
+    item.components
+        .iter()
+        .filter(|component| planned_ids.contains(component.id.as_str()))
+        .collect()
+}
+
 /// Whether going ahead with `plan` needs the person's MCP approval: it writes
 /// an MCP server that is new, or changed since they approved it. An update
 /// that leaves every server as it was goes ahead like any other.
@@ -360,51 +336,20 @@ pub fn needs_approval(
     plan: &OperationPlan,
     ledger: &InstallationLedger,
 ) -> bool {
-    preview(item, plan).requires_approval && !mcp_entries_owned(plan, ledger, None)
+    requires_approval(&planned_components(item, plan)) && !mcp_entries_owned(plan, ledger, None)
 }
 
-pub fn preview(item: &CatalogItem, plan: &OperationPlan) -> InstallPreview {
-    let planned_ids = plan
-        .compatibility
-        .iter()
-        .map(|entry| entry.component_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let components = item
-        .components
-        .iter()
-        .filter(|component| planned_ids.contains(component.id.as_str()))
-        .collect::<Vec<_>>();
-    let trust_tier = trust_tier(&components);
-    let mut risk_details = Vec::new();
-    for component in &components {
-        let Some(server) = &component.mcp_server else {
-            continue;
-        };
-        risk_details.push(risk_detail(&component.effective_name, server));
-    }
-    InstallPreview {
-        installation_id: item.id.clone(),
-        compatibility: plan.compatibility.clone(),
-        resources: plan
-            .resources
-            .values()
-            .map(|resource| ResourcePreview {
-                id: resource.id.clone(),
-                kind: match resource.desired {
-                    DesiredResource::Path(_) => "ownedPath",
-                    DesiredResource::StructuredEntry(_) => "ownedStructuredEntry",
-                }
-                .to_string(),
-                identity: resource.desired.identity(),
-                consumers: resource.consumer_binding_ids.clone(),
-                shared: resource.consumer_binding_ids.len() > 1,
-            })
-            .collect(),
-        warnings: plan.warnings.clone(),
-        trust_tier,
-        requires_approval: requires_approval(&components),
-        risk_details,
-    }
+/// One risk summary line per planned MCP server.
+pub fn risk_details(item: &CatalogItem, plan: &OperationPlan) -> Vec<String> {
+    planned_components(item, plan)
+        .into_iter()
+        .filter_map(|component| {
+            component
+                .mcp_server
+                .as_ref()
+                .map(|server| risk_detail(&component.effective_name, server))
+        })
+        .collect()
 }
 
 /// One line of the approval prompt, written as the person would type it:
@@ -453,14 +398,6 @@ pub fn risk_detail(name: &str, server: &crate::mcp::McpServer) -> String {
             names(headers.keys().collect(), "headers")
         ),
     }
-}
-
-fn normalize(path: &std::path::Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -663,9 +600,12 @@ mod tests {
             .values()
             .all(|binding| binding.component_id == "review"));
         assert_eq!(skill_only.bindings.len(), 1);
-        let preview = preview(&item, &skill_only);
-        assert_eq!(preview.trust_tier, 2);
-        assert!(!preview.requires_approval);
+        assert!(!needs_approval(
+            &item,
+            &skill_only,
+            &InstallationLedger::default()
+        ));
+        assert!(risk_details(&item, &skill_only).is_empty());
     }
 
     #[test]

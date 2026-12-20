@@ -1,12 +1,12 @@
 use super::archive::{
-    diff_files, index_skills, inspect_archive, prepare_upload, read_zip_files, root_prefix,
-    survey_zip, UploadData,
+    diff_files, inspect_archive, prepare_upload, read_zip_files, root_prefix, survey_zip,
+    UploadData,
 };
 use super::model::{
     approval_text, is_internal_url, merge_tags, normalize_tags, trust_tier, DryRunFile,
     McpServerFacts, PublishInput, RemovedPackage, RepositoryPackage, RepositoryPublish, SemVer,
-    SkillFacts, ValidationError, Visibility, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED,
-    APPROVAL_PENDING, APPROVAL_REJECTED, MAX_FILES,
+    ValidationError, Visibility, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, APPROVAL_PENDING,
+    APPROVAL_REJECTED, MAX_FILES,
 };
 use super::repo::render_markdown;
 use super::routes;
@@ -19,7 +19,6 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write as _};
 use tower::ServiceExt as _;
@@ -377,85 +376,6 @@ fn archive_safety_checks_and_root_prefix() {
         survey_zip(&too_many).expect_err("too many files").status,
         422
     );
-}
-
-#[test]
-fn skill_fingerprint_matches_csharp_guidance() {
-    let mut files = BTreeMap::new();
-    let skill_bytes = b"---\nname: daily\ndescription: Check.\n---\nhello\n".to_vec();
-    let ref_bytes = b"reference note\n".to_vec();
-    files.insert("skills/daily/SKILL.md".to_string(), skill_bytes.clone());
-    files.insert(
-        "skills/daily/references/notes.md".to_string(),
-        ref_bytes.clone(),
-    );
-
-    let base_skill = SkillFacts {
-        name: "daily".to_string(),
-        description: Some("Check.".to_string()),
-        tags: Some(Vec::new()),
-        path: Some("skills/daily".to_string()),
-        has_scripts: false,
-        manual: Some(false),
-        aliases: Some(Vec::new()),
-        examples: Some(Vec::new()),
-        negative_examples: Some(Vec::new()),
-        depends_on_mcp: Some(Vec::new()),
-        fingerprint: None,
-        listing: None,
-        review: None,
-    };
-
-    // Expected hash matching C# Guidance.Inspect: SHA256(SHA256("SKILL.md") || SHA256(bytes) || SHA256("references/notes.md") || SHA256(bytes))
-    let mut expected_hasher = Sha256::new();
-    expected_hasher.update(Sha256::digest(b"SKILL.md"));
-    expected_hasher.update(Sha256::digest(&skill_bytes));
-    expected_hasher.update(Sha256::digest(b"references/notes.md"));
-    expected_hasher.update(Sha256::digest(&ref_bytes));
-    let expected = hex::encode(expected_hasher.finalize());
-
-    let indexed = index_skills(std::slice::from_ref(&base_skill), &files);
-    assert_eq!(indexed[0].fingerprint.as_deref(), Some(expected.as_str()));
-
-    // Manual true -> None
-    let mut manual_true = base_skill.clone();
-    manual_true.manual = Some(true);
-    assert!(index_skills(&[manual_true], &files)[0]
-        .fingerprint
-        .is_none());
-
-    // Manual None -> None
-    let mut manual_none = base_skill.clone();
-    manual_none.manual = None;
-    assert!(index_skills(&[manual_none], &files)[0]
-        .fingerprint
-        .is_none());
-
-    // Has scripts -> None
-    let mut scripted = base_skill.clone();
-    scripted.has_scripts = true;
-    assert!(index_skills(&[scripted], &files)[0].fingerprint.is_none());
-
-    // Disallowed extension -> None
-    let mut bad_ext = files.clone();
-    bad_ext.insert("skills/daily/data.json".to_string(), b"{}".to_vec());
-    assert!(index_skills(std::slice::from_ref(&base_skill), &bad_ext)[0]
-        .fingerprint
-        .is_none());
-
-    // Shebang -> None
-    let mut shebang = files.clone();
-    shebang.insert("skills/daily/note.txt".to_string(), b"#!/bin/sh\n".to_vec());
-    assert!(index_skills(std::slice::from_ref(&base_skill), &shebang)[0]
-        .fingerprint
-        .is_none());
-
-    // Nested SKILL.md -> None
-    let mut nested = files.clone();
-    nested.insert("skills/daily/sub/SKILL.md".to_string(), b"nested".to_vec());
-    assert!(index_skills(&[base_skill], &nested)[0]
-        .fingerprint
-        .is_none());
 }
 
 #[tokio::test]
@@ -852,7 +772,7 @@ async fn pg_publish_version_idempotency_dry_run_and_validation() {
         "storage_path={storage_path}"
     );
     assert_eq!(h.state.store.get(&storage_path).await.unwrap(), v1);
-    assert!(skills_json.unwrap().0[0]["fingerprint"].is_string());
+    assert_eq!(skills_json.unwrap().0[0]["name"], "greet");
     assert!(readme.unwrap().contains("Reply with a friendly greeting."));
 
     let vis: String = sqlx::query_scalar(
@@ -1382,34 +1302,7 @@ async fn pg_yank_revoke_deprecate_purge_and_delete() {
         .unwrap();
     assert_eq!(h.send(&owner, req).await.0, StatusCode::CONFLICT);
 
-    // Non-admin cannot delete a package with an open report (409) or install event (409); admin can.
-    let pkg_id_db: i32 = sqlx::query_scalar(
-        r#"SELECT "Id" FROM "Packages" WHERE "Namespace" = 'lifeteam' AND "PackageId" = 'tool'"#,
-    )
-    .fetch_one(&h.state.db)
-    .await
-    .unwrap();
-    sqlx::query(
-        r#"INSERT INTO "Reports" ("Reason", "CreatedAt", "ReporterUserId", "PackageId")
-           VALUES ('Needs review', now(), $1, $2)"#,
-    )
-    .bind(publisher.user_id.unwrap())
-    .bind(pkg_id_db)
-    .execute(&h.state.db)
-    .await
-    .unwrap();
-    let req = Request::builder()
-        .method(Method::DELETE)
-        .uri("/packages/lifeteam/tool")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(h.send(&owner, req).await.0, StatusCode::CONFLICT);
-
-    sqlx::query(r#"UPDATE "Reports" SET "ResolvedAt" = now() WHERE "PackageId" = $1"#)
-        .bind(pkg_id_db)
-        .execute(&h.state.db)
-        .await
-        .unwrap();
+    // Non-admin cannot delete a package with an install event (409); admin can.
     sqlx::query(
         r#"INSERT INTO "Events" ("Kind", "OccurredAt", "ClientVersion", "PackageId", "Agents", "ReceivedAt", "UserId")
            VALUES ('install', now(), '2.0.0', 'lifeteam/tool', ARRAY[]::text[], now(), $1)"#,

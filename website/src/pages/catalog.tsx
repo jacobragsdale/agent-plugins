@@ -47,7 +47,7 @@ import {
   primaryDevice,
   hasApps,
 } from "#components/setup-banner.tsx";
-import { DiscoverySearch } from "#pages/home.tsx";
+import { DiscoverySearch } from "#components/discovery-search.tsx";
 
 function StarterBundleCard({
   bundle,
@@ -104,7 +104,6 @@ function StarterBundleCard({
           <InstallAction
             id={bundle.id}
             name={bundle.name}
-            label="Install"
             kind="bundle"
             memberIds={visibleMemberIds}
             memberNames={memberNames}

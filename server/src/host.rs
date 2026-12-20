@@ -25,7 +25,7 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MeView {
+struct MeView {
     account: String,
     namespace: String,
     display_name: String,
@@ -43,7 +43,7 @@ pub(crate) struct MeView {
 pub(crate) async fn me(
     State(s): State<AppState>,
     Extension(user): Extension<Identity>,
-) -> Result<Json<MeView>> {
+) -> Result<impl IntoResponse> {
     // Query all active devices in the last 30 days, applying post-heartbeat
     // install/uninstall events per device (falling back to rn = 1 only for
     // legacy events recorded before the Device column existed).
@@ -260,11 +260,7 @@ async fn files(State(s): State<AppState>, req: Request) -> Response {
             IntoResponse::into_response,
         );
     }
-    if matches!(
-        path.as_str(),
-        "/assets" | "/schema" | "/downloads" | "/openapi"
-    ) || path.starts_with("/metrics/")
-    {
+    if matches!(path.as_str(), "/assets" | "/schema" | "/downloads") {
         return StatusCode::NOT_FOUND.into_response();
     }
     let root = web_root(&s.config);
@@ -300,7 +296,6 @@ async fn files(State(s): State<AppState>, req: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     } else if path.starts_with("/assets/")
         || path.starts_with("/schema/")
-        || path.starts_with("/openapi/")
         || path.rsplit('/').next().is_some_and(|v| v.contains('.'))
     {
         let Ok(res) = serve(root).try_call(req).await else {

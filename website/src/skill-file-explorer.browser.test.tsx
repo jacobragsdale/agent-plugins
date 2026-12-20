@@ -3,12 +3,7 @@ import { act, cleanup, render, screen } from "@basis/ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { keys } from "#api/client.ts";
-import {
-  detectLanguage,
-  fileExtension,
-  SkillFileExplorer,
-  stripMarkdownFrontmatter,
-} from "#components/skill-file-explorer.tsx";
+import { SkillFileExplorer } from "#components/skill-file-explorer.tsx";
 
 afterEach(cleanup);
 
@@ -82,20 +77,4 @@ it("renders authenticated image Blobs and binary download UI cleanly", async () 
     expect(screen.getByText(/binary or too large to preview inline/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Download module\.wasm/i })).toBeTruthy();
   });
-});
-
-it("classifies extensionless files as plaintext and preserves markdown thematic breaks", () => {
-  expect(fileExtension("json")).toBe("");
-  expect(fileExtension(".md")).toBe("");
-  expect(fileExtension("dir.json/README")).toBe("");
-  expect(fileExtension("agent-plugins.json")).toBe("json");
-  expect(detectLanguage("json")).toBe("plaintext");
-  expect(detectLanguage("md")).toBe("plaintext");
-  expect(detectLanguage("agent-plugins.json")).toBe("json");
-
-  const withFrontmatter = "---\nname: demo\ndescription: hi\n---\n# Title\n";
-  expect(stripMarkdownFrontmatter(withFrontmatter)).toBe("# Title\n");
-
-  const thematicBreak = "---\n\n# Section 1\n\nBody\n\n---\n\n# Section 2\n";
-  expect(stripMarkdownFrontmatter(thematicBreak)).toBe(thematicBreak);
 });

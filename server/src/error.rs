@@ -75,7 +75,6 @@ impl IntoResponse for Error {
                         | "namespace"
                         | "note"
                         | "packageId"
-                        | "reason"
                         | "replacedBy"
                         | "role"
                         | "subject"

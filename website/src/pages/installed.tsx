@@ -17,18 +17,18 @@ import { useCatalog, useMe, usePreferences, useRestorePackage } from "#api/clien
 import type { ConnectedDevice, CatalogPackage } from "#api/client.ts";
 import {
   connectedAgents,
+  formatAgentName,
   pluginAgents,
   agentList,
   detectedAgents as setupApps,
   installedFor,
   sharedSkills,
 } from "#agent-choices.ts";
-import { isMcpServer } from "#catalog.ts";
+import { hasSkill, isMcpServer } from "#catalog.ts";
 import { PluginIcon } from "#components/package-card.tsx";
 import { PluginUsage } from "#components/plugin-usage.tsx";
 import {
   deviceDisplayLabel,
-  formatAgentName,
   needsUpgrade,
   primaryDevice,
   SetupGuide,
@@ -111,11 +111,11 @@ function PluginDetails({
 }) {
   const pending = useSetupProgress();
   const connector = isMcpServer(pkg);
-  const hasSkill = pkg.kind === "mixed" || pkg.components.some((c) => c.kind === "skill");
+  const pkgHasSkill = hasSkill(pkg);
   const info = device.setup?.packages[pkg.id];
   const connected = connectedAgents(device);
   const connectorTargets = connector ? pluginAgents(device, pkg.id, true, false) : [];
-  const targets = pluginAgents(device, pkg.id, connector, hasSkill);
+  const targets = pluginAgents(device, pkg.id, connector, pkgHasSkill);
   return (
     <div className="space-y-3 text-sm">
       {connector && manage && info && (
@@ -173,9 +173,10 @@ function InstalledPlugins({
   const byId = new Map(catalog.data?.packages.map((p) => [p.id, p]));
   const all = device.installed ?? [];
   function availableIn(id: string, agent: string) {
+    const pkg = byId.get(id);
     return installedFor(
       device.setup?.packages[id]?.apps ?? [],
-      Boolean(byId.get(id)?.components.some((c) => c.kind === "skill")),
+      pkg ? hasSkill(pkg) : false,
       agent,
     );
   }
@@ -235,12 +236,20 @@ function InstalledPlugins({
                 </Button>
               </>
             ) : (
-              <>
-                {agents.length
-                  ? "No plugins installed yet for " + agentList(agents) + "."
-                  : "Your installed plugins will appear here."}{" "}
-                <TextLink render={<Link to="/" />}>Browse plugins</TextLink>
-              </>
+              <div className="space-y-1">
+                <div>
+                  {agents.length
+                    ? "No plugins installed yet for " + agentList(agents) + "."
+                    : "Your installed plugins will appear here."}{" "}
+                  <TextLink render={<Link to="/" />}>Browse plugins</TextLink>
+                </div>
+                {agents.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Or ask {agentList(agents, "disjunction")} in chat to find plugins or
+                    troubleshoot connections.
+                  </p>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -399,9 +408,18 @@ function ConnectedSetup({
                   </>
                 )}
               </p>
+              <p className="text-xs text-muted-foreground">
+                Need to troubleshoot? Ask your agent to run{" "}
+                <code className="font-mono text-foreground">agent-plugins doctor</code>.
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <CopyButton label="Copy diagnostics" text="Copy diagnostics" size="sm" value={report} />
+              <CopyButton
+                label="Copy diagnostics"
+                text="Copy diagnostics"
+                size="sm"
+                value={report}
+              />
               {canReview && (
                 <Button
                   size="sm"
@@ -417,9 +435,16 @@ function ConnectedSetup({
         )}
         {delayed && canReview && (
           <div className={cn(panel, "border-destructive/30")}>
-            <p className="text-sm">
-              <strong>Sync overdue</strong> — showing last known settings.
-            </p>
+            <div className="space-y-0.5">
+              <p className="text-sm">
+                <strong>Sync overdue</strong> — showing last known settings.
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Ask your agent to run{" "}
+                <code className="font-mono text-foreground">agent-plugins doctor</code> to diagnose
+                connection issues.
+              </p>
+            </div>
             <Button size="sm" onClick={() => manage("reconnect", "agent-plugins", "Agent Plugins")}>
               Reconnect
             </Button>
@@ -516,12 +541,16 @@ function ConnectedSetup({
           {shared.length > 0 && (
             <p className="text-xs text-muted-foreground">
               {shared.length > 1
-                ? new Intl.ListFormat("en", { type: "conjunction" }).format(
-                    shared.map(formatAgentName),
-                  ) + " share a skills folder."
+                ? agentList(shared) + " share a skills folder."
                 : agentList(shared) +
                   " uses the shared skills folder. Other compatible agents can also see skills there."}
               {shared.length > 1 && " Turning off a connection won’t hide shared skills."}
+            </p>
+          )}
+          {agents.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              You can also ask {agentList(agents, "disjunction")} in chat to find plugins, check
+              what’s installed, or troubleshoot connections.
             </p>
           )}
           {!pending && switching && remaining.length > 0 && agents.length === 1 && !delayed && (

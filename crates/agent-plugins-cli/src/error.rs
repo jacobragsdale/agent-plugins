@@ -2,7 +2,7 @@
 //! script or an agent acts on the status (or the JSON `code`) and never has
 //! to read a message.
 
-use agent_plugins_core::marketplace::ApiError;
+use agent_plugins_core::marketplace::{self, ApiError, NetworkFailureKind};
 use serde_json::{json, Value};
 
 /// What went wrong and what to do about it.
@@ -157,6 +157,24 @@ impl CliError {
     /// can know.
     pub fn from_core(message: String) -> Self {
         use agent_plugins_core::{artifact, executor, fs_retry, ledger};
+        match marketplace::classify_network_failure(None, &message) {
+            Some(NetworkFailureKind::TlsUntrustedCert) => {
+                return Self::offline(message)
+                    .with_hint(TLS_HINT)
+                    .with_details(json!({ "cause": "tls_untrusted_cert" }));
+            }
+            Some(NetworkFailureKind::ProxyAuthRequired) => {
+                return Self::offline(message)
+                    .with_hint(PROXY_407_HINT)
+                    .with_details(json!({ "cause": "proxy_auth_required", "status": 407 }));
+            }
+            Some(NetworkFailureKind::ProxyInterception) => {
+                return Self::offline(message)
+                    .with_hint(PROXY_INTERCEPTION_HINT)
+                    .with_details(json!({ "cause": "proxy_interception" }));
+            }
+            _ => {}
+        }
         if artifact::is_unreachable(&message) {
             Self::offline(message).with_hint(OFFLINE_HINT)
         } else if fs_retry::is_locked(&message) {
@@ -187,13 +205,31 @@ impl CliError {
             ApiError::Transport(_) => None,
         };
         let message = String::from(error);
+        let failure_kind = marketplace::classify_network_failure(status, &message);
         let mut classified = match status {
-            None if agent_plugins_core::artifact::is_unreachable(&message) => {
-                Self::offline(message).with_hint(OFFLINE_HINT)
-            }
-            None => Self::internal(message),
+            None => match failure_kind {
+                Some(NetworkFailureKind::TlsUntrustedCert) => Self::offline(message)
+                    .with_hint(TLS_HINT)
+                    .with_details(json!({ "cause": "tls_untrusted_cert" })),
+                Some(NetworkFailureKind::ProxyAuthRequired) => Self::offline(message)
+                    .with_hint(PROXY_407_HINT)
+                    .with_details(json!({ "cause": "proxy_auth_required", "status": 407 })),
+                Some(NetworkFailureKind::ProxyInterception) => Self::offline(message)
+                    .with_hint(PROXY_INTERCEPTION_HINT)
+                    .with_details(json!({ "cause": "proxy_interception" })),
+                _ if agent_plugins_core::artifact::is_unreachable(&message) => {
+                    let err = Self::offline(message).with_hint(OFFLINE_HINT);
+                    if let Some(kind) = failure_kind {
+                        err.with_details(json!({ "cause": kind.as_str() }))
+                    } else {
+                        err
+                    }
+                }
+                _ => Self::internal(message),
+            },
             Some(401 | 403) => Self::auth(message).with_hint(AUTH_HINT),
             Some(404 | 410) => Self::not_found(message),
+            Some(407) => Self::offline(message).with_hint(PROXY_407_HINT),
             Some(409) => Self::conflict(message),
             Some(400) => Self::usage(message),
             Some(413 | 422) => Self::validation(message),
@@ -207,6 +243,9 @@ impl CliError {
         if let Some(status) = status {
             let mut details = serde_json::Map::new();
             details.insert("status".to_string(), json!(status));
+            if status == 407 {
+                details.insert("cause".to_string(), json!("proxy_auth_required"));
+            }
             if let Some(Value::Object(ref obj)) = problem_json {
                 for key in [
                     "suggestedVersion",
@@ -261,8 +300,12 @@ impl CliError {
     }
 }
 
-const OFFLINE_HINT: &str = "Check the network, VPN, or proxy, then try again.";
-const AUTH_HINT: &str = "Run `agent-plugins whoami` to see who the marketplace thinks you are. In a container or CI, set AGENT_PLUGINS_TOKEN.";
+const OFFLINE_HINT: &str =
+    "Check the network, VPN, or proxy, or run `agent-plugins doctor --json` to diagnose.";
+const AUTH_HINT: &str = "Run `agent-plugins doctor --json` to diagnose network, proxy, TLS, and sign-in. In a container or CI, set AGENT_PLUGINS_TOKEN.";
+const TLS_HINT: &str = "Check your system clock and corporate root CA trust, then run `agent-plugins doctor --json` to diagnose.";
+const PROXY_407_HINT: &str = "Your proxy requires authentication (HTTP 407). Run `agent-plugins doctor --json` to check proxy settings and NO_PROXY bypass.";
+const PROXY_INTERCEPTION_HINT: &str = "A proxy block or sign-in page intercepted the API instead of JSON. Run `agent-plugins doctor --json` to check proxy settings and NO_PROXY bypass.";
 
 fn problem(message: impl Into<String>) -> Problem {
     Problem {
@@ -358,6 +401,44 @@ mod tests {
         assert_eq!(refused.exit_code(), 5);
         let unreadable = CliError::from_api(ApiError::Transport("unreadable".to_string()));
         assert_eq!(unreadable.exit_code(), 1);
+
+        let proxy_407 = status(407);
+        assert_eq!(proxy_407.exit_code(), 5);
+        assert_eq!(
+            proxy_407.problem().details,
+            Some(json!({ "status": 407, "cause": "proxy_auth_required" }))
+        );
+        assert!(proxy_407
+            .problem()
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("doctor --json")));
+
+        let tls = CliError::from_api(ApiError::Transport(format!(
+            "{} marketplace.contoso.test isn't trusted by this computer (unknown issuer).",
+            marketplace::TLS_CERT_UNTRUSTED
+        )));
+        assert_eq!(tls.exit_code(), 5);
+        assert_eq!(
+            tls.problem().details,
+            Some(json!({ "cause": "tls_untrusted_cert" }))
+        );
+        assert!(tls
+            .problem()
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("doctor --json")));
+
+        let intercepted =
+            CliError::from_api(ApiError::Transport(marketplace::proxy_interception_error(
+                "https://marketplace.contoso.test/api/v2/me",
+                Some("text/html"),
+            )));
+        assert_eq!(intercepted.exit_code(), 5);
+        assert_eq!(
+            intercepted.problem().details,
+            Some(json!({ "cause": "proxy_interception" }))
+        );
     }
 
     #[test]

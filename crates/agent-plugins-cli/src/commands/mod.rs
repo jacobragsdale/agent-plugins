@@ -4,12 +4,11 @@ mod author;
 mod author_tools;
 mod discover;
 mod discovery;
-pub(crate) mod effects;
+mod effects;
 mod handle_link;
 mod install;
 mod manage;
 mod mcp;
-pub(crate) mod mcp_marketplace;
 mod remove_helper;
 mod review;
 mod setup;
@@ -18,31 +17,33 @@ use crate::cli::Command;
 use crate::error::CliError;
 use crate::output::Report;
 use crate::terminal::Session;
-use agent_plugins_core::app_state::AppState;
+use agent_plugins_core::app_state::{AppState, CatalogItemState};
 use agent_plugins_core::application::{self, RuntimeState};
+use agent_plugins_core::ledger::InstallationLedger;
 use agent_plugins_core::marketplace;
+use agent_plugins_core::package::PackageOrigin;
 use agent_plugins_core::paths::SystemPaths;
 use reqwest::Method;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError> {
+    marketplace::set_default_timeout(session.timeout);
     match command {
         Command::Setup(args) => setup::run(&args),
         Command::HandleLink(args) => handle_link::run(&args),
-        Command::McpMarketplace => Err(CliError::internal("mcp-marketplace runs on its own.")),
-        Command::Whoami => discover::whoami(),
-        Command::Search(args) => discover::search(&args),
-        Command::Show(args) => discover::show(&args),
+        Command::Whoami => discover::whoami(session),
+        Command::Search(args) => discover::search(&args, session),
+        Command::Show(args) => discover::show(&args, session),
         Command::List(args) => discover::list(&args),
         Command::Agents => discover::agents(),
-        Command::Doctor(args) => discover::doctor(&args, session.json),
+        Command::Doctor(args) => discover::doctor(&args, session),
         Command::Install(args) => install::install(&args, session),
-        Command::Export(args) => install::export(&args),
+        Command::Export(args) => install::export(&args, session),
         Command::Update(args) => install::update(&args, session),
         Command::Uninstall(args) => install::uninstall(&args, session),
         Command::Sync => install::sync(),
         Command::Config(args) => install::config(args.command, session),
-        Command::Mcp(args) => mcp::mcp(args.command),
+        Command::Mcp(args) => mcp::mcp(args.command, session),
         // main.rs runs the bridge before anything else can print.
         Command::McpBridge(_) => Err(CliError::internal("mcp-bridge runs on its own.")),
         Command::Author(args) => author_tools::dispatch(args.command, session),
@@ -51,29 +52,7 @@ pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError>
         Command::Publish(args) => author::publish(&args, session),
         Command::PublishRepo(args) => author::publish_repo(&args, session),
         Command::PublishStatus(args) => author::publish_status(&args, session),
-        Command::RemoveFromPath => remove_from_path(),
     }
-}
-
-/// Run by the uninstaller (not an update) just before it deletes this folder.
-fn remove_from_path() -> Result<Report, CliError> {
-    if let Ok(paths) = SystemPaths::from_system() {
-        agent_plugins_core::host_setup::forget_launch_at_login(&paths);
-    }
-    let exe = std::env::current_exe()
-        .map_err(|error| CliError::internal(format!("Could not find this program: {error}")))?;
-    let Some(dir) = exe.parent() else {
-        return Report::new(serde_json::json!({ "removed": false }), "");
-    };
-    let removed = agent_plugins_core::env::user_path::remove(dir).map_err(CliError::from_core)?;
-    Report::new(
-        serde_json::json!({ "removed": removed, "folder": dir.display().to_string() }),
-        if removed {
-            "Removed this folder from the user PATH.\n"
-        } else {
-            ""
-        },
-    )
 }
 
 pub(crate) fn paths() -> Result<SystemPaths, CliError> {
@@ -99,16 +78,65 @@ pub(crate) fn base_url() -> Result<&'static str, CliError> {
 }
 
 /// A marketplace call that answers JSON (or nothing, as `null`).
-pub(crate) fn api(method: Method, path: &str, body: Option<&Value>) -> Result<Value, CliError> {
-    let text = marketplace::request(method, path, body)?;
+pub(crate) fn api(
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Option<std::time::Duration>,
+) -> Result<Value, CliError> {
+    let text = match timeout {
+        Some(deadline) => marketplace::request_with_timeout(method, path, body, deadline)?,
+        None => marketplace::request(method, path, body)?,
+    };
+    parse_json_body(path, &text)
+}
+
+pub(crate) fn parse_json_body(path: &str, text: &str) -> Result<Value, CliError> {
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&text).map_err(|error| {
+    serde_json::from_str(text).map_err(|error| {
         CliError::internal(format!(
             "The marketplace answered {path} with something Agent Plugins can't read: {error}"
         ))
     })
+}
+
+/// Posts a heartbeat with setup metadata for marketplace-installed packages.
+pub(crate) fn post_heartbeat(
+    paths: &SystemPaths,
+    ledger: &InstallationLedger,
+    agents: Vec<String>,
+) -> Result<Option<Value>, String> {
+    let versions: std::collections::BTreeMap<String, String> = ledger
+        .items
+        .iter()
+        .filter(|(_, record)| record.origin == PackageOrigin::Marketplace)
+        .map(|(id, record)| (id.clone(), record.version.clone()))
+        .collect();
+    let event = marketplace::ClientEvent::heartbeat(
+        agents,
+        versions.keys().cloned().collect(),
+        versions,
+        std::collections::BTreeMap::new(),
+    )
+    .with_setup(paths, ledger);
+    marketplace::post_events(&[json!(event)])?;
+    Ok(event.setup)
+}
+
+/// The package as the last sync knew it, installed or in the catalog.
+pub(crate) fn known_item(id: &str) -> Result<CatalogItemState, CliError> {
+    cached_state()?
+        .items
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| {
+            CliError::not_found(format!(
+                "{id} is neither installed nor in the catalog saved at the last sync."
+            ))
+            .with_hint("Run `agent-plugins sync`, or check the name with `agent-plugins search`.")
+        })
 }
 
 /// A package, one of its components, or a bundle, as named on the command

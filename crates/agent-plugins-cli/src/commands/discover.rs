@@ -4,22 +4,47 @@ use super::{api, base_url, cached_state, paths, status_word, Target};
 use crate::cli::{DoctorArgs, ItemKind, ListArgs, SearchArgs, SearchKind, ShowArgs};
 use crate::error::CliError;
 use crate::output::{listed, plain, truncate, Report, Text};
+use crate::terminal::Session;
 use agent_plugins_core::agent_profiles::{self, AgentProfile, TargetId};
 use agent_plugins_core::app_state::{CatalogItemState, PackageKind};
 use agent_plugins_core::catalog::{CatalogComponent, CatalogComponentKind};
 use agent_plugins_core::delivery::{self, Catalog, CatalogPackage};
+use agent_plugins_core::env::proxy::ProxySnapshot;
+use agent_plugins_core::host_identity::{self, HostIdentity, JoinState};
 use agent_plugins_core::install::ItemStatus;
+use agent_plugins_core::locator;
+use agent_plugins_core::marketplace::{self, ApiError, AuthMode, NetworkFailureKind};
+use agent_plugins_core::mcp_bridge::BridgePolicy;
 use agent_plugins_core::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
-use agent_plugins_core::{host_identity, marketplace};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::Duration;
 
-pub fn whoami() -> Result<Report, CliError> {
+const DOCTOR_DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const CLOCK_SKEW_WARN_SECONDS: u64 = 240;
+
+pub fn whoami(session: &Session) -> Result<Report, CliError> {
     let base = base_url()?;
     let mode = marketplace::auth_mode();
     let host = host_identity::current().account;
-    let me = api(Method::GET, "me", None)?;
+    let me = match api(Method::GET, "me", None, session.timeout) {
+        Ok(me) => me,
+        Err(error) => {
+            let mut details = match error.problem().details.clone() {
+                Some(Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
+            details.insert("marketplaceUrl".to_string(), json!(base));
+            details.insert("authMode".to_string(), json!(mode.describe()));
+            details.insert("hostAccount".to_string(), json!(host));
+            return Err(error
+                .with_hint(
+                    "Run `agent-plugins doctor --json` to diagnose network, proxy, TLS, and sign-in.",
+                )
+                .with_details(Value::Object(details)));
+        }
+    };
     let mut data = match me {
         Value::Object(map) => Value::Object(map),
         other => json!({ "me": other }),
@@ -58,9 +83,9 @@ pub fn whoami() -> Result<Report, CliError> {
     if let Some(token) = data["token"].as_object() {
         text.line(format!(
             "token: {} ({} on {})",
-            plain(&token["name"].clone()),
-            plain(&token["scope"].clone()),
-            plain(&token["namespace"].clone())
+            plain(&token["name"]),
+            plain(&token["scope"]),
+            plain(&token["namespace"])
         ));
     }
     text.line(format!("signed in with: {}", mode.describe()));
@@ -80,10 +105,10 @@ fn strings(value: &Value) -> Vec<String> {
 
 /// The catalog fetched now, or, when the marketplace can't be reached, the
 /// copy the last sync saved (`true` when it is that copy).
-pub(crate) fn catalog() -> Result<(Catalog, bool), CliError> {
+pub(crate) fn catalog(timeout: Option<Duration>) -> Result<(Catalog, bool), CliError> {
     let paths = paths()?;
     let base = base_url()?;
-    match delivery::fetch_catalog(&paths, base) {
+    match delivery::fetch_catalog_with_timeout(&paths, base, timeout) {
         Ok(catalog) => Ok((catalog, false)),
         Err(message) => {
             let error = CliError::from_core(message);
@@ -117,9 +142,10 @@ fn matches_all_words(fields: &[&str], query: &str) -> bool {
         .all(|word| haystack.contains(word))
 }
 
-pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
+pub fn search(args: &SearchArgs, session: &Session) -> Result<Report, CliError> {
     let query = args.query.join(" ");
-    let (catalog, stale) = catalog()?;
+    let base = base_url()?.trim_end_matches('/');
+    let (catalog, stale) = catalog(session.timeout)?;
     let wants_packages = args.kind != Some(SearchKind::Bundle);
     let wants_bundles = matches!(args.kind, None | Some(SearchKind::Bundle));
     let in_team = |namespace: &str| args.team.as_deref().is_none_or(|team| team == namespace);
@@ -208,6 +234,7 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
                 "abstain": hit.abstain,
                 "installs": package.installs,
                 "activeUsers": package.active_users,
+                "marketplaceUrl": format!("{base}/p/{}", package.id),
             })
         }).collect::<Vec<_>>(),
         "bundles": bundles.iter().map(|bundle| json!({
@@ -216,6 +243,7 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
             "description": bundle.description,
             "members": bundle.members,
             "composition": bundle.composition,
+            "marketplaceUrl": format!("{base}/bundles/{}", bundle.id),
         })).collect::<Vec<_>>(),
     });
     let mut text = Text::default();
@@ -269,22 +297,24 @@ pub fn search(args: &SearchArgs) -> Result<Report, CliError> {
     Report::new(data, text.into_string())
 }
 
-pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
+pub fn show(args: &ShowArgs, session: &Session) -> Result<Report, CliError> {
     let target = Target::parse(&args.target)?;
     if target.component.is_some() {
         return Err(CliError::usage(
             "Show a package or bundle as <namespace>/<id>[@<version>].",
         ));
     }
+    let base = base_url()?.trim_end_matches('/');
     let id = target.package_id();
     let path = format!("packages/{id}");
-    let mut detail = match api(Method::GET, &path, None) {
+    let mut detail = match api(Method::GET, &path, None, session.timeout) {
         Ok(detail) => detail,
         Err(CliError::NotFound(_)) if target.version.is_none() => {
-            return show_bundle(&id);
+            return show_bundle(&id, base, session.timeout);
         }
         Err(error) => return Err(error),
     };
+    detail["marketplaceUrl"] = json!(format!("{base}/p/{id}"));
     let version = target
         .version
         .clone()
@@ -340,7 +370,15 @@ pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
             "/api/v2/packages/{}/{}/versions/{version}/archive",
             target.namespace, target.id
         );
-        match delivery::fetch_package(&paths, base_url()?, &id, version, &url, &digest) {
+        match delivery::fetch_package_with_timeout(
+            &paths,
+            base,
+            &id,
+            version,
+            &url,
+            &digest,
+            session.timeout,
+        ) {
             Ok(package) => {
                 let profiles = agent_profiles::read(&paths);
                 detail["compatibility"] =
@@ -369,6 +407,7 @@ pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
                 Method::GET,
                 &format!("packages/{id}/versions/{version}/files"),
                 None,
+                session.timeout,
             )?;
         }
     }
@@ -377,8 +416,9 @@ pub fn show(args: &ShowArgs) -> Result<Report, CliError> {
     Report::new(detail, text)
 }
 
-fn show_bundle(id: &str) -> Result<Report, CliError> {
-    let bundle = api(Method::GET, &format!("bundles/{id}"), None)?;
+fn show_bundle(id: &str, base: &str, timeout: Option<Duration>) -> Result<Report, CliError> {
+    let bundle = api(Method::GET, &format!("bundles/{id}"), None, timeout)?;
+    let url = format!("{base}/bundles/{id}");
     let mut text = Text::default();
     text.line(format!(
         "{} ({id}) by {}",
@@ -391,6 +431,7 @@ fn show_bundle(id: &str) -> Result<Report, CliError> {
     {
         text.line(format!("  {description}"));
     }
+    text.line(format!("  marketplace {url}"));
     text.line(format!(
         "  packages  {}",
         listed(&strings(&bundle["members"]))
@@ -404,6 +445,7 @@ fn show_bundle(id: &str) -> Result<Report, CliError> {
     text.line(format!("  install   agent-plugins install {id}"));
     let mut data = bundle;
     data["kind"] = json!("bundle");
+    data["marketplaceUrl"] = json!(url);
     Report::new(data, text.into_string())
 }
 
@@ -422,6 +464,9 @@ fn show_text(detail: &Value, id: &str, include_files: bool) -> String {
         plain(&detail["kind"]),
         plain(&detail["publisher"]["displayName"])
     ));
+    if let Some(url) = detail["marketplaceUrl"].as_str() {
+        text.line(format!("  marketplace {url}"));
+    }
     if !detail["trustTier"].is_null() {
         text.line(format!("  trust tier  {}", plain(&detail["trustTier"])));
     }
@@ -750,37 +795,253 @@ pub fn agents() -> Result<Report, CliError> {
     Report::new(states, text.into_string())
 }
 
-pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError> {
+pub fn doctor(args: &DoctorArgs, session: &Session) -> Result<Report, CliError> {
+    let environment = agent_plugins_core::env::environment_kind();
+    let timeout = session.timeout.unwrap_or(DOCTOR_DEFAULT_TIMEOUT);
     let mut checks = Vec::new();
-    let cli_on_path = agent_plugins_core::env::find_program("agent-plugins").is_some();
-    if !cli_on_path && args.fix {
-        if let Some(dir) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
-        {
-            let _ = agent_plugins_core::env::user_path::add(&dir);
+
+    // 1. marketplace.config (local, always runs)
+    let url_and_source = locator::marketplace_base_url_with_source();
+    let marketplace_url = url_and_source.map(|(url, _)| url);
+    let url_source = url_and_source.map_or("missing", |(_, source)| source.as_str());
+    let host = marketplace_url
+        .and_then(|url| url::Url::parse(url).ok())
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_else(|| "the marketplace host".to_string());
+    let proxy = ProxySnapshot::from_system(marketplace_url);
+    let (bridge_policy, auth_domains_source) = BridgePolicy::from_system_with_source();
+    let config_details = json!({
+        "marketplaceUrl": marketplace_url,
+        "source": url_source,
+        "proxy": &proxy,
+        "allowedAuthDomains": &bridge_policy.allowed_auth_domains,
+        "allowedAuthDomainsSource": auth_domains_source,
+    });
+    let (config_status, config_cause, config_message, config_hint) = match marketplace_url {
+        None => (
+            "fail",
+            Some("missing_marketplace_url"),
+            "No marketplace URL is configured.".to_string(),
+            Some("Set AGENT_PLUGINS_MARKETPLACE_URL (or the Windows MarketplaceUrl policy) to the marketplace's https address.".to_string()),
+        ),
+        Some(url) if proxy.pac_configured && !proxy.has_static_proxy() => (
+            "warn",
+            Some("pac_not_evaluated"),
+            format!(
+                "Marketplace is {url} (from {url_source}); Windows AutoConfigURL (PAC) is set without a static proxy or HTTPS_PROXY."
+            ),
+            Some(format!(
+                "agent-plugins does not evaluate PAC scripts. If the marketplace fails to connect, set HTTPS_PROXY or a static ProxyServer, or bypass {host} in NO_PROXY."
+            )),
+        ),
+        Some(url) => (
+            "pass",
+            None,
+            format!("Marketplace is {url} (from {url_source})."),
+            None,
+        ),
+    };
+    checks.push(json!({
+        "id": "marketplace.config",
+        "status": config_status,
+        "cause": config_cause,
+        "message": config_message,
+        "hint": config_hint,
+        "details": config_details,
+    }));
+
+    // 2. marketplace.health (live unauthenticated GET /api/health)
+    let download_hint = || match locator::download_url() {
+        Some(url) => format!("Update agent-plugins from {url}."),
+        None => "Update agent-plugins from your marketplace portal.".to_string(),
+    };
+    let mut health_ok = false;
+    match marketplace_url {
+        None => {
+            checks.push(json!({
+                "id": "marketplace.health",
+                "status": "skip",
+                "cause": Value::Null,
+                "message": "Skipped marketplace health check because no marketplace URL is configured.",
+                "hint": Value::Null,
+                "details": Value::Null,
+            }));
+        }
+        Some(url) => match marketplace::fetch_health_probe(timeout) {
+            Ok(probe) => {
+                let clock_skew_seconds = probe
+                    .server_epoch_seconds
+                    .map(|server| marketplace::epoch_seconds_now().abs_diff(server));
+                let details = json!({
+                    "marketplaceUrl": url,
+                    "serverVersion": probe.health.server_version,
+                    "environment": probe.health.environment,
+                    "clientVersion": marketplace::CLIENT_VERSION,
+                    "minimumClientVersion": probe.health.minimum_client_version,
+                    "latestClientVersion": probe.health.latest_client_version,
+                    "authSchemes": probe.health.auth_schemes,
+                    "clockSkewSeconds": clock_skew_seconds,
+                    "downloadUrl": locator::download_url(),
+                });
+                if marketplace::version_less_than(
+                    marketplace::CLIENT_VERSION,
+                    &probe.health.minimum_client_version,
+                ) {
+                    checks.push(json!({
+                        "id": "marketplace.health",
+                        "status": "fail",
+                        "cause": "client_outdated",
+                        "message": format!(
+                            "agent-plugins {} is older than the marketplace minimum ({}).",
+                            marketplace::CLIENT_VERSION,
+                            probe.health.minimum_client_version
+                        ),
+                        "hint": download_hint(),
+                        "details": details,
+                    }));
+                } else if let Some(skew) =
+                    clock_skew_seconds.filter(|&s| s > CLOCK_SKEW_WARN_SECONDS)
+                {
+                    health_ok = true;
+                    checks.push(json!({
+                        "id": "marketplace.health",
+                        "status": "warn",
+                        "cause": "clock_skew",
+                        "message": format!(
+                            "Marketplace is reachable (server {}), but this computer's clock differs from the server by {skew}s.",
+                            probe.health.server_version
+                        ),
+                        "hint": "Kerberos sign-in fails past 5 minutes of clock skew. Turn on \"Set time automatically\" in system settings.",
+                        "details": details,
+                    }));
+                } else {
+                    health_ok = true;
+                    checks.push(json!({
+                        "id": "marketplace.health",
+                        "status": "pass",
+                        "cause": Value::Null,
+                        "message": format!(
+                            "Marketplace is reachable (server {}, {}).",
+                            probe.health.server_version, probe.health.environment
+                        ),
+                        "hint": Value::Null,
+                        "details": details,
+                    }));
+                }
+            }
+            Err(api_err) => {
+                let (cause, hint) = classify_health_failure(
+                    &api_err,
+                    url,
+                    &host,
+                    &proxy,
+                    locator::download_url(),
+                    cfg!(windows),
+                );
+                checks.push(json!({
+                    "id": "marketplace.health",
+                    "status": "fail",
+                    "cause": cause,
+                    "message": api_err.message(),
+                    "hint": hint,
+                    "details": {
+                        "marketplaceUrl": url,
+                        "host": host,
+                        "status": api_err.status(),
+                        "error": api_err.message(),
+                    },
+                }));
+            }
+        },
+    }
+
+    // 3. marketplace.auth (live GET /api/v2/me; skipped if marketplace.health failed)
+    let auth_mode = marketplace::auth_mode();
+    let identity = host_identity::current();
+    let join_state = join_state_label(&identity.join);
+    if !health_ok {
+        checks.push(json!({
+            "id": "marketplace.auth",
+            "status": "skip",
+            "cause": Value::Null,
+            "authMode": auth_mode.describe(),
+            "hostAccount": identity.account,
+            "joinState": join_state,
+            "message": "Skipped sign-in check because marketplace.health did not succeed.",
+            "hint": Value::Null,
+            "details": Value::Null,
+        }));
+    } else {
+        match marketplace::request_once_with_timeout(Method::GET, "me", None, timeout) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(me) => {
+                    checks.push(json!({
+                        "id": "marketplace.auth",
+                        "status": "pass",
+                        "cause": Value::Null,
+                        "authMode": auth_mode.describe(),
+                        "hostAccount": identity.account,
+                        "joinState": join_state,
+                        "message": format!(
+                            "Signed in as {} via {}.",
+                            plain(&me["account"]),
+                            auth_mode.describe()
+                        ),
+                        "hint": Value::Null,
+                        "details": {
+                            "account": me["account"],
+                            "displayName": me["displayName"],
+                            "namespace": me["namespace"],
+                            "namespaces": me["namespaces"],
+                            "admin": me["admin"],
+                        },
+                    }));
+                }
+                Err(error) => {
+                    checks.push(json!({
+                        "id": "marketplace.auth",
+                        "status": "fail",
+                        "cause": "unexpected_response",
+                        "authMode": auth_mode.describe(),
+                        "hostAccount": identity.account,
+                        "joinState": join_state,
+                        "message": format!("The marketplace answered /api/v2/me with unreadable JSON: {error}"),
+                        "hint": format!("Verify marketplaceUrl ({}) points to the Agent Plugins marketplace server.", marketplace_url.unwrap_or_default()),
+                        "details": { "error": error.to_string() },
+                    }));
+                }
+            },
+            Err(api_err) => {
+                let (cause, hint) = classify_auth_failure(
+                    &api_err,
+                    &auth_mode,
+                    &identity,
+                    &host,
+                    &proxy,
+                    locator::download_url(),
+                    cfg!(windows),
+                );
+                checks.push(json!({
+                    "id": "marketplace.auth",
+                    "status": "fail",
+                    "cause": cause,
+                    "authMode": auth_mode.describe(),
+                    "hostAccount": identity.account,
+                    "joinState": join_state,
+                    "message": api_err.message(),
+                    "hint": hint,
+                    "details": {
+                        "status": api_err.status(),
+                        "error": api_err.message(),
+                    },
+                }));
+            }
         }
     }
-    checks.push(json!({
-        "id": "path.cli",
-        "status": if cli_on_path { "pass" } else { "warn" },
-        "message": if cli_on_path {
-            "agent-plugins is on PATH.".to_string()
-        } else {
-            "agent-plugins is not on PATH.".to_string()
-        },
-        "hint": (!cli_on_path).then_some("Add the folder containing agent-plugins to your PATH."),
-    }));
-    let uv_path = agent_plugins_core::env::find_program("uv");
-    checks.push(json!({
-        "id": "uv",
-        "status": if uv_path.is_some() { "pass" } else { "warn" },
-        "message": match &uv_path {
-            Some(path) => format!("Found uv at {}.", path.display()),
-            None => "uv was not found on PATH (only needed for Python-scripted skills).".to_string(),
-        },
-        "hint": uv_path.is_none().then_some("Install uv separately if you run Python-scripted skills."),
-    }));
+
+    // 4. Local readiness checks
+    checks.push(path_cli_check(args.fix));
+
     let paths = paths()?;
     agent_profiles::apply_detected_defaults(&paths);
     let apps = agent_profiles::states(&paths).map_err(CliError::from_core)?;
@@ -815,9 +1076,12 @@ pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError>
     checks.push(json!({
         "id": "ai-apps",
         "status": if ready { "pass" } else { "warn" },
-        "selectedApps":selected, "detectedApps":detected, "message":message,
+        "selectedApps": selected,
+        "detectedApps": detected,
+        "message": message,
         "hint": (selected.is_empty() && detected.is_empty()).then_some(agent_profiles::INSTALL_AN_APP),
     }));
+
     let sync_scheduled = agent_plugins_core::env::scheduled_sync::status();
     checks.push(json!({
         "id": "scheduled-sync",
@@ -829,14 +1093,336 @@ pub fn doctor(args: &DoctorArgs, _json_output: bool) -> Result<Report, CliError>
         },
         "hint": (!sync_scheduled).then_some("Run `agent-plugins setup` to enable periodic background sync."),
     }));
+
+    let uv_path = agent_plugins_core::env::find_program("uv");
+    checks.push(json!({
+        "id": "uv",
+        "status": if uv_path.is_some() { "pass" } else { "warn" },
+        "message": match &uv_path {
+            Some(path) => format!("Found uv at {}.", path.display()),
+            None => "uv was not found on PATH (only needed for Python-scripted skills).".to_string(),
+        },
+        "hint": uv_path.is_none().then_some("Install uv separately if you run Python-scripted skills."),
+    }));
+
+    let failed: Vec<&Value> = checks
+        .iter()
+        .filter(|check| check["status"] == "fail")
+        .collect();
+    let ok = failed.is_empty();
     let data = json!({
-        "ok": true,
-        "environment": agent_plugins_core::env::environment_kind(),
+        "ok": ok,
+        "environment": environment,
         "checks": checks,
         "apps": apps,
     });
     let text = doctor_text(&data);
-    Report::new(data, text)
+    if ok {
+        return Report::new(data, text);
+    }
+    if !session.json {
+        crate::output::emit(&text);
+    }
+    let failed_ids: Vec<&str> = failed
+        .iter()
+        .filter_map(|check| check["id"].as_str())
+        .collect();
+    let top = failed[0];
+    let top_message = top["message"].as_str().unwrap_or("A doctor check failed.");
+    let summary = if failed.len() == 1 {
+        format!(
+            "{} failed: {top_message}",
+            failed_ids.first().copied().unwrap_or("doctor")
+        )
+    } else {
+        format!(
+            "{} doctor checks failed ({}): {top_message}",
+            failed.len(),
+            failed_ids.join(", ")
+        )
+    };
+    let mut error = CliError::validation(summary).with_details(json!({
+        "environment": environment,
+        "checks": data["checks"],
+        "apps": data["apps"],
+    }));
+    if let Some(hint) = top["hint"].as_str() {
+        error = error.with_hint(hint);
+    }
+    Err(error)
+}
+
+fn path_cli_check(fix: bool) -> Value {
+    let mut cli_on_path = agent_plugins_core::env::find_program("agent-plugins").is_some();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let mut fixed = false;
+    let mut repair_error: Option<String> = None;
+
+    if !cli_on_path && fix {
+        if let Some(dir) = &exe_dir {
+            match agent_plugins_core::env::user_path::add(dir) {
+                Ok(true) => fixed = true,
+                Ok(false) => {}
+                Err(error) => repair_error = Some(error),
+            }
+            cli_on_path = agent_plugins_core::env::find_program("agent-plugins").is_some();
+        }
+    }
+
+    let manual_hint = || match &exe_dir {
+        Some(dir) if cfg!(windows) && !fix => format!(
+            "Run `agent-plugins doctor --fix` or add {} to your PATH.",
+            dir.display()
+        ),
+        Some(dir) => format!("Add {} to your PATH.", dir.display()),
+        None => "Add the folder containing agent-plugins to your PATH.".to_string(),
+    };
+
+    if cli_on_path {
+        json!({
+            "id": "path.cli",
+            "status": "pass",
+            "message": "agent-plugins is on PATH.",
+            "hint": Value::Null,
+        })
+    } else if fixed {
+        let dir_label = exe_dir
+            .as_ref()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_else(|| "the agent-plugins folder".to_string());
+        json!({
+            "id": "path.cli",
+            "status": "pass",
+            "fixed": true,
+            "message": format!("Added {dir_label} to the user PATH. Open a new terminal to run agent-plugins by name."),
+            "hint": Value::Null,
+        })
+    } else if let Some(error) = repair_error {
+        json!({
+            "id": "path.cli",
+            "status": "warn",
+            "message": format!("agent-plugins is not on PATH, and automatic repair failed: {error}"),
+            "hint": manual_hint(),
+        })
+    } else if exe_dir
+        .as_deref()
+        .is_some_and(agent_plugins_core::env::user_path::contains)
+    {
+        json!({
+            "id": "path.cli",
+            "status": "warn",
+            "message": "agent-plugins is already in the saved user PATH, but not in this shell's PATH yet.",
+            "hint": "Open a new terminal window so it picks up the updated user PATH.",
+        })
+    } else {
+        json!({
+            "id": "path.cli",
+            "status": "warn",
+            "message": "agent-plugins is not on PATH.",
+            "hint": manual_hint(),
+        })
+    }
+}
+
+fn join_state_label(join: &JoinState) -> &'static str {
+    match join {
+        JoinState::Domain(_) => "domain",
+        JoinState::Cloud => "cloud",
+        JoinState::Workgroup => "workgroup",
+        JoinState::NotApplicable => "not-applicable",
+    }
+}
+
+fn classify_health_failure(
+    error: &ApiError,
+    marketplace_url: &str,
+    host: &str,
+    proxy: &ProxySnapshot,
+    download_url: Option<&str>,
+    is_windows: bool,
+) -> (&'static str, String) {
+    let download_hint = || match download_url {
+        Some(url) => format!("Update agent-plugins from {url}."),
+        None => "Update agent-plugins from your marketplace portal.".to_string(),
+    };
+    match marketplace::classify_network_failure(error.status(), error.message()) {
+        Some(NetworkFailureKind::Dns) => (
+            "dns",
+            format!(
+                "Check your VPN or corporate network connection and verify the marketplace host ({host}). In WSL, check /etc/resolv.conf and Windows VPN DNS."
+            ),
+        ),
+        Some(NetworkFailureKind::TlsUntrustedCert) => {
+            let lower = error.message().to_ascii_lowercase();
+            let clock_prefix = if lower.contains("expired") || lower.contains("valid yet") {
+                "Check that this computer's date and time are right. "
+            } else {
+                ""
+            };
+            let ca_guidance = if is_windows {
+                format!(
+                    "Verify your corporate root CA is in the Windows certificate store or check proxy SSL inspection bypass for {host}."
+                )
+            } else {
+                format!(
+                    "On WSL/Linux, install your corporate root CA into /usr/local/share/ca-certificates/ and run `sudo update-ca-certificates`, or check proxy SSL inspection bypass for {host}."
+                )
+            };
+            ("tls_untrusted_cert", format!("{clock_prefix}{ca_guidance}"))
+        }
+        Some(NetworkFailureKind::ProxyAuthRequired) => (
+            "proxy_auth_required",
+            format!(
+                "Proxy requires authentication (HTTP 407). Check if internal host {host} should be in NO_PROXY or Windows proxy bypass."
+            ),
+        ),
+        Some(NetworkFailureKind::ProxyInterception) => (
+            "proxy_interception",
+            format!(
+                "A proxy block or network sign-in page intercepted the API instead of JSON. Check NO_PROXY / Windows proxy bypass for {host}, or sign in to the network/VPN."
+            ),
+        ),
+        Some(NetworkFailureKind::ConnectFailed) => {
+            let mut hint = format!(
+                "Check your VPN, firewall, and HTTPS_PROXY / NO_PROXY settings for {host}."
+            );
+            if proxy.pac_configured && !proxy.has_static_proxy() {
+                hint.push_str(" Windows AutoConfigURL (PAC) is set, and agent-plugins does not evaluate PAC scripts.");
+            }
+            ("connect_failed", hint)
+        }
+        Some(NetworkFailureKind::Timeout) => (
+            "timeout",
+            format!(
+                "Request timed out reaching {host}. Check VPN or proxy reachability and retry with `agent-plugins doctor --timeout 30 --json`."
+            ),
+        ),
+        Some(NetworkFailureKind::ServerError) => {
+            let status_note = error
+                .status()
+                .map(|status| format!("HTTP {status}"))
+                .unwrap_or_else(|| "a server error".to_string());
+            (
+                "server_error",
+                format!(
+                    "Local network reached the server, but it answered {status_note}. Retry shortly or contact marketplace admins."
+                ),
+            )
+        }
+        Some(NetworkFailureKind::ClientOutdated) => ("client_outdated", download_hint()),
+        None => (
+            "unexpected_response",
+            format!(
+                "Verify marketplaceUrl ({marketplace_url}) points to the Agent Plugins marketplace server."
+            ),
+        ),
+    }
+}
+
+fn classify_auth_failure(
+    error: &ApiError,
+    auth_mode: &AuthMode,
+    identity: &HostIdentity,
+    host: &str,
+    proxy: &ProxySnapshot,
+    download_url: Option<&str>,
+    is_windows: bool,
+) -> (&'static str, String) {
+    let lower = error.message().to_ascii_lowercase();
+    if lower.contains("0x80090311")
+        || error
+            .message()
+            .contains(host_identity::NO_DOMAIN_CONTROLLER)
+    {
+        return (
+            "no_domain_controller",
+            "Connect to the corporate VPN or network so Windows can reach Active Directory."
+                .to_string(),
+        );
+    }
+    if lower.contains("0x8009030e") || lower.contains("0x8009030c") {
+        return (
+            "kerberos_ticket",
+            "Lock and unlock Windows (or check `klist`) to refresh your Kerberos credentials."
+                .to_string(),
+        );
+    }
+    if lower.contains("0x80090303") || lower.contains("0x80090322") {
+        return (
+            "kerberos_spn",
+            format!(
+                "Verify the canonical hostname in marketplaceUrl ({host}, not an IP or CNAME) or ask marketplace admins to check the HTTP/{host} SPN."
+            ),
+        );
+    }
+    if lower.contains("0x80090324") {
+        return (
+            "clock_skew",
+            "Turn on \"Set time automatically\" in Windows Settings to fix clock skew.".to_string(),
+        );
+    }
+    match error.status() {
+        Some(401) => match auth_mode {
+            AuthMode::Token(_) => (
+                "token_rejected",
+                "The token in AGENT_PLUGINS_TOKEN expired or was revoked. Create a new one in the marketplace portal."
+                    .to_string(),
+            ),
+            AuthMode::DevHeader(_) if !is_windows => (
+                "wsl_no_token",
+                "WSL/Linux cannot use Windows Kerberos SSO directly. Set AGENT_PLUGINS_TOKEN from the marketplace portal or run agent-plugins from Windows."
+                    .to_string(),
+            ),
+            AuthMode::Negotiate(_)
+                if proxy.has_static_proxy() && !proxy.marketplace_bypassed_by_no_proxy =>
+            {
+                (
+                    "proxy_stripped_auth",
+                    format!(
+                        "Your corporate proxy may be stripping Windows Negotiate authentication. Add {host} to NO_PROXY or Windows proxy bypass."
+                    ),
+                )
+            }
+            AuthMode::Negotiate(_) => (
+                "kerberos_ticket",
+                "The marketplace rejected Windows Negotiate sign-in (HTTP 401). Lock and unlock Windows (or check `klist`) to refresh Kerberos credentials."
+                    .to_string(),
+            ),
+            AuthMode::DevHeader(_) => (
+                "token_required",
+                "This Windows computer is not domain- or Entra-joined, so Kerberos SSO is unavailable. Set AGENT_PLUGINS_TOKEN from the marketplace portal."
+                    .to_string(),
+            ),
+        },
+        Some(403) => (
+            "forbidden",
+            format!(
+                "Signed in as {}, but the marketplace denied access (blocked account or missing permissions). Contact marketplace admins.",
+                identity.account
+            ),
+        ),
+        _ => {
+            if marketplace::classify_network_failure(error.status(), error.message()).is_some() {
+                return classify_health_failure(
+                    error,
+                    host,
+                    host,
+                    proxy,
+                    download_url,
+                    is_windows,
+                );
+            }
+            (
+                "auth_failed",
+                format!(
+                    "Could not sign in with {}. Check your corporate network/sign-in or set AGENT_PLUGINS_TOKEN.",
+                    auth_mode.describe()
+                ),
+            )
+        }
+    }
 }
 
 fn doctor_text(data: &Value) -> String {
@@ -853,4 +1439,251 @@ fn doctor_text(data: &Value) -> String {
         }
     }
     text.into_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_plugins_core::marketplace::TokenKind;
+
+    #[test]
+    fn health_failure_classifier_covers_all_causes() {
+        let proxy = ProxySnapshot::default();
+        let pac_proxy = ProxySnapshot {
+            auto_config_url: Some("https://pac.corp.test/proxy.pac".to_string()),
+            pac_configured: true,
+            ..ProxySnapshot::default()
+        };
+        let host = "marketplace.contoso.test";
+        let url = "https://marketplace.contoso.test";
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Transport(format!(
+                "{} {url}/api/health: dns error: failed to lookup address information",
+                marketplace::CONNECT_FAILURE
+            )),
+            url,
+            host,
+            &proxy,
+            None,
+            false,
+        );
+        assert_eq!(cause, "dns");
+        assert!(hint.contains("/etc/resolv.conf"), "{hint}");
+
+        let (cause, hint_win) = classify_health_failure(
+            &ApiError::Transport(format!(
+                "{} {host} isn't trusted by this computer (it has expired).",
+                marketplace::TLS_CERT_UNTRUSTED
+            )),
+            url,
+            host,
+            &proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "tls_untrusted_cert");
+        assert!(hint_win.contains("date and time"), "{hint_win}");
+        assert!(hint_win.contains("Windows certificate store"), "{hint_win}");
+
+        let (cause, hint_linux) = classify_health_failure(
+            &ApiError::Transport(format!(
+                "{} {host} isn't trusted by this computer (unknown issuer).",
+                marketplace::TLS_CERT_UNTRUSTED
+            )),
+            url,
+            host,
+            &proxy,
+            None,
+            false,
+        );
+        assert_eq!(cause, "tls_untrusted_cert");
+        assert!(
+            hint_linux.contains("update-ca-certificates"),
+            "{hint_linux}"
+        );
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Status {
+                status: 407,
+                message: "HTTP 407 Proxy Authentication Required".to_string(),
+                body: String::new(),
+            },
+            url,
+            host,
+            &proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "proxy_auth_required");
+        assert!(hint.contains("NO_PROXY"), "{hint}");
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Transport(marketplace::proxy_interception_error(
+                &format!("{url}/api/health"),
+                Some("text/html"),
+            )),
+            url,
+            host,
+            &proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "proxy_interception");
+        assert!(hint.contains("NO_PROXY"), "{hint}");
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Transport(format!(
+                "{} {url}/api/health: connection refused",
+                marketplace::CONNECT_FAILURE
+            )),
+            url,
+            host,
+            &pac_proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "connect_failed");
+        assert!(hint.contains("PAC"), "{hint}");
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Transport(format!("{url}/api/health {}.", marketplace::TIMED_OUT)),
+            url,
+            host,
+            &proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "timeout");
+        assert!(hint.contains("--timeout 30"), "{hint}");
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Status {
+                status: 503,
+                message: "Service Unavailable".to_string(),
+                body: String::new(),
+            },
+            url,
+            host,
+            &proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "server_error");
+        assert!(hint.contains("HTTP 503"), "{hint}");
+
+        let (cause, hint) = classify_health_failure(
+            &ApiError::Status {
+                status: 426,
+                message: "Upgrade Required".to_string(),
+                body: String::new(),
+            },
+            url,
+            host,
+            &proxy,
+            Some("https://marketplace.contoso.test/installed"),
+            true,
+        );
+        assert_eq!(cause, "client_outdated");
+        assert!(
+            hint.contains("https://marketplace.contoso.test/installed"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn auth_failure_classifier_covers_sspi_wsl_token_proxy_and_forbidden() {
+        let host = "marketplace.contoso.test";
+        let identity = HostIdentity {
+            account: "CONTOSO\\alice".to_string(),
+            join: JoinState::Domain("CONTOSO".to_string()),
+        };
+        let no_proxy = ProxySnapshot::default();
+        let active_proxy = ProxySnapshot {
+            https_proxy: Some("http://proxy.corp.test:3128".to_string()),
+            marketplace_bypassed_by_no_proxy: false,
+            ..ProxySnapshot::default()
+        };
+        let negotiate = AuthMode::Negotiate("CONTOSO".to_string());
+
+        for (code, expected) in [
+            ("0x80090311", "no_domain_controller"),
+            ("0x8009030E", "kerberos_ticket"),
+            ("0x8009030C", "kerberos_ticket"),
+            ("0x80090303", "kerberos_spn"),
+            ("0x80090322", "kerberos_spn"),
+            ("0x80090324", "clock_skew"),
+        ] {
+            let (cause, _) = classify_auth_failure(
+                &ApiError::Transport(format!("SSPI failed (Windows code {code})")),
+                &negotiate,
+                &identity,
+                host,
+                &no_proxy,
+                None,
+                true,
+            );
+            assert_eq!(cause, expected, "{code}");
+        }
+
+        let err_401 = ApiError::Status {
+            status: 401,
+            message: "Unauthorized".to_string(),
+            body: String::new(),
+        };
+        let (cause, hint) = classify_auth_failure(
+            &err_401,
+            &AuthMode::DevHeader("alice".to_string()),
+            &HostIdentity {
+                account: "alice".to_string(),
+                join: JoinState::NotApplicable,
+            },
+            host,
+            &no_proxy,
+            None,
+            false,
+        );
+        assert_eq!(cause, "wsl_no_token");
+        assert!(hint.contains("AGENT_PLUGINS_TOKEN"), "{hint}");
+
+        let (cause, hint) = classify_auth_failure(
+            &err_401,
+            &AuthMode::Token(TokenKind::Read),
+            &identity,
+            host,
+            &no_proxy,
+            None,
+            false,
+        );
+        assert_eq!(cause, "token_rejected");
+        assert!(hint.contains("AGENT_PLUGINS_TOKEN"), "{hint}");
+
+        let (cause, hint) = classify_auth_failure(
+            &err_401,
+            &negotiate,
+            &identity,
+            host,
+            &active_proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "proxy_stripped_auth");
+        assert!(hint.contains("NO_PROXY"), "{hint}");
+
+        let (cause, hint) = classify_auth_failure(
+            &ApiError::Status {
+                status: 403,
+                message: "Forbidden".to_string(),
+                body: String::new(),
+            },
+            &negotiate,
+            &identity,
+            host,
+            &no_proxy,
+            None,
+            true,
+        );
+        assert_eq!(cause, "forbidden");
+        assert!(hint.contains("CONTOSO\\alice"), "{hint}");
+    }
 }

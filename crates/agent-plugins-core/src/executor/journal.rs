@@ -39,10 +39,10 @@ const LOCK_FILE: &str = "transaction.lock";
 /// How long a change waits on another process's before saying so.
 const LOCK_WAIT_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Serializes ledger changes across processes. The window and the command
-/// line both change the ledger, and recovery must never roll back a journal
-/// another process is still activating. The OS releases the lock when its
-/// holder exits, so a crash never leaves it held. Within one process the
+/// Serializes ledger changes across processes. Multiple CLI commands and
+/// scheduled syncs can run concurrently, and recovery must never roll back a
+/// journal another process is still activating. The OS releases the lock when
+/// its holder exits, so a crash never leaves it held. Within one process the
 /// operation lock already serializes changes, so holding it nests.
 pub struct TransactionLock(std::path::PathBuf);
 
@@ -65,8 +65,8 @@ impl TransactionLock {
             return Ok(Self(path));
         }
         let file = open_lock_file(paths)?;
-        // Another window or command is mid-change; after a moment say why
-        // nothing happens, since a slow download can hold it for a while.
+        // Another command is mid-change; after a moment say why nothing
+        // happens, since a slow download can hold it for a while.
         let started = std::time::Instant::now();
         let mut said = false;
         loop {
@@ -74,7 +74,9 @@ impl TransactionLock {
                 Ok(()) => break,
                 Err(fs::TryLockError::WouldBlock) => {
                     if !said && started.elapsed() >= LOCK_WAIT_NOTICE {
-                        eprintln!("Waiting for another Agent Plugins window or command to finish a change...");
+                        eprintln!(
+                            "Waiting for another agent-plugins command to finish a change..."
+                        );
                         said = true;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));

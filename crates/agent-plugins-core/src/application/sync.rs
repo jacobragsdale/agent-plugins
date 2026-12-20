@@ -1,6 +1,6 @@
-//! The marketplace sync. Every 15 minutes (and on focus) it fetches the
-//! catalog metadata only, with `If-None-Match`; archives are downloaded only
-//! to update an installed package or to replace a lost cached version.
+//! The marketplace sync. Every 15 minutes it fetches the catalog metadata only,
+//! with `If-None-Match`; archives are downloaded only to update an installed
+//! package or to replace a lost cached version.
 
 use super::reconcile::{self, Fetched};
 use super::{current_epoch_seconds, run_blocking, RuntimeState};
@@ -8,7 +8,6 @@ use crate::agent_profiles;
 use crate::app_state::{AppState, AutoUpdateReport, Connectivity};
 use crate::delivery::Catalog;
 use crate::paths::SystemPaths;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub async fn load_cached_app_state(runtime: &RuntimeState) -> Result<Option<AppState>, String> {
     let _guard = runtime.operation_lock.lock().await;
@@ -20,47 +19,9 @@ pub async fn load_cached_app_state(runtime: &RuntimeState) -> Result<Option<AppS
     .await
 }
 
-static SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-static LAST_PASS_FINISHED: AtomicU64 = AtomicU64::new(0);
-static FAILED_PASSES: AtomicU32 = AtomicU32::new(0);
-
-/// True while a sync runs, so a cached state can say a fresher one is coming.
-pub fn sync_in_progress() -> bool {
-    SYNC_IN_PROGRESS.load(Ordering::SeqCst)
-}
-
-/// When the last sync finished (epoch seconds, 0 for never) and how many
-/// passes in a row have failed, for the scheduler's retry ladder.
-pub fn pass_record() -> (u64, u32) {
-    (
-        LAST_PASS_FINISHED.load(Ordering::SeqCst),
-        FAILED_PASSES.load(Ordering::SeqCst),
-    )
-}
-
-struct InProgress;
-
-impl Drop for InProgress {
-    fn drop(&mut self) {
-        SYNC_IN_PROGRESS.store(false, Ordering::SeqCst);
-    }
-}
-
 pub async fn sync_app_state(runtime: &RuntimeState) -> Result<AppState, String> {
     let _sync_guard = runtime.sync_lock.lock().await;
-    SYNC_IN_PROGRESS.store(true, Ordering::SeqCst);
-    let _in_progress = InProgress;
-    let result = synchronize(runtime).await;
-    if result
-        .as_ref()
-        .is_ok_and(|state| state.connectivity == Connectivity::Online)
-    {
-        FAILED_PASSES.store(0, Ordering::SeqCst);
-    } else {
-        FAILED_PASSES.fetch_add(1, Ordering::SeqCst);
-    }
-    LAST_PASS_FINISHED.store(current_epoch_seconds(), Ordering::SeqCst);
-    result
+    synchronize(runtime).await
 }
 
 /// The catalog fetch, and how it went.
@@ -104,7 +65,6 @@ async fn synchronize(runtime: &RuntimeState) -> Result<AppState, String> {
     let fetch = {
         let paths = paths.clone();
         run_blocking("Catalog download", move || {
-            // A sync is the app looking at the machine again, apps included.
             agent_profiles::expire_detection_cache();
             crate::marketplace::reset_http_clients();
             Ok(fetch_catalog(&paths))
@@ -138,8 +98,9 @@ async fn synchronize(runtime: &RuntimeState) -> Result<AppState, String> {
         let paths = paths.clone();
         run_blocking("Reconcile", move || apply(&paths, fetch, &fetched)).await?
     };
-    run_blocking("Marketplace check", move || {
-        Ok(enrich_with_marketplace(&paths, state))
+    run_blocking("Marketplace report", move || {
+        report_sync_events(&paths, &state);
+        Ok(state)
     })
     .await
 }
@@ -171,29 +132,17 @@ fn apply(paths: &SystemPaths, fetch: CatalogFetch, fetched: &Fetched) -> Result<
         message: fetch.message,
     };
     super::project::write_sync_status(paths, &status);
-    let mut state = super::project::build_app_state(
-        paths,
-        fetch.catalog.as_ref(),
-        status.checked_at,
-        report,
-        status.message,
-    )?;
+    let mut state =
+        super::project::build_app_state(paths, fetch.catalog.as_ref(), report, status.message)?;
     state.connectivity = status.connectivity;
     Ok(state)
 }
 
-/// Refreshes identity and reports the heartbeat and updates.
-fn enrich_with_marketplace(paths: &SystemPaths, mut state: AppState) -> AppState {
+/// Reports the heartbeat and any automatic updates to the marketplace.
+fn report_sync_events(paths: &SystemPaths, state: &AppState) {
     if crate::locator::marketplace_base_url().is_none() {
-        return state;
+        return;
     }
-    let cache = super::project::cache_dir(paths);
-    let unreachable = state.connectivity == Connectivity::Offline;
-    state.identity = if unreachable {
-        super::project::read_identity_cache(&cache)
-    } else {
-        super::project::remember_identity(&cache, crate::marketplace::fetch_me())
-    };
 
     let ledger = crate::executor::read_ledger(paths).ok();
     let agents = super::items::enabled_agent_ids(paths);
@@ -229,5 +178,4 @@ fn enrich_with_marketplace(paths: &SystemPaths, mut state: AppState) -> AppState
         ));
     }
     crate::marketplace::send_events_background(events);
-    state
 }

@@ -90,33 +90,7 @@ impl fmt::Display for SemVer {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Visibility {
-    Inherit,
-    Public,
-    Private,
-}
-
-impl Visibility {
-    pub fn parse_wire(value: &str) -> Result<Self> {
-        match value {
-            "inherit" => Ok(Self::Inherit),
-            "public" => Ok(Self::Public),
-            "private" => Ok(Self::Private),
-            other => Err(Error::invalid(format!(
-                "Who can install it is inherit, public, or private, not {other}."
-            ))),
-        }
-    }
-
-    pub const fn as_db_str(self) -> &'static str {
-        match self {
-            Self::Inherit => "Inherit",
-            Self::Public => "Public",
-            Self::Private => "Private",
-        }
-    }
-}
+pub use crate::access::Visibility;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +127,6 @@ pub struct InspectedPackage {
     pub description: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
-    pub kind: String,
     #[serde(default)]
     pub deprecated: Option<Deprecation>,
     #[serde(default)]
@@ -166,8 +139,6 @@ pub struct InspectedPackage {
     pub rolled_up_side_effects: Vec<agent_plugins_package::listing::SideEffect>,
     #[serde(default)]
     pub contradictions: Vec<String>,
-    #[serde(default)]
-    pub pending_dependencies: Vec<String>,
 }
 
 impl InspectedPackage {
@@ -242,8 +213,6 @@ pub struct PublishedVersion {
     pub content_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effective_visibility: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_only: Option<bool>,
 }

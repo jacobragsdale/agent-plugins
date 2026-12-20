@@ -23,10 +23,6 @@ pub fn routes() -> Router<AppState> {
             get(files),
         )
         .route(
-            "/packages/{ns}/{packageId}/versions/{version}/files/{*path}",
-            get(file),
-        )
-        .route(
             "/packages/{ns}/{packageId}/versions/{version}/file",
             get(portal_file),
         )
@@ -51,7 +47,6 @@ struct Version {
     #[serde(rename = "packageId")]
     id: String,
     version: String,
-    path: Option<String>,
 }
 impl Version {
     async fn resolve(&self, s: &AppState, u: &Identity) -> Result<(String, String)> {
@@ -84,13 +79,7 @@ fn attachment(name: &str) -> String {
 }
 fn cache(h: &HeaderMap, digest: &str, policy: &'static str) -> Result<(HeaderMap, bool)> {
     let etag = format!("\"{digest}\"");
-    let matched = h
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|s| s.split(','))
-        .map(str::trim)
-        .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == etag);
+    let matched = crate::access::if_none_match_hit(h, &etag);
     let mut headers = HeaderMap::new();
     headers.insert(
         header::ETAG,
@@ -142,13 +131,8 @@ type Archive = zip::ZipArchive<Cursor<Vec<u8>>>;
 fn open(bytes: Vec<u8>) -> Result<(Archive, String)> {
     let zip =
         Archive::new(Cursor::new(bytes)).map_err(|_| Error::internal("Unreadable archive."))?;
-    let prefix = zip
-        .file_names()
-        .next()
-        .and_then(|p| p.split_once('/'))
-        .map(|(dir, _)| format!("{dir}/"))
-        .filter(|prefix| zip.file_names().all(|n| n.starts_with(prefix)))
-        .unwrap_or_default();
+    let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    let prefix = crate::publish::archive::root_prefix(&names);
     Ok((zip, prefix))
 }
 async fn files(
@@ -199,18 +183,9 @@ async fn portal_file(
         return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
     }
     let bytes = verified(&s, &path, &digest).await?;
-    Ok((headers, blocking(move || read(bytes, &q.path, true)).await?).into_response())
+    Ok((headers, blocking(move || read(bytes, &q.path)).await?).into_response())
 }
-async fn file(
-    State(s): State<AppState>,
-    Extension(u): Extension<Identity>,
-    Path(v): Path<Version>,
-) -> Result<Response> {
-    let (path, digest) = v.resolve(&s, &u).await?;
-    let bytes = verified(&s, &path, &digest).await?;
-    blocking(move || read(bytes, v.path.as_deref().unwrap_or_default(), false)).await
-}
-fn read(bytes: Vec<u8>, path: &str, portal: bool) -> Result<Response> {
+fn read(bytes: Vec<u8>, path: &str) -> Result<Response> {
     let (mut zip, prefix) = open(bytes)?;
     let entry = zip
         .by_name(&format!("{prefix}{path}"))
@@ -224,7 +199,7 @@ fn read(bytes: Vec<u8>, path: &str, portal: bool) -> Result<Response> {
     if data.len() as u64 > max {
         return Err(Error::new(413, "File exceeds source size limit."));
     }
-    if portal && data.len() <= 5 * 1024 * 1024 {
+    if data.len() <= 5 * 1024 * 1024 {
         let mime = match std::path::Path::new(path)
             .extension()
             .and_then(|e| e.to_str())
@@ -289,7 +264,7 @@ mod tests {
         ]);
 
         for text_path in ["png", ".png", "dir.png/plain"] {
-            let res = read(zip.clone(), text_path, true).unwrap();
+            let res = read(zip.clone(), text_path).unwrap();
             assert_eq!(
                 res.headers().get(header::CONTENT_TYPE).unwrap(),
                 "text/plain; charset=utf-8",
@@ -297,14 +272,14 @@ mod tests {
             );
         }
 
-        let img = read(zip.clone(), "assets/logo.png", true).unwrap();
+        let img = read(zip.clone(), "assets/logo.png").unwrap();
         assert_eq!(
             img.headers().get(header::CONTENT_TYPE).unwrap(),
             "image/png"
         );
 
         for attachment_path in ["assets/app.wasm", "large.json"] {
-            let res = read(zip.clone(), attachment_path, true).unwrap();
+            let res = read(zip.clone(), attachment_path).unwrap();
             assert_eq!(
                 res.headers().get(header::CONTENT_TYPE).unwrap(),
                 "application/octet-stream",

@@ -43,6 +43,7 @@ import {
 import type { Provenance } from "#api/client.ts";
 import { hasSkill, isMcpServer, isMixedPackage, qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
+import { notifyError } from "#components/feedback.tsx";
 import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
 import { PluginUsage, SlashCommandPill } from "#components/plugin-usage.tsx";
 import {
@@ -64,13 +65,6 @@ const AUTH_LABELS: Readonly<Record<string, string>> = {
   entra: "your Microsoft work account",
   negotiate: "your Windows sign-in",
 };
-
-function notifyError(err: unknown, fallback: string): void {
-  toast.add({
-    title: err instanceof Error ? err.message : fallback,
-    type: "destructive",
-  });
-}
 
 function buildGitBrowseUrl(
   provenance: Provenance | null | undefined,
@@ -197,7 +191,6 @@ export function PackagePage({
     installed && !upgrade && isMcp ? pluginAgents(primary, detail.id, true, false) : [];
   const targets =
     installed && !upgrade ? pluginAgents(primary, detail.id, isMcp, pkgHasSkill) : connected;
-  const apps = agentList(targets, "disjunction");
 
   const readmeBody = detail.readme ? splitFrontmatter(detail.readme).body.trim() : "";
 
@@ -333,7 +326,7 @@ export function PackagePage({
                 <CheckIcon aria-hidden="true" className="size-5" />
                 {multiDevice && primary
                   ? `Installed on ${deviceDisplayLabel(primary)}`
-                  : apps && single
+                  : targets.length > 0 && single
                     ? "Installed for " + single
                     : "Installed"}
               </span>

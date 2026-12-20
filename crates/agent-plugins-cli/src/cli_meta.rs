@@ -9,6 +9,12 @@
 /// executable can immediately pick the safe next command.
 pub const ROOT_AFTER_HELP: &str = "\
 Tasks:
+  Find, inspect, and troubleshoot:
+    agent-plugins search \"<topic>\" --json
+    agent-plugins show <ns>/<id> --json
+    agent-plugins list --json
+    agent-plugins doctor --json
+    agent-plugins mcp test <ns>/<id> --json
   Check locally (offline):
     agent-plugins validate <path> --audience shared --json
     agent-plugins discovery test <path> --json
@@ -18,7 +24,6 @@ Tasks:
     agent-plugins author taxonomy --json
   Share or publish directly:
     agent-plugins whoami --json
-    agent-plugins search \"<topic>\" --json
     agent-plugins publish <path> --namespace <ns> --visibility private --dry-run --json
     agent-plugins publish <path> --namespace <ns> --if-plan <PLAN_ID> --yes --json
   Publish from Git / CI:
@@ -30,7 +35,7 @@ Tasks:
 Command groups:
   Setup & discovery: setup, whoami, search, show, list, agents, doctor, discovery
   Install & runtime: install, update, uninstall, sync, export, config, mcp, mcp-bridge,
-    mcp-marketplace, handle-link
+    handle-link
   Authoring & CI: author, validate, publish, publish-repo, publish-status
 
 --json prints one envelope on stdout: {\"ok\":true,\"data\":...} or
@@ -45,67 +50,67 @@ or an OIDC JWT; AGENT_PLUGINS_MARKETPLACE_URL names the marketplace.";
 
 pub const HELP_WHOAMI: &str = "\
 Effect: read (marketplace) — sends no package files.
-Returns: account, displayName, namespace, namespaces, teams, groups, admin, authMode, marketplaceUrl.
+Returns: account, displayName, namespace, namespaces, teams, groups, admin, authMode, hostAccount, marketplaceUrl.
 Example:
   agent-plugins whoami --json";
 
 pub const HELP_SEARCH: &str = "\
 Effect: read (marketplace, falls back to cached catalog when offline).
-Returns: query, stale, totalPackages, packages[].{id,name,kind,version,qualityTier,teamVerified,directoryLinked,reason,matchedTerms}, bundles[].
+Returns: query, stale, totalPackages, packages[].{id,name,kind,version,qualityTier,teamVerified,directoryLinked,reason,matchedTerms,marketplaceUrl}, bundles[].{id,name,description,members,composition,marketplaceUrl}.
 Example:
   agent-plugins search \"overnight processing\" --kind skill --json";
 
 pub const HELP_SHOW: &str = "\
 Effect: read (marketplace) — inspects one package or bundle by canonical id.
-Returns: id, version, kind, qualityTier, teamVerified, directoryLinked, managedByGit, provenance, listing, components, mcpServers, versions, compatibility.
+Returns: id, version, kind, marketplaceUrl, qualityTier, teamVerified, directoryLinked, managedByGit, provenance, listing, components, mcpServers, versions, local, compatibility, notes.
 Example:
   agent-plugins show official/sql-migration-review --json";
 
 pub const HELP_LIST: &str = "\
 Effect: local-only (reads local install ledger; no network calls).
-Returns: installed[].{id,kind,version,latestVersion,updateAvailable,manualInvocation}.
+Returns: [{id,name,kind,status,installedVersion,latestVersion,pinnedVersion,origin,manualInvocation,components[]}].
 Example:
   agent-plugins list --updates --json";
 
 pub const HELP_AGENTS: &str = "\
 Effect: local-only (detects AI agents installed on this computer).
-Returns: apps[].{id,name,detected,enabled,version}.
+Returns: [{selected,targetId,displayName,tier1,enabled,scopes,dialectId,detected,detectedVersion,skillDirectory,skillDirectoryShared}].
 Example:
   agent-plugins agents --json";
 
 pub const HELP_DOCTOR: &str = "\
-Effect: local-only (local-write when --fix is passed).
-Returns: checks[].{name,ok,message,fixable}.
+Effect: read (marketplace health & sign-in checks) + local checks (local-write to user PATH when --fix is passed).
+Returns: ok, environment, checks[].{id,status,cause,message,hint,details}, apps[].
 Example:
   agent-plugins doctor --json";
 
 pub const HELP_INSTALL: &str = "\
 Effect: local-write (reads marketplace unless --local or --no-sync; --dry-run makes no changes).
-Returns: id, version, apps, requiresApproval, backups, warnings.
+Returns: id, version, apps, backups, warnings (or dryRun, requiresApproval, mcpServers with --dry-run).
 Example:
   agent-plugins install official/sql-migration-review --dry-run --json";
 
 pub const HELP_EXPORT: &str = "\
 Effect: local-write (reads marketplace unless --local; writes files to --out).
-Returns: format, out, packages[].
+Returns: format, path, skills[], mcpServers[], packages[].
 Example:
   agent-plugins export official/sql-migration-review --out ./exported --json";
 
 pub const HELP_UPDATE: &str = "\
 Effect: local-write (fetches catalog and updates installed packages).
-Returns: updated[], unchanged[], warnings[].
+Returns: synced[], updated[], held[].
 Example:
   agent-plugins update --all --json";
 
 pub const HELP_UNINSTALL: &str = "\
 Effect: local-write (removes installed files and agent registrations).
-Returns: id, removed, backups.
+Returns: id, component, backups[], warnings[].
 Example:
   agent-plugins uninstall official/sql-migration-review --json";
 
 pub const HELP_SYNC: &str = "\
 Effect: local-write (syncs catalog and reconciles installed packages).
-Returns: connectivity, updatedItems, removedItems, repairedItems.
+Returns: connectivity, message, updated[], removed[], repaired[], restored[], extended[], released[], stillPulled[], failed[].
 Example:
   agent-plugins sync --json";
 
@@ -121,12 +126,6 @@ Returns: id, servers[].{component,excludedApps}.
 Example:
   agent-plugins config apps official/warehouse --exclude claude-desktop --json";
 
-pub const HELP_CONFIG_SUGGESTIONS: &str = "\
-Effect: local-write (toggles proactive marketplace suggestions in MCP; default off).
-Returns: proactiveSuggestions, declinedPackages.
-Example:
-  agent-plugins config suggestions --off --json";
-
 pub const HELP_CONFIG_DECLINE: &str = "\
 Effect: local-write (and optional marketplace preference sync when online; survives updates).
 Returns: id, declined, declinedPackages, synced.
@@ -135,19 +134,19 @@ Example:
 
 pub const HELP_MCP_ENV: &str = "\
 Effect: local-only (lists env var names and whether set; never prints secret values).
-Returns: id, servers[].{name,env[].{name,required,secret,set}}.
+Returns: id, servers[].{name,component,variables[].{name,isSet,required,secret,description,helpUrl}}, missing[].
 Example:
   agent-plugins mcp env official/warehouse --json";
 
 pub const HELP_MCP_ENV_SET: &str = "\
 Effect: local-write (stores secret in user profile via --prompt or --from-stdin).
-Returns: name, stored.
+Returns: name, isSet.
 Example:
   agent-plugins mcp env set WAREHOUSE_TOKEN --prompt";
 
 pub const HELP_MCP_TEST: &str = "\
 Effect: local-only (starts installed MCP server, lists tools, and stops it).
-Returns: id, server, ok, tools[].
+Returns: ok, transport, httpStatus, errorKind, missingEnv[], serverName, toolCount, message.
 Example:
   agent-plugins mcp test official/warehouse --json";
 
@@ -165,7 +164,7 @@ Example:
 
 pub const HELP_AUTHOR_SCHEMA: &str = "\
 Effect: local-only — returns the versioned discovery.yaml schema, audience requirements, allowed values, and examples offline.
-Returns: schemaVersion, listingFileNames, audienceFloors, sideEffects, categories, roles, jsonSchema, examples.
+Returns: schemaVersion, files, vocabularies, requirementsByAudience, examples, jsonSchema.
 Example:
   agent-plugins author schema --json";
 
@@ -177,7 +176,7 @@ Example:
 
 pub const HELP_DISCOVERY_TEST: &str = "\
 Effect: local-only by default (scores local fixtures offline). With explicit --live, reads your visible catalog from the marketplace and evaluates the candidate in memory without publishing or sending draft prompts to telemetry.
-Returns: mode, candidateId, totalCases, passed, failed, precision, missedUseful, correctAbstentions, byKind, cases[].{query,kind,expect,passed,winningComponent,matchedTerms,closestAlternative,abstain}.
+Returns: candidateId, mode, passed, totalCases, passedCount, failedCount, byKind, cases[].{query,kind,expect,passed,winningComponent,matchedTerms,closestAlternative,abstain}, note.
 Example:
   agent-plugins discovery test examples/hello --json";
 
@@ -200,8 +199,8 @@ Example:
   agent-plugins publish-status 00000000-0000-0000-0000-000000000000 --json";
 
 pub const HELP_SETUP: &str = "\
-Effect: local-write (connects detected AI agents to the marketplace MCP server and installs the explicit publish skill).
-Returns: connected[], synced, warnings[].
+Effect: local-write (connects detected AI agents, cleans legacy marketplace MCP entries, and installs the bundled agent-plugins and publish skills).
+Returns: portalUrl, pendingInstall, synced, connected[], upgraded, kept, warnings[].
 Example:
   agent-plugins setup --non-interactive --apps cursor --json";
 
@@ -227,7 +226,6 @@ pub const ALL_HELP_EXAMPLES: &[&str] = &[
     "agent-plugins sync --json",
     "agent-plugins config invocation official/sql-migration-review --manual --json",
     "agent-plugins config apps official/warehouse --exclude claude-desktop --json",
-    "agent-plugins config suggestions --off --json",
     "agent-plugins config decline data-team/overnight-triage --json",
     "agent-plugins config decline data-team/overnight-triage --undo --json",
     "agent-plugins mcp env official/warehouse --json",

@@ -53,14 +53,13 @@ where
     let target = context.target;
     let referenced =
         expand::referenced(std::iter::once(url).chain(headers.values().map(String::as_str)));
-    let resolved = expand::resolve(target, &referenced, false, context.env)?;
+    let resolved = expand::resolve(target, &referenced, context.env)?;
     if !resolved.missing.is_empty() {
         let refusal = Refusal {
             kind: "missing_env",
             code: super::CODE_SETUP,
             message: expand::missing_message(target, &resolved.missing),
             missing_env: resolved.missing.clone(),
-            missing_runtime: None,
         };
         return refuse(refusal, target, input, output).await;
     }
@@ -85,7 +84,6 @@ where
                 if auth == McpAuth::Negotiate { "Windows" } else { "Microsoft Entra" },
             ),
             missing_env: Vec::new(),
-            missing_runtime: None,
         };
         return refuse(refusal, target, input, output).await;
     }

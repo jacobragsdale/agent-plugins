@@ -17,9 +17,12 @@ and never upload a draft without the user's permission.
 
 ## Find the command
 
-Run `agent-plugins --version`. On Windows, if it is not on PATH, use
-`"%LOCALAPPDATA%\Agent Plugins\agent-plugins.exe"`. Pass `--json` and
-`--fields` to keep responses compact.
+Run `agent-plugins --version`. If it is not on PATH:
+
+- Windows: `"%LOCALAPPDATA%\agent-plugins\bin\agent-plugins.exe"`
+- Linux / WSL: `~/.local/share/agent-plugins/bin/agent-plugins`
+
+Pass `--json` and `--fields` to keep responses compact.
 
 ## Desktop publishing steps
 

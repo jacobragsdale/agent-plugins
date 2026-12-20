@@ -40,7 +40,10 @@ function renderInstalled(device: ConnectedDevice) {
   queryClient.setQueryData(keys.catalog, { packages: [], bundles: [], teams: [] });
   queryClient.setQueryData(keys.preferences, { exclusions: [] });
   queryClient.setQueryData(keys.downloads, { release: null });
-  queryClient.setQueryData(["download-available", "/downloads/windows-x64/agent-plugins.exe"], true);
+  queryClient.setQueryData(
+    ["download-available", "/downloads/windows-x64/agent-plugins.exe"],
+    true,
+  );
   return render(
     <QueryClientProvider client={queryClient}>
       <DeviceReviewProvider path="/installed">
@@ -63,7 +66,7 @@ describe("InstalledPage zero-plugin uninstall", () => {
       vi.fn(() => new Promise<Response>(() => {})),
     );
     renderInstalled({
-      device: "DESKTOP-QD3AGCK:windows",
+      device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
       version: "2.3.6",
       agents: ["cursor"],
@@ -88,7 +91,7 @@ describe("InstalledPage zero-plugin uninstall", () => {
 
   it("still prompts legacy helpers (< 2.2) to update instead of showing Uninstall Agent Plugins", () => {
     renderInstalled({
-      device: "DESKTOP-QD3AGCK:windows",
+      device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
       version: "2.1.0",
       agents: ["cursor"],
@@ -100,5 +103,27 @@ describe("InstalledPage zero-plugin uninstall", () => {
     expect(screen.getByText(/Update Agent Plugins to change agents/i)).toBeTruthy();
     act(() => screen.getByRole("button", { name: /Manage/i }).click());
     expect(screen.queryByRole("button", { name: "Uninstall Agent Plugins" })).toBeNull();
+  });
+
+  it("shows agent chat hints and doctor troubleshooting guidance on My setup", () => {
+    renderInstalled({
+      device: "CONTOSO-PC:windows",
+      os: "windows/10.0.26300.10251",
+      version: "2.3.6",
+      agents: ["cursor"],
+      installed: [],
+      setup: { detected: ["cursor"], repair: [], packages: {} },
+      lastSeenAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+    });
+
+    expect(
+      screen.getByText(/ask Cursor in chat to find plugins, check what’s installed/i),
+    ).toBeTruthy();
+    expect(screen.getByText(/Or ask Cursor in chat to find plugins/i)).toBeTruthy();
+    expect(screen.getByText(/Sync overdue/i)).toBeTruthy();
+    expect(screen.getAllByText(/agent-plugins doctor/i).length).toBeGreaterThanOrEqual(1);
+
+    act(() => screen.getByRole("button", { name: /Manage/i }).click());
+    expect(screen.getAllByText(/agent-plugins doctor/i).length).toBeGreaterThanOrEqual(2);
   });
 });

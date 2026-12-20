@@ -1,7 +1,7 @@
 //! Ledger commit after a staged journal activates.
 
 use super::journal::{activate, cleanup_staging, finish_committed, rollback, write_journal};
-use super::{transaction_id, TransactionJournal, JOURNAL_FILE};
+use super::{TransactionJournal, JOURNAL_FILE};
 use crate::fs_retry;
 use crate::ledger::{self, InstallationLedger};
 use crate::paths::SystemPaths;
@@ -45,13 +45,4 @@ fn undo(paths: &SystemPaths, journal: &TransactionJournal, error: String) -> Str
             "{error} Some files could not be put back yet ({rollback_error}). Agent Plugins tries again the next time it checks for updates."
         ),
     }
-}
-
-pub(super) fn persist_reset_ledger(
-    paths: &SystemPaths,
-    next: &mut InstallationLedger,
-    label: &str,
-) -> Result<(), String> {
-    next.last_transaction_id = Some(transaction_id(label));
-    crate::ledger::write(paths, next)
 }

@@ -2,6 +2,7 @@
 
 /// Marketplace server base URL when no fleet policy names one. The catalog
 /// lives at `/api/v2/catalog`. Empty disables the marketplace.
+// PORT: set to the company marketplace URL when building for work.
 pub const MARKETPLACE_URL: &str = "https://marketplace.ragsdale.dev";
 
 /// A fleet setting IT sets under `Software\Policies\AgentPlugins`, the
@@ -72,8 +73,26 @@ pub fn accepted_env_url(value: &str, development: bool) -> Option<String> {
     (allowed && url.username().is_empty() && url.password().is_none()).then(|| value.to_string())
 }
 
-/// The marketplace base URL without a trailing slash, or `None` when
-/// disabled. The first of these wins:
+/// Where the effective marketplace URL came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketplaceUrlSource {
+    Policy,
+    Env,
+    Builtin,
+}
+
+impl MarketplaceUrlSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Policy => "policy",
+            Self::Env => "env",
+            Self::Builtin => "builtin",
+        }
+    }
+}
+
+/// The marketplace base URL without a trailing slash plus its source, or
+/// `None` when disabled. The first of these wins:
 /// 1. in a development build, `AGENT_PLUGINS_MARKETPLACE_URL`, so a developer
 ///    can point the app at a local server whatever the machine's policy;
 /// 2. the Windows `MarketplaceUrl` fleet policy, so a user variable cannot
@@ -81,20 +100,28 @@ pub fn accepted_env_url(value: &str, development: bool) -> Option<String> {
 /// 3. `AGENT_PLUGINS_MARKETPLACE_URL`, in release builds too: containers, CI
 ///    runners, and sandbox VMs have no policy and name their marketplace so;
 /// 4. the built-in address.
-pub fn marketplace_base_url() -> Option<&'static str> {
-    static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+pub fn marketplace_base_url_with_source() -> Option<(&'static str, MarketplaceUrlSource)> {
+    static URL: std::sync::OnceLock<Option<(String, MarketplaceUrlSource)>> =
+        std::sync::OnceLock::new();
     URL.get_or_init(|| {
         cfg!(debug_assertions)
             .then(env_url)
             .flatten()
-            .or_else(|| policy_url("MarketplaceUrl"))
-            .or_else(env_url)
+            .map(|url| (url, MarketplaceUrlSource::Env))
+            .or_else(|| policy_url("MarketplaceUrl").map(|url| (url, MarketplaceUrlSource::Policy)))
+            .or_else(|| env_url().map(|url| (url, MarketplaceUrlSource::Env)))
             .or_else(|| {
                 let url = MARKETPLACE_URL.trim().trim_end_matches('/');
-                (!url.is_empty()).then(|| url.to_string())
+                (!url.is_empty()).then(|| (url.to_string(), MarketplaceUrlSource::Builtin))
             })
     })
-    .as_deref()
+    .as_ref()
+    .map(|(url, source)| (url.as_str(), *source))
+}
+
+/// The marketplace base URL without a trailing slash, or `None` when disabled.
+pub fn marketplace_base_url() -> Option<&'static str> {
+    marketplace_base_url_with_source().map(|(url, _)| url)
 }
 
 /// Where a person downloads a newer client: the `DownloadUrl` policy, else the

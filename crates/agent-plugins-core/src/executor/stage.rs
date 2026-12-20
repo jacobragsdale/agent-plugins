@@ -15,7 +15,7 @@ use crate::ledger::{
 use crate::managed_documents;
 use crate::paths::SystemPaths;
 use crate::resource::{DesiredResource, OperationPlan, PathMaterialization, StructuredFormat};
-use crate::sources::{copy_directory, temporary_path};
+use crate::sources::temporary_path;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -440,7 +440,6 @@ pub(super) fn stage_path(
     let staging = temporary_path(parent, "resource-installing");
     let result = match desired.kind {
         OwnedPathKind::Directory => match &desired.materialization {
-            PathMaterialization::Copy => copy_directory(&desired.source, &staging),
             PathMaterialization::AgentSkill {
                 effective_name,
                 disable_model_invocation,

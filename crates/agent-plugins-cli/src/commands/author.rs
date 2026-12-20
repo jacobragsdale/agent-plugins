@@ -2,7 +2,7 @@
 
 use super::base_url;
 use super::discover::{compatibility, component_kind, scratch_dir};
-use super::effects::{AuthenticatedRead, LocalOnly, PreviewUpload, WriteClient};
+use super::effects::{AuthenticatedRead, PreviewUpload, WriteClient};
 use crate::cli::{
     AudienceArg, PublishArgs, PublishRepoArgs, PublishStatusArgs, ValidateArgs, Visibility,
 };
@@ -25,7 +25,7 @@ const MAX_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
 /// Maximum packages included inline in concise stdout summaries before setting `truncated: true`.
 const MAX_SUMMARY_PACKAGES: usize = 25;
 
-/// What the desktop app would refuse to download, in its own limits.
+/// What the local helper would refuse to download, in its own limits.
 fn size_problems(files: usize, bytes: u64, archive_bytes: u64) -> Vec<String> {
     let mut problems = Vec::new();
     if files > agent_plugins_core::sources::MAX_SOURCE_FILES {
@@ -323,7 +323,6 @@ fn discover_repository(
 }
 
 pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliError> {
-    let _guard = LocalOnly::new();
     let path = &args.path;
     if path.to_string_lossy().starts_with("https://") {
         return Err(CliError::usage(

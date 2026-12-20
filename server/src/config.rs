@@ -24,10 +24,10 @@ impl Config {
                         | "client"
                         | "connectionstrings"
                         | "database"
+                        | "discovery"
                         | "kestrel"
                         | "mcp"
-                        | "metrics"
-                        | "notifications"
+                        | "publishing"
                         | "ratelimits"
                         | "server"
                 )

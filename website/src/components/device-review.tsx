@@ -536,7 +536,7 @@ export function DeviceReviewProvider({
     ...(result?.failed ?? []).map((f) => f.id + " · " + f.message),
   ];
   const names = [...new Set(result?.apps ?? preview?.apps ?? [])].filter(
-    (name, _, all) => name !== "Grok Build" || !all.includes("Cursor"),
+    (appName, _, all) => appName !== "Grok Build" || !all.includes("Cursor"),
   );
   const apps = agentList(names);
   const completed = phase === "done";
@@ -922,7 +922,7 @@ function SetupDescription({
       return (
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-semibold uppercase text-muted-foreground">
               Removes
             </p>
             <ul className="space-y-1.5 text-sm">
@@ -960,7 +960,7 @@ function SetupDescription({
           </div>
 
           <div className="space-y-2 border-t border-border/60 pt-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-semibold uppercase text-muted-foreground">
               Stays untouched
             </p>
             <ul className="space-y-1.5 text-sm text-muted-foreground">

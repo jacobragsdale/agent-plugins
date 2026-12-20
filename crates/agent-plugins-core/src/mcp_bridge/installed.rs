@@ -1,7 +1,7 @@
 //! The bridge for a server installed on this computer: resolved from the
 //! ledger, reading the user's saved variables, signing in as the user, and
 //! keeping usage in the local telemetry outbox. The CLI's `mcp-bridge` and
-//! `mcp test` and the desktop app's Test connection all start here.
+//! `mcp test` both start here.
 
 use super::{
     run_stdio, test_connection, BridgePolicy, BridgeSpec, BridgeTarget, EnvSource, McpTestReport,
@@ -93,12 +93,13 @@ pub fn run_installed(server: &str, app: &str) -> i32 {
     run_stdio(&target, &UserEnv, &OutboxSink)
 }
 
-/// Connects to an installed server, lists its tools, and disconnects. The
-/// report carries no secret values.
-pub async fn test_installed(
+/// Connects to an installed server, lists its tools, and disconnects within
+/// `timeout`. The report carries no secret values.
+pub async fn test_installed_with_timeout(
     paths: &SystemPaths,
     server: &str,
     app: &str,
+    timeout: Duration,
 ) -> Result<McpTestReport, String> {
     let target = installed_target(paths, server, app)?;
     Ok(test_connection(
@@ -106,7 +107,7 @@ pub async fn test_installed(
         &BridgePolicy::from_system(),
         &UserEnv,
         &SystemTokens,
-        TEST_TIMEOUT,
+        timeout,
     )
     .await)
 }

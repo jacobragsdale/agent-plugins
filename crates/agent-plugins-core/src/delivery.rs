@@ -9,7 +9,7 @@
 //!   top-level folder, and kept immutable at
 //!   `<cache>/agent-plugins/packages/<ns>/<pkg>/<version>/`.
 
-use crate::artifact::{download_artifact, extract_source_archive, ArtifactValidators};
+use crate::artifact::{download_artifact_with_timeout, extract_source_archive, ArtifactValidators};
 use crate::fs_retry;
 use crate::package::{read_marketplace_package, PackageSnapshot};
 use crate::paths::SystemPaths;
@@ -17,6 +17,7 @@ use crate::sources::temporary_path;
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_ETAG_FILE: &str = "catalog.etag";
@@ -52,6 +53,15 @@ pub fn cached_catalog(paths: &SystemPaths) -> Option<Catalog> {
 /// returns the cached copy. The ETag is kept only beside the copy it vouches
 /// for, so a failed cache write never lets a 304 revive an older catalog.
 pub fn fetch_catalog(paths: &SystemPaths, base: &str) -> Result<Catalog, String> {
+    fetch_catalog_with_timeout(paths, base, None)
+}
+
+/// Same as [`fetch_catalog`], with an optional request deadline.
+pub fn fetch_catalog_with_timeout(
+    paths: &SystemPaths,
+    base: &str,
+    timeout: Option<Duration>,
+) -> Result<Catalog, String> {
     let root = cache_root(paths);
     let cached = cached_catalog(paths);
     let etag = cached
@@ -64,9 +74,15 @@ pub fn fetch_catalog(paths: &SystemPaths, base: &str) -> Result<Catalog, String>
         last_modified: None,
     });
     let url = format!("{}/api/v2/catalog", base.trim_end_matches('/'));
-    match download_artifact(&url, validators.as_ref())? {
+    match download_artifact_with_timeout(&url, validators.as_ref(), timeout)? {
         None => cached.ok_or_else(|| "The catalog cache disappeared.".to_string()),
         Some(downloaded) => {
+            if !crate::marketplace::is_json_content_type(downloaded.content_type.as_deref()) {
+                return Err(crate::marketplace::proxy_interception_error(
+                    &url,
+                    downloaded.content_type.as_deref(),
+                ));
+            }
             let catalog =
                 serde_json::from_slice::<Catalog>(&downloaded.bytes).map_err(|error| {
                     format!("The marketplace answered {url} with an unreadable catalog: {error}")
@@ -168,13 +184,26 @@ pub fn fetch_package(
     archive_url: &str,
     archive_digest: &str,
 ) -> Result<PackageSnapshot, String> {
+    fetch_package_with_timeout(paths, base, id, version, archive_url, archive_digest, None)
+}
+
+/// Same as [`fetch_package`], with an optional request deadline.
+pub fn fetch_package_with_timeout(
+    paths: &SystemPaths,
+    base: &str,
+    id: &str,
+    version: &str,
+    archive_url: &str,
+    archive_digest: &str,
+    timeout: Option<Duration>,
+) -> Result<PackageSnapshot, String> {
     if let Some(package) = cached_package(paths, id, version, archive_digest) {
         return Ok(package);
     }
     let (namespace, package_id) = split_id(id)?;
     let root = package_root(paths, id, version)?;
     let url = absolute_url(base, archive_url);
-    let downloaded = download_artifact(&url, None)?
+    let downloaded = download_artifact_with_timeout(&url, None, timeout)?
         .ok_or_else(|| format!("{url} answered Not Modified to an unconditional request."))?;
     if !downloaded.digest.eq_ignore_ascii_case(archive_digest) {
         return Err(format!(
@@ -225,13 +254,29 @@ fn absolute_url(base: &str, url: &str) -> String {
 /// The archive URL and digest of `id@version` when it is not the catalog's
 /// current version: from the package detail, refusing a yanked version.
 pub fn version_archive(base: &str, id: &str, version: &str) -> Result<(String, String), String> {
+    version_archive_with_timeout(base, id, version, None)
+}
+
+/// Same as [`version_archive`], with an optional request deadline.
+pub fn version_archive_with_timeout(
+    base: &str,
+    id: &str,
+    version: &str,
+    timeout: Option<Duration>,
+) -> Result<(String, String), String> {
     let (namespace, package_id) = split_id(id)?;
     let url = format!(
         "{}/api/v2/packages/{namespace}/{package_id}",
         base.trim_end_matches('/')
     );
-    let downloaded = download_artifact(&url, None)?
+    let downloaded = download_artifact_with_timeout(&url, None, timeout)?
         .ok_or_else(|| format!("{url} answered Not Modified to an unconditional request."))?;
+    if !crate::marketplace::is_json_content_type(downloaded.content_type.as_deref()) {
+        return Err(crate::marketplace::proxy_interception_error(
+            &url,
+            downloaded.content_type.as_deref(),
+        ));
+    }
     let detail = serde_json::from_slice::<PackageDetail>(&downloaded.bytes).map_err(|error| {
         format!("The marketplace answered {url} with something unreadable: {error}")
     })?;
@@ -355,9 +400,21 @@ pub(crate) mod tests {
                             .to_vec()
                     }
                     Some(route) => {
-                        counted.lock().expect("hits").entry(path).or_default().0 += 1;
+                        counted
+                            .lock()
+                            .expect("hits")
+                            .entry(path.clone())
+                            .or_default()
+                            .0 += 1;
+                        let content_type = if path.ends_with(".zip") {
+                            "application/octet-stream"
+                        } else if route.body.starts_with(b"<") {
+                            "text/html; charset=utf-8"
+                        } else {
+                            "application/json"
+                        };
                         let mut head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n",
                             route.body.len()
                         );
                         if let Some(etag) = &route.etag {
@@ -532,5 +589,29 @@ pub(crate) mod tests {
         assert!(package_root(&paths, "acme/review", "../x").is_err());
         assert!(package_root(&paths, "../acme/review", "1.0.0").is_err());
         assert!(package_root(&paths, "acme/review", "1.2.0-beta.1").is_ok());
+    }
+
+    #[test]
+    fn html_proxy_page_on_catalog_is_reported_as_proxy_interception() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(temp.path());
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        routes.lock().expect("routes").insert(
+            "/api/v2/catalog".to_string(),
+            Route {
+                body: b"<html><body>Sign in to proxy</body></html>".to_vec(),
+                etag: None,
+            },
+        );
+        let (base, _) = serve(routes);
+        let err = fetch_catalog(&paths, &base).expect_err("interception");
+        assert!(
+            err.contains(crate::marketplace::PROXY_INTERCEPTION),
+            "{err}"
+        );
+        assert_eq!(
+            crate::marketplace::classify_network_failure(None, &err),
+            Some(crate::marketplace::NetworkFailureKind::ProxyInterception)
+        );
     }
 }

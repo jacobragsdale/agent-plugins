@@ -2,9 +2,7 @@ use super::{
     claim_publisher, compute_listing, latest_version, load_package_with_versions, policy_digest,
     publisher_exists, reviewed_version, PackageRow, VersionRow,
 };
-use crate::publish::archive::{
-    index_skills, inspect_archive, inspect_archive_for_audience, read_zip_files,
-};
+use crate::publish::archive::{inspect_archive, inspect_archive_for_audience, read_zip_files};
 use crate::publish::bindings::{normalize_repo_url, normalize_source_root};
 use crate::publish::model::{
     approval_text, check_target, clip_opt, clip_str, format_commas, merge_tags, normalize_tags,
@@ -25,12 +23,6 @@ use sqlx::{PgConnection, PgPool};
 pub(super) enum Intent {
     Preview,
     Publish,
-}
-
-impl Intent {
-    fn check_live(self, _current: Option<i32>) -> Result<()> {
-        Ok(())
-    }
 }
 
 struct PreparedPublish<'a> {
@@ -96,7 +88,6 @@ pub(super) async fn apply_listing_only(
                 package_id,
                 skills_val.as_ref(),
                 mcp_val.as_ref(),
-                checked.package.listing.as_ref(),
             );
             if audience == AudienceFloor::Official
                 && checked
@@ -303,7 +294,7 @@ impl<'a> PreparedPublish<'a> {
         }
 
         let tags = merge_tags(&given, &checked.package.tags);
-        // Pre-compute skill fingerprints and readme outside any DB transaction.
+        // Compute archive digest and readme outside any DB transaction.
         let archive_for_meta = input.archive.clone();
         let raw_skills = checked.package.skills.clone();
         let (digest, skills, readme) = crate::blocking(move || {
@@ -319,7 +310,7 @@ impl<'a> PreparedPublish<'a> {
                     clip_str(text.trim_start_matches('\u{feff}'), MAX_README)
                 })
             });
-            Ok((digest, index_skills(&raw_skills, &files), readme))
+            Ok((digest, raw_skills, readme))
         })
         .await?;
 
@@ -512,7 +503,7 @@ impl<'a> PreparedPublish<'a> {
                 "Package bytes changed since the preview. Run --dry-run again before releasing.",
             ));
         }
-        let requested_vis = self.input.visibility.map(|v| v.as_db_str().to_string());
+        let requested_vis = self.input.visibility.map(|v| v.as_db().to_string());
         if plan.target_visibility != requested_vis {
             return Err(plans::plan_drift(
                 "Requested visibility differs from the previewed plan. Run --dry-run again.",
@@ -566,7 +557,6 @@ impl<'a> PreparedPublish<'a> {
         let canonical_id = &self.canonical_id;
         let version_str = &self.version;
         let Some((pkg, versions)) = existing else {
-            intent.check_live(None)?;
             let bundle_exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "Bundles" WHERE "Namespace" = $1 AND "BundleId" = $2
@@ -611,7 +601,6 @@ impl<'a> PreparedPublish<'a> {
         check_source_control(pkg, versions, self.input.provenance.as_ref())?;
 
         let previous = latest_version(pkg, versions);
-        intent.check_live(previous.map(|v| v.id))?;
         if let Some(prev) = previous {
             if SemVer::try_parse(&prev.version).is_some_and(|live| self.semver < live) {
                 return Err(version_conflict(
@@ -797,7 +786,7 @@ impl<'a> PreparedPublish<'a> {
             crate::access::rules::apply_publish_access(
                 conn,
                 &self.canonical_id,
-                self.input.visibility.map(Visibility::as_db_str),
+                self.input.visibility.map(Visibility::as_db),
                 &self.input.groups,
                 &self.user.account,
             )
@@ -977,21 +966,16 @@ async fn determine_audience_floor(
     let mut rules = crate::access::load_rules(&state.db).await?;
     if requested_visibility.is_some() || !requested_groups.is_empty() {
         let target = format!("{ns}/{package_id}");
-        let mapped = requested_visibility.map(|vis| match vis {
-            Visibility::Inherit => crate::access::Visibility::Inherit,
-            Visibility::Public => crate::access::Visibility::Public,
-            Visibility::Private => crate::access::Visibility::Private,
-        });
         rules
             .entry(target)
             .and_modify(|r| {
-                if let Some(vis) = mapped {
+                if let Some(vis) = requested_visibility {
                     r.visibility = vis;
                 }
                 r.groups.extend(requested_groups.iter().cloned());
             })
             .or_insert(crate::access::Rule {
-                visibility: mapped.unwrap_or(crate::access::Visibility::Private),
+                visibility: requested_visibility.unwrap_or(Visibility::Private),
                 user_ids: Vec::new(),
                 teams: Vec::new(),
                 groups: requested_groups.to_vec(),
@@ -1163,7 +1147,6 @@ fn version_view(
             .listing_digest
             .clone()
             .or_else(|| pkg.listing_digest.clone()),
-        effective_visibility: None,
         metadata_only: None,
     }
 }

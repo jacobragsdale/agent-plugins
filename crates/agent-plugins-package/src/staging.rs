@@ -1061,8 +1061,6 @@ fn copy_adjacent_mcp_listing(
 pub struct NarrowRepoArchive {
     pub archive: Vec<u8>,
     pub files: Vec<String>,
-    pub has_manifest: bool,
-    pub package_ids: Vec<String>,
 }
 
 pub fn stage_repository_narrow(
@@ -1171,14 +1169,7 @@ pub fn stage_repository_narrow(
         .map(|p| crate::catalog::relative_path(&staged_root, &p))
         .collect::<Result<Vec<_>, _>>()?;
     let archive = zip_tree(&staged_root)?;
-    package_ids.sort();
-    package_ids.dedup();
-    Ok(NarrowRepoArchive {
-        archive,
-        files,
-        has_manifest,
-        package_ids,
-    })
+    Ok(NarrowRepoArchive { archive, files })
 }
 
 /// Finds MCP documents outside discovered skill folders: every `*.json` directly inside an `mcp/`

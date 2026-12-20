@@ -6,9 +6,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
-# `schema` builds the JSON Schema generator for source manifests
-# (`source_manifest_schema_json`). The desktop app only parses manifests and
-# can drop it with `default-features = false`.
+# `schema` builds the JSON Schema generators for source manifests and discovery listings.
 [features]
 default = ["schema"]
 schema = ["dep:schemars"]

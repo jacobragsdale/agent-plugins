@@ -260,11 +260,12 @@ function showResult(data){
     :"Try "+name+" in a new chat"+(apps?" in "+apps:"")+".";
   if(names){
     const subject=data.connected.length===1?names+" is":data.connected.length+" agents are";
+    const askAgent=data.connected.length===1?names:"a connected agent";
     title=data.synced?(data.upgraded?"Agent Plugins updated":subject+" connected"):subject+" configured locally";
     intro=data.synced
-      ? (data.pendingInstall?"Review "+data.pendingInstall.name+" before installing it.":"Return to the marketplace to choose a plugin.")
+      ? (data.pendingInstall?"Review "+data.pendingInstall.name+" before installing it.":"Return to the marketplace to choose a plugin, or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues.")
       : "Your settings were saved on this computer.";
-    if(data.kept && !data.pendingInstall)intro=data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place.";
+    if(data.kept && !data.pendingInstall)intro=data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. Return to the marketplace or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues.";
     if(data.connected.length>1 || data.upgraded)intro=(data.synced?"Connected to ":"Configured ")+names+". "+intro;
   }else if(data.isBundle){
     const count=data.completed.length;

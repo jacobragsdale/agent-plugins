@@ -1,6 +1,6 @@
 //! Explicit discovery evaluation (`agent-plugins discovery test`).
 //!
-//! Offline by default (`LocalOnly`), scoring authored examples and optional
+//! Offline by default, scoring authored examples and optional
 //! reviewer YAML fixtures against the shared ranker. With `--live`, fetches
 //! the caller's authorized catalog (`AuthenticatedRead`), substitutes the local
 //! candidate in-memory for its current revision, and never publishes or sends
@@ -8,7 +8,7 @@
 
 use super::author::validation_namespace;
 use super::discover::scratch_dir;
-use super::effects::{AuthenticatedRead, LocalOnly};
+use super::effects::AuthenticatedRead;
 use crate::cli::{DiscoveryCommand, DiscoveryTestArgs};
 use crate::error::CliError;
 use crate::output::{Report, Text};
@@ -259,7 +259,7 @@ fn candidate_from_inspection(
     (pkg, authored_cases)
 }
 
-pub fn run_test(args: &DiscoveryTestArgs, session: &Session) -> Result<Report, CliError> {
+fn run_test(args: &DiscoveryTestArgs, session: &Session) -> Result<Report, CliError> {
     let root = args
         .path
         .canonicalize()
@@ -340,7 +340,6 @@ pub fn run_test(args: &DiscoveryTestArgs, session: &Session) -> Result<Report, C
         pool.push(candidate.clone());
         (pool, teams, "live")
     } else {
-        let _guard = LocalOnly::new();
         (vec![candidate.clone()], Vec::new(), "offline")
     };
 

@@ -114,7 +114,7 @@ export function PluginIcon({
   );
 }
 
-function PlugIcon(): ReactElement {
+export function PlugIcon({ className }: { readonly className?: string } = {}): ReactElement {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -123,6 +123,7 @@ function PlugIcon(): ReactElement {
       strokeWidth="2"
       strokeLinecap="round"
       aria-hidden="true"
+      className={className}
     >
       <path d="M9 3v5m6-5v5M4 8h16M6 8v4a6 6 0 0 0 12 0V8m-6 10v4" />
     </svg>

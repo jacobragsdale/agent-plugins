@@ -1,8 +1,8 @@
 //! Ranked in-memory search over already-authorized catalog packages.
 //!
-//! Shared by the marketplace server (`GET /api/v2/search`), the local helper
-//! (`search_marketplace`, `agent-plugins search`), and explicit discovery tests
-//! (`agent-plugins discovery test`) so local tests, CLI, MCP, and the portal
+//! Shared by the marketplace server (`GET /api/v2/search`), the CLI
+//! (`agent-plugins search`), and explicit discovery tests
+//! (`agent-plugins discovery test`) so local tests, CLI, and the portal
 //! rank identically.
 //!
 //! Example prompts from `discovery.yaml` are deliberately NOT indexed here so
@@ -83,7 +83,6 @@ pub struct SearchHit<'a> {
     pub package: &'a CatalogPackage,
     pub winning_component: String,
     pub score: f64,
-    pub text_score: f64,
     pub reason: String,
     pub matched_terms: Vec<MatchedTerm>,
     pub closest_alternative: Option<AlternativeMatch>,
@@ -352,7 +351,6 @@ fn score_package<'a>(
         package: pkg,
         winning_component,
         score,
-        text_score,
         reason,
         matched_terms,
         closest_alternative: None,

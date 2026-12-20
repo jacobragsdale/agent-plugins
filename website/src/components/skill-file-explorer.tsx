@@ -9,13 +9,12 @@ import {
   Skeleton,
 } from "@basis/ui";
 import { CodeEditor, MarkdownPreview } from "@basis/ui/editor";
-import type { EditorLanguage } from "@basis/ui/editor";
-import { splitFrontmatter } from "@basis/ui/markdown";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
 import { usePackageFile, usePackageFiles } from "#api/client.ts";
 import type { ArchiveFileEntry } from "#api/client.ts";
+import { detectLanguage, fileExtension, stripMarkdownFrontmatter } from "#skill-files.ts";
 
 interface TreeNode {
   readonly name: string;
@@ -59,51 +58,6 @@ function buildTree(files: readonly ArchiveFileEntry[]): TreeNode[] {
         return a.name.localeCompare(b.name);
       });
   return sortNodes(root);
-}
-
-export function fileExtension(path: string): string {
-  const base = path.split("/").pop() ?? "";
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0 || dot === base.length - 1) return "";
-  return base.slice(dot + 1).toLowerCase();
-}
-
-export function detectLanguage(path: string): EditorLanguage {
-  switch (fileExtension(path)) {
-    case "md":
-    case "markdown":
-      return "markdown";
-    case "json":
-      return "json";
-    case "py":
-      return "python";
-    case "sh":
-    case "bash":
-    case "zsh":
-      return "shell";
-    case "ps1":
-      return "powershell";
-    case "sql":
-      return "sql";
-    case "yml":
-    case "yaml":
-      return "yaml";
-    default:
-      return "plaintext";
-  }
-}
-
-export function stripMarkdownFrontmatter(content: string): string {
-  const { frontmatter, body } = splitFrontmatter(content);
-  if (frontmatter === undefined) return content;
-  const firstLine = frontmatter
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && !line.startsWith("#"));
-  if (firstLine === undefined || /^[A-Za-z_][A-Za-z0-9_.-]*\s*:/u.test(firstLine)) {
-    return body;
-  }
-  return content;
 }
 
 function formatBytes(bytes: number): string {
@@ -275,7 +229,7 @@ export function SkillFileExplorer({
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
 
-  const tree = useMemo(() => buildTree(files ?? []), [files]);
+  const tree = buildTree(files ?? []);
   const activePath = chosenPath ?? (files ? pickDefaultFile(files) : null);
   const activeEntry = files?.find((f) => f.path === activePath);
 
@@ -331,7 +285,7 @@ export function SkillFileExplorer({
         {/* Left pane: Skill folder tree */}
         <div className="flex h-32 shrink-0 flex-col md:h-full md:w-56 border-b border-border bg-muted/20 md:border-r md:border-b-0">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="text-xs font-semibold uppercase text-muted-foreground">
               Files
             </span>
             <Badge variant="outline">{files.length}</Badge>

@@ -22,14 +22,11 @@ pub(super) struct Resolved {
     pub missing: Vec<String>,
 }
 
-/// Reads the values of `referenced` names (and, with `every_declared`, of
-/// every declared name, for a stdio server that reads its variables itself).
-/// A reference to an undeclared name is an error, and that name is never
-/// read.
+/// Reads the values of `referenced` names. A reference to an undeclared name
+/// is an error, and that name is never read.
 pub(super) fn resolve(
     target: &BridgeTarget,
     referenced: &BTreeSet<String>,
-    every_declared: bool,
     env: &dyn EnvSource,
 ) -> Result<Resolved, String> {
     let undeclared: Vec<String> = referenced
@@ -45,13 +42,8 @@ pub(super) fn resolve(
             if undeclared.len() == 1 { "it" } else { "them" },
         ));
     }
-    let wanted: BTreeSet<&String> = if every_declared {
-        target.declared_env.iter().collect()
-    } else {
-        referenced.iter().collect()
-    };
-    let values: BTreeMap<String, String> = wanted
-        .into_iter()
+    let values: BTreeMap<String, String> = referenced
+        .iter()
         .filter_map(|name| {
             env.get(name)
                 .filter(|value| !value.is_empty())

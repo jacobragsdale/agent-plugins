@@ -664,7 +664,7 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
                 {createdToken && (
                   <Alert>
                     <AlertTitle>Copy your new token now</AlertTitle>
-                    <AlertDescription className="mt-2 flex items-center justify-between gap-2 rounded bg-muted px-3 py-2 font-mono text-xs">
+                    <AlertDescription className="mt-2 flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 font-mono text-xs">
                       <details className="min-w-0">
                         <summary className="cursor-pointer">Show {createdToken.prefix}…</summary>
                         <Input

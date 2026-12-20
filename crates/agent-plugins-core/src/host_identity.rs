@@ -86,19 +86,6 @@ pub fn negotiate_token(_host: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-#[cfg(not(windows))]
-pub fn free_disk_bytes(_path: &std::path::Path) -> Option<u64> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn long_paths_enabled() -> Option<bool> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn attach_parent_console() {}
-
 #[cfg(windows)]
 fn join_state() -> JoinState {
     windows::join_state()
@@ -110,33 +97,11 @@ pub fn negotiate_token(host: &str) -> Result<Option<String>, String> {
 }
 
 #[cfg(windows)]
-pub fn free_disk_bytes(path: &std::path::Path) -> Option<u64> {
-    windows::free_disk_bytes(path)
-}
-
-#[cfg(windows)]
-pub fn long_paths_enabled() -> Option<bool> {
-    winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
-        .open_subkey(r"SYSTEM\CurrentControlSet\Control\FileSystem")
-        .ok()
-        .and_then(|key| key.get_value::<u32, _>("LongPathsEnabled").ok())
-        .map(|value| value != 0)
-}
-
-/// A release build hides its console window; a CLI invocation reattaches to
-/// the parent console so its output is visible.
-#[cfg(windows)]
-pub fn attach_parent_console() {
-    windows::attach_parent_console();
-}
-
-#[cfg(windows)]
 mod windows {
     use super::JoinState;
     use base64::Engine as _;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt as _;
-    use std::path::Path;
     use std::ptr;
     use windows_sys::Win32::Foundation::{SEC_E_OK, SEC_I_CONTINUE_NEEDED};
     use windows_sys::Win32::NetworkManagement::NetManagement::{
@@ -149,8 +114,6 @@ mod windows {
         SECURITY_NATIVE_DREP,
     };
     use windows_sys::Win32::Security::Credentials::SecHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
@@ -304,29 +267,6 @@ mod windows {
             FreeCredentialsHandle(&credentials);
         }
         result
-    }
-
-    pub(super) fn free_disk_bytes(path: &Path) -> Option<u64> {
-        let wide_path = wide(&path.display().to_string());
-        let mut free = 0u64;
-        // SAFETY: the path is NUL-terminated and `free` outlives the call.
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide_path.as_ptr(),
-                &mut free,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        (ok != 0).then_some(free)
-    }
-
-    pub(super) fn attach_parent_console() {
-        // SAFETY: attaching to the parent console has no preconditions; failure
-        // (no parent console) is harmless.
-        unsafe {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
     }
 }
 

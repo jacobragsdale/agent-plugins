@@ -1,12 +1,11 @@
 use super::model::{
     check_ids, format_commas, ordinal_cmp, CheckFailure, CheckedArchive, DryRunFile,
-    InspectedPackage, SkillFacts, ValidationError, MANIFEST_FILE, MAX_ARCHIVE_BYTES, MAX_ENTRIES,
-    MAX_FILES, MAX_UNCOMPRESSED_BYTES,
+    InspectedPackage, ValidationError, MANIFEST_FILE, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_FILES,
+    MAX_UNCOMPRESSED_BYTES,
 };
 use crate::{Error, Result};
 use agent_plugins_package::staging::{stage_tree, zip_tree, StageRequest};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
@@ -607,62 +606,6 @@ fn inspect_archive_sync(
     })
 }
 
-/// Computes content fingerprints for each skill in the archive, matching `Guidance.Inspect`
-/// byte-for-byte (only text `.md`/`.txt` files, valid UTF-8, no NUL/shebang, no scripts,
-/// explicit `manual == Some(false)`, no nested `SKILL.md`).
-pub fn index_skills(skills: &[SkillFacts], files: &BTreeMap<String, Vec<u8>>) -> Vec<SkillFacts> {
-    skills
-        .iter()
-        .map(|skill| inspect_skill(skill, files))
-        .collect()
-}
-
-pub fn inspect_skill(skill: &SkillFacts, files: &BTreeMap<String, Vec<u8>>) -> SkillFacts {
-    let mut out = skill.clone();
-    out.fingerprint = None;
-
-    let Some(root) = skill.path.as_deref().filter(|p| !p.is_empty()) else {
-        return out;
-    };
-    if skill.has_scripts || skill.manual != Some(false) {
-        return out;
-    }
-
-    let prefix = format!("{}/", root.trim_end_matches('/'));
-    let root_skill_md = format!("{prefix}SKILL.md");
-    if !files.contains_key(&root_skill_md) {
-        return out;
-    }
-
-    let mut matching: Vec<(&str, &[u8])> = files
-        .iter()
-        .filter(|(path, _)| path.starts_with(&prefix))
-        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
-        .collect();
-    matching.sort_by(|(a, _), (b, _)| ordinal_cmp(a, b));
-
-    let mut hasher = Sha256::new();
-    for (path, bytes) in matching {
-        let nested_skill_md =
-            path != root_skill_md && ends_with_ignore_ascii_case(path, "/skill.md");
-        let ext = csharp_extension(path);
-        let allowed_ext = ext.eq_ignore_ascii_case(".md") || ext.eq_ignore_ascii_case(".txt");
-        if nested_skill_md
-            || !allowed_ext
-            || bytes.contains(&0)
-            || bytes.starts_with(b"#!")
-            || std::str::from_utf8(bytes).is_err()
-        {
-            return out;
-        }
-        hasher.update(Sha256::digest(&path.as_bytes()[prefix.len()..]));
-        hasher.update(Sha256::digest(bytes));
-    }
-
-    out.fingerprint = Some(hex::encode(hasher.finalize()));
-    out
-}
-
 pub fn diff_files(
     proposed: &BTreeMap<String, Vec<u8>>,
     live: &BTreeMap<String, Vec<u8>>,
@@ -790,14 +733,4 @@ fn ends_with_ignore_ascii_case(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len()
         && text.is_char_boundary(text.len() - suffix.len())
         && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-}
-
-/// Matches .NET `Path.GetExtension(path)`: returns `""` if no dot or dot is the last character
-/// of the file name, otherwise `".ext"`.
-fn csharp_extension(path: &str) -> &str {
-    let file_name = path.rsplit('/').next().unwrap_or(path);
-    match file_name.rfind('.') {
-        Some(dot) if dot + 1 < file_name.len() => &file_name[dot..],
-        _ => "",
-    }
 }

@@ -58,7 +58,18 @@ impl Visibility {
         }
     }
 
-    pub(crate) fn as_db(self) -> &'static str {
+    pub(crate) fn parse_wire(value: &str) -> Result<Self> {
+        match value {
+            "inherit" => Ok(Self::Inherit),
+            "public" => Ok(Self::Public),
+            "private" => Ok(Self::Private),
+            other => Err(Error::invalid(format!(
+                "Who can install it is inherit, public, or private, not {other}."
+            ))),
+        }
+    }
+
+    pub(crate) const fn as_db(self) -> &'static str {
         match self {
             Self::Inherit => "Inherit",
             Self::Public => "Public",
@@ -406,7 +417,9 @@ impl View {
     }
 }
 
-/// Mounts all access, catalog, detail, team, directory, and bundle routes relative to `/api/v2`.
+pub(crate) use catalog::if_none_match_hit;
+
+/// Mounts all access, catalog, detail, team, and bundle routes relative to `/api/v2`.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -415,7 +428,6 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/search", get(catalog::get_search))
         .route("/recommendations", get(catalog::get_recommendations))
-        .route("/mine", get(catalog::get_mine))
         .route("/packages/{ns}/{packageId}", get(catalog::get_package))
         .route("/access/{ns}", get(rules::get_space).put(rules::set_space))
         .route(
@@ -438,14 +450,9 @@ pub fn routes() -> Router<AppState> {
             "/teams/{ns}/oidc-publishers",
             put(teams::add_oidc_publisher).delete(teams::remove_oidc_publisher),
         )
-        .route("/directory", get(teams::directory))
         .route(
             "/bundles/{ns}/{id}",
             get(bundles::get).put(bundles::save).delete(bundles::delete),
-        )
-        .route(
-            "/bundles/{ns}/{id}/access-check",
-            get(bundles::access_check),
         )
 }
 
@@ -717,21 +724,17 @@ pub(crate) fn trust_tier(servers: &[wire::McpServerFacts], config: &Config) -> O
         return None;
     }
     if servers.iter().any(|s| !s.remote) {
-        return Some("local".to_string());
+        return Some(crate::publish::model::TRUST_LOCAL.to_string());
     }
     let allowed = config.list("Mcp__AllowedRemoteDomains");
     if servers
         .iter()
-        .all(|s| is_internal_remote(s.url.as_deref(), &allowed))
+        .all(|s| crate::publish::model::is_internal_url(s.url.as_deref(), &allowed))
     {
-        Some("internal-remote".to_string())
+        Some(crate::publish::model::TRUST_INTERNAL_REMOTE.to_string())
     } else {
-        Some("external-remote".to_string())
+        Some(crate::publish::model::TRUST_EXTERNAL_REMOTE.to_string())
     }
-}
-
-pub(crate) fn is_internal_remote(url: Option<&str>, allowed_domains: &[String]) -> bool {
-    crate::publish::model::is_internal_url(url, allowed_domains)
 }
 
 pub(crate) fn lane(ns: &str, publisher: Option<&PublisherInfo>) -> &'static str {
@@ -823,31 +826,18 @@ pub(crate) async fn load_publishers(
         owner_account: Option<String>,
     }
 
-    let rows: Vec<Row> = if let Some(ns_list) = namespaces {
-        sqlx::query_as(
-            r#"SELECT p."Namespace" AS namespace, p."DisplayName" AS display_name,
-                      p."Kind" AS kind, p."StarterKitNamespace" AS starter_kit_namespace,
-                      p."StarterKitBundleId" AS starter_kit_bundle_id,
-                      u."Account" AS owner_account
-               FROM "Publishers" p
-               LEFT JOIN "Users" u ON u."Id" = p."OwnerUserId"
-               WHERE p."Namespace" = ANY($1)"#,
-        )
-        .bind(ns_list)
-        .fetch_all(db)
-        .await?
-    } else {
-        sqlx::query_as(
-            r#"SELECT p."Namespace" AS namespace, p."DisplayName" AS display_name,
-                      p."Kind" AS kind, p."StarterKitNamespace" AS starter_kit_namespace,
-                      p."StarterKitBundleId" AS starter_kit_bundle_id,
-                      u."Account" AS owner_account
-               FROM "Publishers" p
-               LEFT JOIN "Users" u ON u."Id" = p."OwnerUserId""#,
-        )
-        .fetch_all(db)
-        .await?
-    };
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT p."Namespace" AS namespace, p."DisplayName" AS display_name,
+                  p."Kind" AS kind, p."StarterKitNamespace" AS starter_kit_namespace,
+                  p."StarterKitBundleId" AS starter_kit_bundle_id,
+                  u."Account" AS owner_account
+           FROM "Publishers" p
+           LEFT JOIN "Users" u ON u."Id" = p."OwnerUserId"
+           WHERE ($1::text[] IS NULL OR p."Namespace" = ANY($1))"#,
+    )
+    .bind(namespaces)
+    .fetch_all(db)
+    .await?;
 
     Ok(rows
         .into_iter()

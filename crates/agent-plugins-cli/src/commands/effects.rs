@@ -1,11 +1,10 @@
-//! Enforceable effect modes and request deadlines for authoring and publishing.
-//!
-//! Commands construct the narrowest guard matching their declared effect:
-//! - [`LocalOnly`] has no HTTP methods at all, so offline commands cannot leak files.
+//! Request clients with explicit effect boundaries and deadlines for authoring
+//! and publishing commands:
 //! - [`AuthenticatedRead`] allows only GET requests with a bounded deadline.
-//! - [`PreviewUpload`] allows GET reads and preview uploads (always forcing `dryRun=true`).
+//! - [`PreviewUpload`] uploads preview multipart forms with `dryRun=true`.
 //! - [`WriteClient`] allows authenticated reads, JSON writes, and release uploads.
 
+use super::parse_json_body;
 use crate::error::CliError;
 use agent_plugins_core::marketplace::{self, ApiError};
 use reqwest::blocking::multipart::Form;
@@ -13,18 +12,8 @@ use reqwest::Method;
 use serde_json::Value;
 use std::time::Duration;
 
-pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
-pub const DEFAULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Local-only work: no marketplace transport is accessible through this guard.
-#[derive(Clone, Copy, Debug)]
-pub struct LocalOnly;
-
-impl LocalOnly {
-    pub const fn new() -> Self {
-        Self
-    }
-}
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Authenticated read-only marketplace client with an explicit request deadline.
 #[derive(Clone, Copy, Debug)]
@@ -94,15 +83,4 @@ impl WriteClient {
     pub fn upload(&self, path: &str, form: Form) -> Result<(u16, String), ApiError> {
         marketplace::upload_with_timeout(path, form, self.upload_timeout)
     }
-}
-
-fn parse_json_body(path: &str, text: &str) -> Result<Value, CliError> {
-    if text.trim().is_empty() {
-        return Ok(Value::Null);
-    }
-    serde_json::from_str(text).map_err(|error| {
-        CliError::internal(format!(
-            "The marketplace answered {path} with something Agent Plugins can't read: {error}"
-        ))
-    })
 }

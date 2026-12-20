@@ -25,8 +25,7 @@ pub fn routes() -> Router<AppState> {
             "/admin/taxonomy/systems/{id}",
             put(upsert_system).delete(delete_system),
         )
-        .route("/admin/taxonomy/vocabularies", put(update_vocabularies))
-        .route("/preferences", get(get_preferences).put(save_preferences))
+        .route("/preferences", get(get_preferences))
         .route("/preferences/decline", post(decline_package))
         .route(
             "/preferences/decline/{ns}/{packageId}",
@@ -53,8 +52,7 @@ struct SystemRow {
     updated_at: DateTime<Utc>,
 }
 
-/// Loads the public (group-free) taxonomy snapshot for validation and CLI export.
-pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
+async fn load_taxonomy_rows(db: &PgPool) -> Result<(MetaRow, Vec<SystemRow>)> {
     let meta: MetaRow = sqlx::query_as(
         r#"SELECT "Revision" AS revision, "Categories" AS categories,
                   "Capabilities" AS capabilities, "Roles" AS roles
@@ -63,7 +61,6 @@ pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
     )
     .fetch_one(db)
     .await?;
-
     let systems: Vec<SystemRow> = sqlx::query_as(
         r#"SELECT "Id" AS id, "DisplayName" AS display_name, "Aliases" AS aliases,
                   "OwningTeam" AS owning_team, "ApprovedGroups" AS approved_groups,
@@ -73,7 +70,12 @@ pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
     )
     .fetch_all(db)
     .await?;
+    Ok((meta, systems))
+}
 
+/// Loads the public (group-free) taxonomy snapshot for validation and CLI export.
+pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
+    let (meta, systems) = load_taxonomy_rows(db).await?;
     Ok(TaxonomySnapshot {
         revision: format!("rev-{}", meta.revision),
         categories: meta.categories,
@@ -126,24 +128,7 @@ async fn get_admin_taxonomy(
     if !user.is_admin {
         return Err(Error::forbidden("Administrator access required."));
     }
-    let meta: MetaRow = sqlx::query_as(
-        r#"SELECT "Revision" AS revision, "Categories" AS categories,
-                  "Capabilities" AS capabilities, "Roles" AS roles
-           FROM "TaxonomyMeta"
-           WHERE "Id" = 1"#,
-    )
-    .fetch_one(&state.db)
-    .await?;
-    let systems: Vec<SystemRow> = sqlx::query_as(
-        r#"SELECT "Id" AS id, "DisplayName" AS display_name, "Aliases" AS aliases,
-                  "OwningTeam" AS owning_team, "ApprovedGroups" AS approved_groups,
-                  "UpdatedBy" AS updated_by, "UpdatedAt" AS updated_at
-           FROM "TaxonomySystems"
-           ORDER BY "Id""#,
-    )
-    .fetch_all(&state.db)
-    .await?;
-
+    let (meta, systems) = load_taxonomy_rows(&state.db).await?;
     Ok(Json(AdminTaxonomyView {
         revision: format!("rev-{}", meta.revision),
         categories: meta.categories,
@@ -195,8 +180,8 @@ async fn upsert_system(
             "Provide a system display name (1–120 characters).",
         ));
     }
-    let aliases = clean_terms(&req.aliases, false);
-    let groups = clean_terms(&req.approved_groups, false);
+    let aliases = clean_terms(&req.aliases);
+    let groups = clean_terms(&req.approved_groups);
     let owning = req
         .owning_team
         .as_deref()
@@ -267,60 +252,6 @@ async fn delete_system(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct UpdateVocabulariesRequest {
-    categories: Option<Vec<String>>,
-    capabilities: Option<Vec<String>>,
-    roles: Option<Vec<String>>,
-}
-
-/// `PUT /api/v2/admin/taxonomy/vocabularies`
-async fn update_vocabularies(
-    State(state): State<AppState>,
-    Extension(user): Extension<Identity>,
-    Json(req): Json<UpdateVocabulariesRequest>,
-) -> Result<Json<AdminTaxonomyView>> {
-    if !user.is_admin {
-        return Err(Error::forbidden("Administrator access required."));
-    }
-    let mut tx = state.db.begin().await?;
-    if let Some(cats) = &req.categories {
-        let cleaned = clean_slugs(cats, "categories")?;
-        sqlx::query(r#"UPDATE "TaxonomyMeta" SET "Categories" = $1 WHERE "Id" = 1"#)
-            .bind(&cleaned)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(caps) = &req.capabilities {
-        let cleaned = clean_slugs(caps, "capabilities")?;
-        sqlx::query(r#"UPDATE "TaxonomyMeta" SET "Capabilities" = $1 WHERE "Id" = 1"#)
-            .bind(&cleaned)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(roles) = &req.roles {
-        let cleaned = clean_slugs(roles, "roles")?;
-        sqlx::query(r#"UPDATE "TaxonomyMeta" SET "Roles" = $1 WHERE "Id" = 1"#)
-            .bind(&cleaned)
-            .execute(&mut *tx)
-            .await?;
-    }
-    sqlx::query(r#"UPDATE "TaxonomyMeta" SET "Revision" = "Revision" + 1, "UpdatedAt" = now() WHERE "Id" = 1"#)
-        .execute(&mut *tx)
-        .await?;
-    db::audit(
-        &mut tx,
-        &user.account,
-        "taxonomy.vocabularies.set",
-        "taxonomy",
-        None,
-    )
-    .await?;
-    tx.commit().await?;
-    get_admin_taxonomy(State(state), Extension(user)).await
-}
-
 // =========================================================================
 // User discovery preferences (backed by DiscoveryProfiles)
 // =========================================================================
@@ -332,14 +263,6 @@ pub struct UserPreferencesView {
     pub official_only: bool,
     pub exclusions: Vec<String>,
     pub revision: String,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct SavePreferencesRequest {
-    automatic: Option<bool>,
-    official_only: Option<bool>,
-    exclusions: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -397,48 +320,37 @@ async fn get_preferences(
     Ok(Json(load_preferences(&state.db, uid).await?))
 }
 
-/// `PUT /api/v2/preferences`
-async fn save_preferences(
-    State(state): State<AppState>,
-    Extension(user): Extension<Identity>,
-    Json(req): Json<SavePreferencesRequest>,
-) -> Result<Json<UserPreferencesView>> {
-    let uid = user.person()?;
-    let cleaned = match req.exclusions {
-        Some(list) => Some(clean_package_ids(&list)?),
-        None => None,
-    };
-    let mut tx = state.db.begin().await?;
+async fn update_exclusions(
+    db: &PgPool,
+    uid: i32,
+    mutate: impl FnOnce(Vec<String>) -> Vec<String>,
+) -> Result<UserPreferencesView> {
+    let mut tx = db.begin().await?;
     db::lock(&mut tx, &format!("prefs:{uid}")).await?;
     let current = load_preferences(&mut *tx, uid).await?;
-    let automatic = req.automatic.unwrap_or(current.automatic);
-    let official_only = req.official_only.unwrap_or(current.official_only);
-    let exclusions = cleaned.unwrap_or(current.exclusions);
+    let exclusions = mutate(current.exclusions);
     let revision = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "DiscoveryProfiles" ("UserId", "Automatic", "OfficialOnly", "Exclusions", "Revision")
            VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT ("UserId") DO UPDATE SET
-               "Automatic" = EXCLUDED."Automatic",
-               "OfficialOnly" = EXCLUDED."OfficialOnly",
                "Exclusions" = EXCLUDED."Exclusions",
                "Revision" = EXCLUDED."Revision""#,
     )
     .bind(uid)
-    .bind(automatic)
-    .bind(official_only)
+    .bind(current.automatic)
+    .bind(current.official_only)
     .bind(&exclusions)
     .bind(revision)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-
-    Ok(Json(UserPreferencesView {
-        automatic,
-        official_only,
+    Ok(UserPreferencesView {
+        automatic: current.automatic,
+        official_only: current.official_only,
         exclusions,
         revision: revision.to_string(),
-    }))
+    })
 }
 
 /// `POST /api/v2/preferences/decline`
@@ -450,35 +362,13 @@ async fn decline_package(
     let uid = user.person()?;
     let id = req.package_id.trim().to_ascii_lowercase();
     let cleaned = clean_package_ids(&[id])?;
-    let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, &format!("prefs:{uid}")).await?;
-    let current = load_preferences(&mut *tx, uid).await?;
-    let mut set: BTreeSet<String> = current.exclusions.into_iter().collect();
-    set.extend(cleaned);
-    let exclusions: Vec<String> = set.into_iter().collect();
-    let revision = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DiscoveryProfiles" ("UserId", "Automatic", "OfficialOnly", "Exclusions", "Revision")
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT ("UserId") DO UPDATE SET
-               "Exclusions" = EXCLUDED."Exclusions",
-               "Revision" = EXCLUDED."Revision""#,
-    )
-    .bind(uid)
-    .bind(current.automatic)
-    .bind(current.official_only)
-    .bind(&exclusions)
-    .bind(revision)
-    .execute(&mut *tx)
+    let updated = update_exclusions(&state.db, uid, |current| {
+        let mut set: BTreeSet<String> = current.into_iter().collect();
+        set.extend(cleaned);
+        set.into_iter().collect()
+    })
     .await?;
-    tx.commit().await?;
-
-    Ok(Json(UserPreferencesView {
-        automatic: current.automatic,
-        official_only: current.official_only,
-        exclusions,
-        revision: revision.to_string(),
-    }))
+    Ok(Json(updated))
 }
 
 /// `DELETE /api/v2/preferences/decline/{ns}/{packageId}`
@@ -489,40 +379,14 @@ async fn restore_package(
 ) -> Result<Json<UserPreferencesView>> {
     let uid = user.person()?;
     let target = format!("{ns}/{package_id}").to_ascii_lowercase();
-    let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, &format!("prefs:{uid}")).await?;
-    let current = load_preferences(&mut *tx, uid).await?;
-    let exclusions: Vec<String> = current
-        .exclusions
-        .into_iter()
-        .filter(|item| item != &target)
-        .collect();
-    let revision = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DiscoveryProfiles" ("UserId", "Automatic", "OfficialOnly", "Exclusions", "Revision")
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT ("UserId") DO UPDATE SET
-               "Exclusions" = EXCLUDED."Exclusions",
-               "Revision" = EXCLUDED."Revision""#,
-    )
-    .bind(uid)
-    .bind(current.automatic)
-    .bind(current.official_only)
-    .bind(&exclusions)
-    .bind(revision)
-    .execute(&mut *tx)
+    let updated = update_exclusions(&state.db, uid, |current| {
+        current.into_iter().filter(|item| item != &target).collect()
+    })
     .await?;
-    tx.commit().await?;
-
-    Ok(Json(UserPreferencesView {
-        automatic: current.automatic,
-        official_only: current.official_only,
-        exclusions,
-        revision: revision.to_string(),
-    }))
+    Ok(Json(updated))
 }
 
-fn clean_terms(values: &[String], lowercase: bool) -> Vec<String> {
+fn clean_terms(values: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for raw in values {
@@ -530,36 +394,11 @@ fn clean_terms(values: &[String], lowercase: bool) -> Vec<String> {
         if t.is_empty() {
             continue;
         }
-        let val = if lowercase {
-            t.to_ascii_lowercase()
-        } else {
-            t.to_string()
-        };
-        if seen.insert(val.to_ascii_lowercase()) {
-            out.push(val);
+        if seen.insert(t.to_ascii_lowercase()) {
+            out.push(t.to_string());
         }
     }
     out
-}
-
-fn clean_slugs(values: &[String], field: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for raw in values {
-        let slug = raw.trim().to_ascii_lowercase();
-        if slug.is_empty() {
-            continue;
-        }
-        if !is_slug(&slug) {
-            return Err(Error::invalid(format!(
-                "{field} entry `{slug}` must use lowercase letters, digits, and single hyphens."
-            )));
-        }
-        if seen.insert(slug.clone()) {
-            out.push(slug);
-        }
-    }
-    Ok(out)
 }
 
 fn clean_package_ids(values: &[String]) -> Result<Vec<String>> {

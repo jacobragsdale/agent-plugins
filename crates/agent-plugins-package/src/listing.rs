@@ -45,17 +45,6 @@ impl AudienceFloor {
             Self::Official => "official",
         }
     }
-
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "personal" => Ok(Self::Personal),
-            "shared" => Ok(Self::Shared),
-            "official" => Ok(Self::Official),
-            other => Err(format!(
-                "Audience must be personal, shared, or official, not {other:?}."
-            )),
-        }
-    }
 }
 
 /// Small, closed vocabulary for declared component effects.
@@ -89,17 +78,6 @@ impl SideEffect {
         }
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "read" => Some(Self::Read),
-            "write" => Some(Self::Write),
-            "delete" => Some(Self::Delete),
-            "execute" => Some(Self::Execute),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
-    }
-
     /// Consequence rank for bundle rollups: `delete > execute > write > unknown > read`.
     pub fn severity_rank(self) -> u8 {
         match self {
@@ -125,12 +103,6 @@ pub fn roll_up_side_effects(effects: impl IntoIterator<Item = SideEffect>) -> Ve
             .then_with(|| a.as_str().cmp(b.as_str()))
     });
     ordered
-}
-
-pub fn most_consequential_effect(
-    effects: impl IntoIterator<Item = SideEffect>,
-) -> Option<SideEffect> {
-    roll_up_side_effects(effects).into_iter().next()
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -2080,14 +2052,7 @@ fn normalize_phrase(text: &str) -> String {
 }
 
 pub fn is_slug(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && !value.contains("--")
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    validate_package_id(value, "slug").is_ok()
 }
 
 pub fn is_valid_component_ref(value: &str) -> bool {
@@ -2329,5 +2294,17 @@ behavior:
                 SideEffect::Read,
             ]
         );
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn schema_matches_the_published_golden_file() {
+        let generated = listing_schema_json().expect("generated schema");
+        let published = include_str!("../../../schemas/v2/discovery.schema.json");
+        let generated =
+            serde_json::from_str::<serde_json::Value>(&generated).expect("generated schema JSON");
+        let published =
+            serde_json::from_str::<serde_json::Value>(published).expect("published schema JSON");
+        assert_eq!(generated, published, "regenerate the discovery schema");
     }
 }

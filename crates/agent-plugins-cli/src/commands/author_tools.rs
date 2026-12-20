@@ -1,7 +1,7 @@
 //! Offline authoring scaffolds, schema, and taxonomy commands:
 //! `author init`, `author schema`, `author taxonomy`.
 
-use super::effects::{AuthenticatedRead, LocalOnly};
+use super::effects::AuthenticatedRead;
 use crate::cli::{AuthorCommand, AuthorInitArgs, AuthorTaxonomyArgs, ScaffoldKind};
 use crate::error::CliError;
 use crate::output::{Report, Text};
@@ -110,8 +110,9 @@ fn repo_agents_md(ns: &str) -> String {
 }
 
 fn repo_azure_pipeline(ns: &str) -> String {
+    let cli_version = env!("CARGO_PKG_VERSION");
     format!(
-        "trigger:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\npr:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\nvariables:\n  NAMESPACE: {ns}\n  PLUGINS_ROOT: plugins\n  CLI_VERSION: '2.1.0'\n\nstages:\n  - stage: Validate\n    jobs:\n      - job: OfflineCheck\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --output validation-report.json --json\n            displayName: Validate plugins offline (no credentials)\n  - stage: Release\n    dependsOn: Validate\n    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))\n    jobs:\n      - job: PublishMain\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --json\n              PLAN_ID=$(agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --dry-run --json | jq -r '.data.planId')\n              agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --if-plan \"$PLAN_ID\" --output release-report.json --json\n            displayName: Preview and publish changed packages\n            env:\n              AGENT_PLUGINS_MARKETPLACE_URL: $(AGENT_PLUGINS_MARKETPLACE_URL)\n              AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)\n"
+        "trigger:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\npr:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\nvariables:\n  NAMESPACE: {ns}\n  PLUGINS_ROOT: plugins\n  CLI_VERSION: '{cli_version}'\n\nstages:\n  - stage: Validate\n    jobs:\n      - job: OfflineCheck\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --output validation-report.json --json\n            displayName: Validate plugins offline (no credentials)\n  - stage: Release\n    dependsOn: Validate\n    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))\n    jobs:\n      - job: PublishMain\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --json\n              PLAN_ID=$(agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --dry-run --json | jq -r '.data.planId')\n              agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --if-plan \"$PLAN_ID\" --output release-report.json --json\n            displayName: Preview and publish changed packages\n            env:\n              AGENT_PLUGINS_MARKETPLACE_URL: $(AGENT_PLUGINS_MARKETPLACE_URL)\n              AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)\n"
     )
 }
 
@@ -130,8 +131,7 @@ fn repo_manifest_json(ns: &str, skill: &str) -> String {
 /// `agent-plugins author init --kind skill|mcp|repo <path>`
 /// Local-write only: creates missing starter files and never overwrites existing work,
 /// creates remotes, or grants access.
-pub fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
-    let _guard = LocalOnly::new();
+fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
     let mut created = Vec::new();
     let mut skipped = Vec::new();
 
@@ -310,8 +310,7 @@ pub fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
 }
 
 /// `agent-plugins author schema` — works completely offline from the shared Rust types.
-pub fn schema() -> Result<Report, CliError> {
-    let _guard = LocalOnly::new();
+fn schema() -> Result<Report, CliError> {
     let doc = author_schema_document();
     let mut text = Text::default();
     text.line(format!(
@@ -324,9 +323,8 @@ pub fn schema() -> Result<Report, CliError> {
 }
 
 /// `agent-plugins author taxonomy` — reads curated taxonomy from the marketplace or a local snapshot.
-pub fn taxonomy(args: &AuthorTaxonomyArgs, session: &Session) -> Result<Report, CliError> {
+fn taxonomy(args: &AuthorTaxonomyArgs, session: &Session) -> Result<Report, CliError> {
     let (mut data, source) = if let Some(snapshot_path) = &args.snapshot {
-        let _guard = LocalOnly::new();
         let raw = std::fs::read_to_string(snapshot_path)
             .map_err(|e| CliError::not_found(format!("{}: {e}", snapshot_path.display())))?;
         let parsed: TaxonomySnapshot = serde_json::from_str(&raw).map_err(|e| {

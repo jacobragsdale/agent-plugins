@@ -319,10 +319,6 @@ fn version_and_help_exit_zero() {
     ] {
         assert!(help.stdout.contains(command), "{command} missing from help");
     }
-    assert!(
-        !help.stdout.contains("remove-from-path"),
-        "hidden commands stay hidden"
-    );
 }
 
 #[test]
@@ -397,6 +393,19 @@ fn a_refused_token_is_auth_exit_7() {
         .env("AGENT_PLUGINS_TOKEN", "ap_pub_expired"));
     let envelope = assert_error(&run, "auth", 7);
     assert_eq!(envelope["error"]["details"]["status"], 401);
+    assert_eq!(
+        envelope["error"]["details"]["marketplaceUrl"],
+        mock.url.as_str()
+    );
+    assert!(envelope["error"]["details"]["authMode"]
+        .as_str()
+        .is_some_and(|mode| mode.contains("team publish token")));
+    assert!(envelope["error"]["details"]["hostAccount"]
+        .as_str()
+        .is_some_and(|host| !host.is_empty()));
+    let hint = envelope["error"]["hint"].as_str().expect("whoami hint");
+    assert!(hint.contains("doctor --json"), "{hint}");
+    assert!(!hint.contains("whoami"), "{hint}");
 }
 
 #[test]
@@ -639,21 +648,241 @@ fn export_writes_a_cowork_plugin_and_a_portable_folder() {
 #[test]
 fn doctor_reports_every_check_in_the_envelope() {
     let sandbox = Sandbox::new();
+    // Default OFFLINE_URL causes marketplace.health to fail with exit 8.
     let run = run(&mut sandbox.command(&["doctor", "--json"]));
-    let envelope = run.json();
-    let checks = match run.code {
-        0 => envelope["data"]["checks"].clone(),
-        8 => envelope["error"]["details"]["checks"].clone(),
-        other => panic!("doctor exited {other}: {run:?}"),
-    };
-    let ids = checks
+    let envelope = assert_error(&run, "validation", 8);
+    let checks = envelope["error"]["details"]["checks"]
         .as_array()
-        .expect("checks")
+        .expect("checks");
+    let ids = checks
         .iter()
         .filter_map(|check| check["id"].as_str())
         .collect::<Vec<_>>();
-    assert!(ids.contains(&"uv"), "{ids:?}");
-    assert!(ids.contains(&"ai-apps"), "{ids:?}");
+    assert_eq!(
+        ids,
+        vec![
+            "marketplace.config",
+            "marketplace.health",
+            "marketplace.auth",
+            "path.cli",
+            "ai-apps",
+            "scheduled-sync",
+            "uv",
+        ]
+    );
+    let health = checks
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["status"], "fail");
+    assert_eq!(health["cause"], "connect_failed");
+    let auth = checks
+        .iter()
+        .find(|c| c["id"] == "marketplace.auth")
+        .unwrap();
+    assert_eq!(auth["status"], "skip");
+}
+
+#[test]
+fn doctor_classifies_health_auth_skew_outdated_proxy_and_timeout() {
+    let health_ok = r#"{"serverVersion":"2.4.0","minimumClientVersion":"1.0.0","latestClientVersion":"2.4.0","environment":"Development","authSchemes":["DevHeader"]}"#;
+    let me_ok = r#"{"account":"ci@contoso.com","namespace":"ci","displayName":"CI","namespaces":["ci"],"admin":false,"groups":[],"teams":[]}"#;
+
+    // 1. Healthy marketplace -> exit 0, all marketplace checks pass.
+    let ok_mock = Mock::start(vec![
+        ("GET", "/api/health", 200, health_ok.to_string()),
+        ("GET", "/api/v2/me", 200, me_ok.to_string()),
+    ]);
+    let sandbox = Sandbox::new();
+    let res = run(sandbox
+        .command(&["doctor", "--fix", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &ok_mock.url)
+        .env("AGENT_PLUGINS_TOKEN", "ap_read_good"));
+    assert_eq!(res.code, 0, "{res:?}");
+    let checks = res.json()["data"]["checks"].as_array().unwrap().clone();
+    assert_eq!(
+        checks
+            .iter()
+            .find(|c| c["id"] == "marketplace.config")
+            .unwrap()["status"],
+        "pass"
+    );
+    assert_eq!(
+        checks
+            .iter()
+            .find(|c| c["id"] == "marketplace.health")
+            .unwrap()["status"],
+        "pass"
+    );
+    assert_eq!(
+        checks
+            .iter()
+            .find(|c| c["id"] == "marketplace.auth")
+            .unwrap()["status"],
+        "pass"
+    );
+
+    // 2. Proxy 407 on /api/health -> proxy_auth_required, exit 8.
+    let proxy_407 = Mock::start(vec![("GET", "/api/health", 407, String::new())]);
+    let res = run(sandbox
+        .command(&["doctor", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &proxy_407.url));
+    let env = assert_error(&res, "validation", 8);
+    let health = env["error"]["details"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["cause"], "proxy_auth_required");
+
+    // 3. Outdated client (minimumClientVersion > CLIENT_VERSION) -> client_outdated, exit 8.
+    let outdated = Mock::start(vec![(
+        "GET",
+        "/api/health",
+        200,
+        r#"{"serverVersion":"99.0.0","minimumClientVersion":"99.0.0","latestClientVersion":"99.0.0","environment":"Production","authSchemes":["Negotiate"]}"#.to_string(),
+    )]);
+    let res = run(sandbox
+        .command(&["doctor", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &outdated.url));
+    let env = assert_error(&res, "validation", 8);
+    let health = env["error"]["details"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["cause"], "client_outdated");
+
+    // 4. Token rejected -> marketplace.auth fails with token_rejected, exit 8.
+    let rejected = Mock::start(vec![
+        ("GET", "/api/health", 200, health_ok.to_string()),
+        (
+            "GET",
+            "/api/v2/me",
+            401,
+            r#"{"title":"Unauthorized"}"#.to_string(),
+        ),
+    ]);
+    let res = run(sandbox
+        .command(&["doctor", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &rejected.url)
+        .env("AGENT_PLUGINS_TOKEN", "ap_read_expired"));
+    let env = assert_error(&res, "validation", 8);
+    let auth = env["error"]["details"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "marketplace.auth")
+        .unwrap();
+    assert_eq!(auth["cause"], "token_rejected");
+
+    // 5. Linux/WSL without token -> wsl_no_token, exit 8.
+    #[cfg(not(windows))]
+    {
+        let res = run(sandbox
+            .command(&["doctor", "--json"])
+            .env("AGENT_PLUGINS_MARKETPLACE_URL", &rejected.url));
+        let env = assert_error(&res, "validation", 8);
+        let auth = env["error"]["details"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "marketplace.auth")
+            .unwrap();
+        assert_eq!(auth["cause"], "wsl_no_token");
+    }
+
+    // 6. HTML proxy interception on /api/health -> proxy_interception, exit 8.
+    let html_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let html_url = format!("http://{}", html_listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = html_listener.accept() {
+            let _ = read_request(&mut stream);
+            let body = "<html><body>Corporate Proxy Sign-In</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let res = run(sandbox
+        .command(&["doctor", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &html_url));
+    let env = assert_error(&res, "validation", 8);
+    let health = env["error"]["details"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["cause"], "proxy_interception");
+
+    // 7. Clock skew > 4 min -> marketplace.health warns with clock_skew, still runs auth.
+    let skew_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let skew_url = format!("http://{}", skew_listener.local_addr().unwrap());
+    let health_body = health_ok.to_string();
+    let me_body = me_ok.to_string();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = skew_listener.accept() {
+                let Some(req) = read_request(&mut stream) else {
+                    continue;
+                };
+                let body = if req.path == "/api/health" {
+                    &health_body
+                } else {
+                    &me_body
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nDate: Mon, 01 Jan 2020 00:00:00 GMT\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+    let res = run(sandbox
+        .command(&["doctor", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &skew_url)
+        .env("AGENT_PLUGINS_TOKEN", "ap_read_good"));
+    assert_eq!(res.code, 0, "{res:?}");
+    let checks = res.json()["data"]["checks"].as_array().unwrap().clone();
+    let health = checks
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["status"], "warn");
+    assert_eq!(health["cause"], "clock_skew");
+    let auth = checks
+        .iter()
+        .find(|c| c["id"] == "marketplace.auth")
+        .unwrap();
+    assert_eq!(auth["status"], "pass");
+
+    // 8. Timeout honoring --timeout 1 -> cause: timeout, exit 8.
+    let slow_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let slow_url = format!("http://{}", slow_listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = slow_listener.accept() {
+            let _ = read_request(&mut stream);
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let res = run(sandbox
+        .command(&["doctor", "--timeout", "1", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &slow_url));
+    let env = assert_error(&res, "validation", 8);
+    let health = env["error"]["details"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "marketplace.health")
+        .unwrap();
+    assert_eq!(health["cause"], "timeout");
 }
 
 #[test]
@@ -757,11 +986,28 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
 }
 
 #[test]
-fn setup_non_interactive_wires_marketplace_mcp_and_preserves_existing_settings() {
+fn setup_non_interactive_strips_legacy_mcp_and_preserves_unrelated_settings() {
     let sandbox = Sandbox::new();
     let claude_json = sandbox.path().join("qa").join("home").join(".claude.json");
     std::fs::create_dir_all(claude_json.parent().expect("qa home")).expect("create qa home");
-    std::fs::write(&claude_json, r#"{"model":"keep"}"#).expect("seed claude.json");
+    std::fs::write(
+        &claude_json,
+        r#"{
+  "model": "keep",
+  "mcpServers": {
+    "agent-plugins-marketplace": {
+      "command": "/usr/local/bin/agent-plugins",
+      "args": ["mcp-marketplace"],
+      "type": "stdio"
+    },
+    "custom-server": {
+      "command": "node",
+      "args": ["custom.js"]
+    }
+  }
+}"#,
+    )
+    .expect("seed claude.json");
     let result = run(&mut sandbox.command(&[
         "setup",
         "--non-interactive",
@@ -771,79 +1017,49 @@ fn setup_non_interactive_wires_marketplace_mcp_and_preserves_existing_settings()
     ]));
     assert_eq!(result.code, 0, "{result:?}");
     let contents = std::fs::read_to_string(&claude_json).expect("read claude.json");
-    assert!(
-        contents.contains(r#""model": "keep""#) || contents.contains(r#""model":"keep""#),
-        "{contents}"
-    );
-    assert!(contents.contains("agent-plugins-marketplace"), "{contents}");
-    assert!(contents.contains("mcp-marketplace"), "{contents}");
-
-    let switch = run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor"]));
-    assert_eq!(switch.code, 0, "{switch:?}");
-    let updated = std::fs::read_to_string(&claude_json).expect("read updated claude.json");
-    assert!(!updated.contains("agent-plugins-marketplace"), "{updated}");
-    let settings: serde_json::Value = serde_json::from_str(&updated).expect("valid settings");
+    let settings: serde_json::Value = serde_json::from_str(&contents).expect("valid settings");
     assert_eq!(settings["model"], "keep");
+    assert!(
+        settings["mcpServers"]["agent-plugins-marketplace"].is_null(),
+        "legacy mcp-marketplace entry should be stripped: {contents}"
+    );
+    assert_eq!(settings["mcpServers"]["custom-server"]["command"], "node");
+
+    // Both bundled skills are installed for Claude Code under ~/.claude/skills/.
+    let claude_skills = sandbox.path().join("qa/home/.claude/skills");
+    assert!(claude_skills.join("agent-plugins/SKILL.md").is_file());
+    assert!(claude_skills.join("publish/SKILL.md").is_file());
 }
 
 #[test]
 #[cfg(target_os = "linux")]
-fn mcp_marketplace_exposes_three_tools_and_returns_portal_links() {
-    let catalog = r#"{"packages":[{"id":"official/sql-review","namespace":"official","packageId":"sql-review","kind":"skill","name":"SQL Review","description":"Review SQL migrations.","version":"1.0.0","archiveDigest":"abc","archiveUrl":"/api/v2/packages/official/sql-review/versions/1.0.0/archive","tags":["sql"],"restricted":false}]}"#;
-    let mock = Mock::start(vec![("GET", "/api/v2/catalog", 200, catalog.to_owned())]);
-    let sandbox = Sandbox::new();
-    let mut cmd = sandbox.command(&["mcp-marketplace"]);
-    cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
-    let stdin = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql"}}}"#,
-        "\n"
-    );
-    let out = run_with_stdin(&mut cmd, stdin);
-    assert_eq!(out.code, 0, "{out:?}");
-    let lines: Vec<Value> = out
-        .stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).expect("jsonrpc line"))
-        .collect();
-    assert_eq!(lines.len(), 3, "{out:?}");
-    let tool_names: Vec<&str> = lines[1]["result"]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(
-        tool_names,
-        vec!["search_marketplace", "read_skill", "install_skill"]
-    );
-    let search_text = lines[2]["result"]["content"][0]["text"]
-        .as_str()
-        .expect("search text");
-    let search_json: Value = serde_json::from_str(search_text).expect("search json");
-    assert_eq!(search_json["count"], 1);
-    assert_eq!(
-        search_json["results"][0]["marketplaceUrl"],
-        format!("{}/p/official/sql-review", mock.url)
-    );
-    assert_eq!(search_json["results"][0]["qualityTier"], "official");
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn mcp_marketplace_install_skill_is_non_mutating_and_cli_search_ranks_stems_and_typos() {
+fn cli_search_and_show_include_marketplace_urls_and_rank_stems_and_typos() {
     let catalog = r#"{"packages":[
         {"id":"official/sql-migration-review","namespace":"official","packageId":"sql-migration-review","kind":"skill","name":"SQL Migration Review","description":"Review SQL migrations for locking hazards.","version":"1.0.0","archiveDigest":"abc","archiveUrl":"/api/v2/packages/official/sql-migration-review/versions/1.0.0/archive","tags":["sql","migration"],"qualityTier":"official","teamVerified":true,"restricted":false},
         {"id":"rogue-team/sql-helper","namespace":"rogue-team","packageId":"sql-helper","kind":"skill","name":"SQL Helper","description":"Unverified team SQL migration helper.","version":"1.0.0","archiveDigest":"def","archiveUrl":"/api/v2/packages/rogue-team/sql-helper/versions/1.0.0/archive","tags":["sql","migration"],"qualityTier":"team","teamVerified":false,"restricted":false}
+    ],"bundles":[
+        {"id":"official/sql-starter","namespace":"official","bundleId":"sql-starter","name":"SQL Starter","description":"Starter SQL migration bundle.","members":["official/sql-migration-review"],"composition":{"skills":1,"mcpServers":0}}
     ]}"#;
-    let mock = Mock::start(vec![("GET", "/api/v2/catalog", 200, catalog.to_owned())]);
+    let pkg_detail = r#"{"id":"official/sql-migration-review","namespace":"official","packageId":"sql-migration-review","kind":"skill","name":"SQL Migration Review","description":"Review SQL migrations for locking hazards.","version":"1.0.0","publisher":{"account":"admin","displayName":"Platform"},"tags":["sql"],"versions":[{"version":"1.0.0","archiveDigest":"abc","publishedAt":"2026-12-01T00:00:00Z"}],"components":[],"mcpServers":[],"installs":12,"activeUsers":8}"#;
+    let bundle_detail = r#"{"id":"official/sql-starter","namespace":"official","name":"SQL Starter","description":"Starter SQL migration bundle.","publisher":{"displayName":"Platform"},"members":["official/sql-migration-review"],"hiddenMembers":0}"#;
+    let mock = Mock::start(vec![
+        ("GET", "/api/v2/catalog", 200, catalog.to_owned()),
+        (
+            "GET",
+            "/api/v2/packages/official/sql-migration-review",
+            200,
+            pkg_detail.to_owned(),
+        ),
+        (
+            "GET",
+            "/api/v2/bundles/official/sql-starter",
+            200,
+            bundle_detail.to_owned(),
+        ),
+    ]);
     let sandbox = Sandbox::new();
 
-    // CLI search matches stemmed/typo query via shared ranked scorer.
+    // CLI search matches stemmed/typo query and returns clickable marketplaceUrl for packages and bundles.
     let search = run(sandbox
         .command(&["search", "reviewing", "sql", "migraton", "--json"])
         .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
@@ -855,76 +1071,49 @@ fn mcp_marketplace_install_skill_is_non_mutating_and_cli_search_ranks_stems_and_
         "official/sql-migration-review"
     );
     assert_eq!(search_env["data"]["packages"][0]["qualityTier"], "official");
-
-    // Proactive nudge defaults to off until the user opts in via `config suggestions --on`.
-    let mut cmd_off = sandbox.command(&["mcp-marketplace"]);
-    cmd_off.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
-    let gated_out = run_with_stdin(
-        &mut cmd_off,
-        concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql migration","mode":"nudge"}}}"#,
-            "\n"
-        ),
-    );
-    assert_eq!(gated_out.code, 0, "{gated_out:?}");
-    let gated_line: Value = serde_json::from_str(gated_out.stdout.trim()).expect("jsonrpc");
-    let gated_nudge: Value = serde_json::from_str(
-        gated_line["result"]["content"][0]["text"]
-            .as_str()
-            .expect("gated text"),
-    )
-    .expect("gated json");
-    assert_eq!(gated_nudge["count"], 0);
-    assert_eq!(gated_nudge["proactiveEnabled"], false);
-
-    // Opt into proactive suggestions: now nudge returns official/verified matches only.
-    let enable = run(&mut sandbox.command(&["config", "suggestions", "--on", "--json"]));
-    assert_eq!(enable.code, 0, "{enable:?}");
-    assert_eq!(enable.json()["data"]["proactiveSuggestions"], true);
-
-    // MCP install_skill never mutates disk and nudge excludes unverified teams.
-    let mut cmd = sandbox.command(&["mcp-marketplace"]);
-    cmd.env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url);
-    let stdin = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"query":"sql migration","mode":"nudge"}}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"install_skill","arguments":{"id":"official/sql-migration-review"}}}"#,
-        "\n"
-    );
-    let out = run_with_stdin(&mut cmd, stdin);
-    assert_eq!(out.code, 0, "{out:?}");
-    let lines: Vec<Value> = out
-        .stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).expect("jsonrpc line"))
-        .collect();
-    assert_eq!(lines.len(), 2, "{out:?}");
-
-    let nudge: Value = serde_json::from_str(
-        lines[0]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("nudge text"),
-    )
-    .expect("nudge json");
-    assert_eq!(nudge["count"], 1);
-    assert_eq!(nudge["results"][0]["id"], "official/sql-migration-review");
-
-    let install: Value = serde_json::from_str(
-        lines[1]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("install text"),
-    )
-    .expect("install json");
-    assert_eq!(install["installed"], false);
-    assert_eq!(install["requiresHumanApproval"], true);
     assert_eq!(
-        install["installLink"],
-        "agent-plugins://install/official/sql-migration-review"
-    );
-    assert_eq!(
-        install["marketplaceUrl"],
+        search_env["data"]["packages"][0]["marketplaceUrl"],
         format!("{}/p/official/sql-migration-review", mock.url)
+    );
+
+    let bundle_search = run(sandbox
+        .command(&["search", "starter", "--kind", "bundle", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(bundle_search.code, 0, "{bundle_search:?}");
+    assert_eq!(
+        bundle_search.json()["data"]["bundles"][0]["marketplaceUrl"],
+        format!("{}/bundles/official/sql-starter", mock.url)
+    );
+
+    // `show --json` and text output include marketplaceUrl for both packages and bundles.
+    let show_pkg = run(sandbox
+        .command(&["show", "official/sql-migration-review", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(show_pkg.code, 0, "{show_pkg:?}");
+    assert_eq!(
+        show_pkg.json()["data"]["marketplaceUrl"],
+        format!("{}/p/official/sql-migration-review", mock.url)
+    );
+
+    let show_pkg_text = run(sandbox
+        .command(&["show", "official/sql-migration-review"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(show_pkg_text.code, 0, "{show_pkg_text:?}");
+    assert!(
+        show_pkg_text
+            .stdout
+            .contains(&format!("{}/p/official/sql-migration-review", mock.url)),
+        "{}",
+        show_pkg_text.stdout
+    );
+
+    let show_bundle = run(sandbox
+        .command(&["show", "official/sql-starter", "--json"])
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    assert_eq!(show_bundle.code, 0, "{show_bundle:?}");
+    assert_eq!(
+        show_bundle.json()["data"]["marketplaceUrl"],
+        format!("{}/bundles/official/sql-starter", mock.url)
     );
 }
 
@@ -1334,21 +1523,61 @@ fn publish_repo_stages_narrow_archive_handles_plan_status_and_accurate_partial_f
 }
 
 #[test]
-fn setup_ships_explicit_publish_skill_for_cursor() {
+fn setup_ships_bundled_cli_and_publish_skills_and_migrates_legacy_publish_skill() {
     let sandbox = Sandbox::new();
     let res =
         run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
     assert_eq!(res.code, 0, "{res:?}");
-    let installed_skill = sandbox
-        .path()
-        .join("qa/home/.agents/skills/official-publish/SKILL.md");
+
+    let skills_root = sandbox.path().join("qa/home/.agents/skills");
+    let cli_skill = skills_root.join("agent-plugins/SKILL.md");
+    let publish_skill = skills_root.join("publish/SKILL.md");
+    assert!(cli_skill.is_file(), "expected {}", cli_skill.display());
     assert!(
-        installed_skill.is_file(),
-        "expected bundled publish skill at {}",
-        installed_skill.display()
+        publish_skill.is_file(),
+        "expected {}",
+        publish_skill.display()
     );
-    let content = std::fs::read_to_string(&installed_skill).unwrap();
-    assert!(content.contains("disable-model-invocation: true"));
-    assert!(!content.contains("agent-plugins withdraw"));
-    assert!(!content.contains("agent-plugins deprecate"));
+
+    let cli_content = std::fs::read_to_string(&cli_skill).unwrap();
+    assert!(cli_content.contains("name: agent-plugins"));
+    assert!(!cli_content.contains("disable-model-invocation: true"));
+    assert!(cli_content.contains("doctor --json"));
+
+    let publish_content = std::fs::read_to_string(&publish_skill).unwrap();
+    assert!(publish_content.contains("name: publish"));
+    assert!(publish_content.contains("disable-model-invocation: true"));
+    assert!(!publish_content.contains("agent-plugins withdraw"));
+    assert!(!publish_content.contains("agent-plugins deprecate"));
+
+    // Simulate an unmodified legacy official-publish/SKILL.md matching the stored digest
+    // plus a user-edited agent-plugins/SKILL.md.
+    let legacy_publish = skills_root.join("official-publish/SKILL.md");
+    std::fs::create_dir_all(legacy_publish.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_publish, &publish_content).unwrap();
+    std::fs::write(&cli_skill, "# user customized cli skill\n").unwrap();
+
+    let rerun =
+        run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
+    assert_eq!(rerun.code, 0, "{rerun:?}");
+    assert!(
+        !legacy_publish.exists(),
+        "unmodified legacy official-publish should be migrated away"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cli_skill).unwrap(),
+        "# user customized cli skill\n",
+        "user-edited bundled skill must be preserved"
+    );
+
+    // A user-edited legacy official-publish/SKILL.md is never deleted.
+    std::fs::create_dir_all(legacy_publish.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_publish, "# user customized legacy publish\n").unwrap();
+    let rerun2 =
+        run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
+    assert_eq!(rerun2.code, 0, "{rerun2:?}");
+    assert_eq!(
+        std::fs::read_to_string(&legacy_publish).unwrap(),
+        "# user customized legacy publish\n"
+    );
 }

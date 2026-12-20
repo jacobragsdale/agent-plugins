@@ -1,22 +1,24 @@
-pub mod access;
-pub mod admin;
-pub mod auth;
+mod access;
+mod admin;
+mod auth;
 mod config;
-pub mod db;
+mod db;
 mod delivery;
 mod error;
 mod events;
 mod facts;
 mod host;
 mod policy;
-pub mod publish;
+mod publish;
 mod review;
-pub mod seed;
-pub mod storage;
-pub mod taxonomy;
-pub use auth::Identity;
+mod seed;
+mod storage;
+mod taxonomy;
+
+pub(crate) use auth::Identity;
 pub use config::Config;
 pub use error::{Error, Result};
+pub use seed::seed_if_empty;
 use std::{
     sync::{Arc, LazyLock},
     time::Duration,

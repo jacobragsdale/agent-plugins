@@ -298,14 +298,7 @@ pub(super) fn approval(
                     .filter(|app| app.enabled)
                     .map(|app| app.target_id.as_str().to_string())
                     .collect();
-                let heartbeat = marketplace::ClientEvent::heartbeat(
-                    agents,
-                    installed.keys().cloned().collect(),
-                    installed,
-                    Default::default(),
-                )
-                .with_setup(&paths, &ledger);
-                if marketplace::post_events(&[json!(heartbeat)]).is_err() {
+                if super::post_heartbeat(&paths, &ledger, agents).is_err() {
                     warnings.push("The marketplace couldn’t refresh your installed list. Run sync when online.".into());
                 }
             } else {

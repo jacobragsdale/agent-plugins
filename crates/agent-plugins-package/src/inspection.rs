@@ -11,11 +11,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Inspects a staged source folder with the default `personal` audience floor.
-pub fn inspect(root: &Path) -> Result<Value, String> {
-    inspect_with_options(root, AudienceFloor::Personal, ".", None)
-}
-
 /// Inspects a staged source folder under `audience` and optional `taxonomy`,
 /// producing normalized metadata, declared/observed review facts, contradictions,
 /// warnings, structured listing issues, and content vs listing digests.

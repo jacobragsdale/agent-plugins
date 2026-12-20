@@ -24,12 +24,13 @@ mod usage;
 #[cfg(test)]
 mod tests;
 
-pub use installed::{
-    installed_target, run_installed, test_installed, OutboxSink, UserEnv, TEST_TIMEOUT,
-};
-pub use policy::{parse_domain_list, BridgePolicy, ALLOWED_AUTH_DOMAINS_ENV};
-pub use probe::{test_connection, McpTestReport};
-pub use usage::{percentile, ErrorClass, UsageEntry, UsageRollup};
+pub use installed::{run_installed, test_installed_with_timeout, TEST_TIMEOUT};
+pub use policy::BridgePolicy;
+pub use probe::McpTestReport;
+pub(crate) use usage::percentile;
+
+use probe::test_connection;
+use usage::{ErrorClass, UsageRollup};
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -119,21 +120,12 @@ pub struct BridgeTarget {
 
 /// Where declared variables are read from. The bridge asks only for names in
 /// [`BridgeTarget::declared_env`].
-pub trait EnvSource {
+pub(crate) trait EnvSource {
     fn get(&self, name: &str) -> Option<String>;
 }
 
-/// This process's environment.
-pub struct ProcessEnv;
-
-impl EnvSource for ProcessEnv {
-    fn get(&self, name: &str) -> Option<String> {
-        std::env::var(name).ok()
-    }
-}
-
 /// Produces sign-in tokens. Called again for the one retry after a `401`.
-pub trait TokenProvider: Send + Sync {
+pub(crate) trait TokenProvider: Send + Sync {
     /// A base64 SPNEGO token for `HTTP/<host>`, without the scheme.
     fn negotiate(&self, host: &str) -> Result<String, String>;
     /// An Entra access token for `resource` (the server's origin), without
@@ -166,7 +158,7 @@ impl TokenProvider for SystemTokens {
 /// Keeps usage events. [`run_stdio`] calls it every few minutes and once at
 /// the end; each call carries only what was recorded since the previous one,
 /// so a sink adds to what it already holds rather than replacing it.
-pub trait UsageSink {
+pub(crate) trait UsageSink {
     /// `mcp_usage` events, as [`UsageRollup::to_events`] makes them.
     fn save(&self, events: Vec<Value>);
 
@@ -179,19 +171,8 @@ pub trait UsageSink {
     }
 }
 
-/// A sink that drops usage.
-pub struct NoUsageSink;
-
-impl UsageSink for NoUsageSink {
-    fn save(&self, _events: Vec<Value>) {}
-}
-
-/// Runs one bridge session until `input` closes. Stdout-safe: `output`
-/// receives only JSON-RPC. A server the bridge refuses (a missing variable,
-/// a host outside the auth allowlist, a missing command) is explained to
-/// every request on `output` and returned as `Err` once `input` closes; a
-/// reference to an undeclared variable is `Err` before anything is read.
-pub async fn bridge<R, W>(
+#[cfg(test)]
+pub(crate) async fn bridge<R, W>(
     target: &BridgeTarget,
     policy: &BridgePolicy,
     env: &dyn EnvSource,
@@ -223,7 +204,7 @@ where
 /// one backed by the user's saved MCP variables). Usage goes to `sink` every
 /// few minutes and at the end. Returns the process exit code: 0 after a clean
 /// shutdown, 1 when the server was refused or failed. Logs only to stderr.
-pub fn run_stdio(target: &BridgeTarget, env: &dyn EnvSource, sink: &dyn UsageSink) -> i32 {
+pub(crate) fn run_stdio(target: &BridgeTarget, env: &dyn EnvSource, sink: &dyn UsageSink) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -331,12 +312,11 @@ pub(crate) struct Summary {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Refusal {
-    /// `missing_env`, `missing_runtime`, `auth_policy`, or `spawn`.
+    /// `missing_env` or `auth_policy`.
     kind: &'static str,
     code: i64,
     message: String,
     missing_env: Vec<String>,
-    missing_runtime: Option<String>,
 }
 
 async fn run<R, W>(
@@ -482,9 +462,6 @@ where
     let mut data = json!({ "errorKind": refusal.kind, "server": target.server_id });
     if !refusal.missing_env.is_empty() {
         data["missingEnv"] = json!(refusal.missing_env);
-    }
-    if let Some(runtime) = &refusal.missing_runtime {
-        data["missingRuntime"] = json!(runtime);
     }
     let mut lines = input.lines();
     while let Ok(Some(line)) = lines.next_line().await {

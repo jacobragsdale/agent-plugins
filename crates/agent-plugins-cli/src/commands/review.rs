@@ -36,7 +36,7 @@ fn decision(key: &[u8; 32], preview: &str, sealed: &str) -> Option<WizardInput> 
 }
 
 fn post(body: Value) -> Result<Value, String> {
-    marketplace::api_json(Method::POST, "device-review", Some(&body))
+    marketplace::request_json(Method::POST, "device-review", Some(&body))
         .map_err(|_| "Couldn’t reach the current review. Close it and try again.".into())
 }
 

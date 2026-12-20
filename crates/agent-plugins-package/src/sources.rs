@@ -142,23 +142,11 @@ fn plan_directory_copy(
     Ok(())
 }
 
-pub fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
-    copy_directory_filtered(source, target, false)
-}
-
 /// Copies a directory while omitting sidecar listing files (`discovery.yaml` / `*.discovery.yaml`),
 /// keeping marketplace metadata out of installed AI app folders and prompt context.
 pub fn copy_directory_excluding_listings(source: &Path, target: &Path) -> Result<(), String> {
-    copy_directory_filtered(source, target, true)
-}
-
-fn copy_directory_filtered(
-    source: &Path,
-    target: &Path,
-    exclude_listings: bool,
-) -> Result<(), String> {
     let mut files = Vec::new();
-    plan_directory_copy(source, target, &mut files, exclude_listings)?;
+    plan_directory_copy(source, target, &mut files, true)?;
     parallel::try_map(&files, |(source_path, destination)| {
         fs::copy(source_path, destination).map_err(|error| {
             format!(

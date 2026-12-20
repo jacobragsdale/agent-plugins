@@ -9,10 +9,10 @@ use crate::error::CliError;
 use crate::output::Report;
 use agent_plugins_core::adapters;
 use agent_plugins_core::agent_profiles::{self, TargetId};
+use agent_plugins_core::application;
 use agent_plugins_core::delivery::Catalog;
 use agent_plugins_core::fs_retry;
 use agent_plugins_core::locator;
-use agent_plugins_core::managed_documents;
 use agent_plugins_core::marketplace;
 use agent_plugins_core::paths::SystemPaths;
 use agent_plugins_core::state::{kv_get, kv_set};
@@ -23,9 +23,11 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const MARKETPLACE_SERVER_KEY: &str = "agent-plugins-marketplace";
+const BUNDLED_CLI_SKILL_MD: &str =
+    include_str!("../../../../marketplace/skills/agent-plugins/SKILL.md");
 const BUNDLED_PUBLISH_SKILL_MD: &str =
     include_str!("../../../../marketplace/skills/publish/SKILL.md");
+pub(super) const BUNDLED_CLI_SKILL_KV: &str = "bundled-cli-skill-digest";
 pub(super) const BUNDLED_PUBLISH_SKILL_KV: &str = "bundled-publish-skill-digest";
 
 pub fn run(args: &SetupArgs) -> Result<Report, CliError> {
@@ -380,7 +382,7 @@ pub(super) fn wizard(
     Report::new(data, "")
 }
 
-fn supports_marketplace_mcp(id: TargetId) -> bool {
+fn supports_setup_app(id: TargetId) -> bool {
     !matches!(id, TargetId::Pi)
 }
 
@@ -463,111 +465,79 @@ pub(super) fn configure_apps(
     selected: &[TargetId],
     interactive: bool,
 ) -> Result<PathBuf, String> {
-    let previous = kv_get::<Vec<TargetId>>(paths, agent_profiles::SETUP_APPS)?.unwrap_or_default();
     let exe = if interactive {
         install_helper(paths)?
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
-    // Codex and ChatGPT can share a file. Never remove a shared entry that
-    // another selected app still uses.
-    let entries = |id| adapters::adapter(id).marketplace_entries(paths, &exe);
-    let mut updates = std::collections::BTreeMap::new();
-    for &id in previous.iter().filter(|id| !selected.contains(id)) {
-        for (path, format, root, value) in entries(id)? {
-            updates.insert(path, (format, root, value, false));
-        }
-    }
-    for &id in selected {
-        for (path, format, root, value) in entries(id)? {
-            updates.insert(path, (format, root, value, true));
-        }
-    }
-    let mut files = Vec::new();
-    for (path, (format, root, value, enable)) in updates {
-        let original = managed_documents::read_or_empty(&path, format)?;
-        let key = vec![root.to_string(), MARKETPLACE_SERVER_KEY.to_string()];
-        let updated = if enable {
-            managed_documents::set_entries(&original, format, &[(key, value)])?
-        } else if managed_documents::entry_value(&original, format, &key)?.as_ref() == Some(&value)
-        {
-            managed_documents::remove_entries(&original, format, &[key])?
-        } else {
-            continue;
-        };
-        files.push((path, updated));
-    }
-    for (path, updated) in files {
-        if let Some(parent) = path.parent() {
-            fs_retry::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs_retry::replace_file(&path, &updated)
-            .map_err(|e| format!("Could not update {}: {e}", path.display()))?;
-    }
+    application::cleanup_legacy_marketplace_mcp(paths, &TargetId::ALL)?;
     kv_set(paths, agent_profiles::SETUP_APPS, selected)?;
-    install_bundled_publish_skill(paths, selected)?;
+    install_bundled_skills(paths, selected)?;
     Ok(exe)
 }
 
-/// Ships the rewritten explicit-use publishing skill (`disable-model-invocation: true`)
-/// during standard setup for Cursor and other skill-capable apps, without overwriting
-/// any unmanaged local customization.
-fn install_bundled_publish_skill(paths: &SystemPaths, selected: &[TargetId]) -> Result<(), String> {
-    let needs_shared = selected.iter().any(|id| {
-        matches!(
-            id,
-            TargetId::Cursor
-                | TargetId::GrokBuild
-                | TargetId::GithubCopilot
-                | TargetId::OpenCode
-                | TargetId::Codex
-                | TargetId::Chatgpt
-        )
-    });
-    let needs_claude = selected.contains(&TargetId::ClaudeCode);
-    let mut dirs = Vec::new();
-    if needs_shared {
-        dirs.push(
-            paths
-                .home
-                .join(".agents")
-                .join("skills")
-                .join("official-publish"),
-        );
-    }
-    if needs_claude {
-        dirs.push(
-            paths
-                .home
-                .join(".claude")
-                .join("skills")
-                .join("official-publish"),
-        );
-    }
-    if dirs.is_empty() {
+/// Ships the model-invocable `agent-plugins` CLI guide and the explicit-use
+/// `/publish` skill (`disable-model-invocation: true`) during standard setup
+/// for every selected skill-capable app, migrating unmodified legacy
+/// `official-publish` copies without overwriting local edits.
+fn install_bundled_skills(paths: &SystemPaths, selected: &[TargetId]) -> Result<(), String> {
+    let roots: std::collections::BTreeSet<PathBuf> = selected
+        .iter()
+        .filter_map(|id| adapters::adapter(*id).skill_root(paths))
+        .collect();
+    if roots.is_empty() {
         return Ok(());
     }
-    let desired = BUNDLED_PUBLISH_SKILL_MD.as_bytes();
-    let desired_digest = agent_plugins_core::ledger::bytes_digest(desired);
-    let prev_digest: Option<String> = kv_get(paths, BUNDLED_PUBLISH_SKILL_KV)?;
-    for dir in dirs {
-        let target = dir.join("SKILL.md");
-        if target.exists() {
-            let existing = std::fs::read(&target).unwrap_or_default();
-            let existing_digest = agent_plugins_core::ledger::bytes_digest(&existing);
-            if existing_digest == desired_digest {
-                continue;
-            }
-            if prev_digest.as_deref() != Some(existing_digest.as_str()) {
-                // Respect user-edited file: never overwrite unmanaged local changes.
-                continue;
+    let prev_publish_digest: Option<String> = kv_get(paths, BUNDLED_PUBLISH_SKILL_KV)?;
+    if let Some(prev) = prev_publish_digest.as_deref() {
+        for base in [".agents", ".claude"] {
+            let legacy_dir = paths
+                .home
+                .join(base)
+                .join("skills")
+                .join("official-publish");
+            let legacy_file = legacy_dir.join("SKILL.md");
+            if legacy_file.is_file()
+                && std::fs::read(&legacy_file)
+                    .ok()
+                    .is_some_and(|b| agent_plugins_core::ledger::bytes_digest(&b) == prev)
+            {
+                let _ = fs_retry::remove_file(&legacy_file);
+                let _ = std::fs::remove_dir(&legacy_dir);
             }
         }
-        fs_retry::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        fs_retry::replace_file(&target, desired)
-            .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
     }
-    kv_set(paths, BUNDLED_PUBLISH_SKILL_KV, &desired_digest)?;
+    for (folder, content, kv_key) in [
+        ("agent-plugins", BUNDLED_CLI_SKILL_MD, BUNDLED_CLI_SKILL_KV),
+        (
+            "publish",
+            BUNDLED_PUBLISH_SKILL_MD,
+            BUNDLED_PUBLISH_SKILL_KV,
+        ),
+    ] {
+        let desired = content.as_bytes();
+        let desired_digest = agent_plugins_core::ledger::bytes_digest(desired);
+        let prev_digest: Option<String> = kv_get(paths, kv_key)?;
+        for root in &roots {
+            let dir = root.join(folder);
+            let target = dir.join("SKILL.md");
+            if target.exists() {
+                let existing = std::fs::read(&target).unwrap_or_default();
+                let existing_digest = agent_plugins_core::ledger::bytes_digest(&existing);
+                if existing_digest == desired_digest {
+                    continue;
+                }
+                if prev_digest.as_deref() != Some(existing_digest.as_str()) {
+                    // Respect user-edited file: never overwrite unmanaged local changes.
+                    continue;
+                }
+            }
+            fs_retry::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            fs_retry::replace_file(&target, desired)
+                .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+        }
+        kv_set(paths, kv_key, &desired_digest)?;
+    }
     Ok(())
 }
 
@@ -583,7 +553,7 @@ fn apply_setup(
         .map(|id| {
             TargetId::ALL
                 .into_iter()
-                .find(|t| t.as_str() == id && supports_marketplace_mcp(*t))
+                .find(|t| t.as_str() == id && supports_setup_app(*t))
                 .ok_or_else(|| format!("Unsupported AI agent: {id}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -669,21 +639,7 @@ fn apply_setup(
         .collect();
 
     // Send immediate heartbeat so the web portal flips to "Connected" right away.
-    let installed: Vec<String> = ledger.items.keys().cloned().collect();
-    let versions = ledger
-        .items
-        .iter()
-        .map(|(k, v)| (k.clone(), v.version.clone()))
-        .collect();
-
-    let event = marketplace::ClientEvent::heartbeat(
-        selected_apps.to_vec(),
-        installed,
-        versions,
-        std::collections::BTreeMap::new(),
-    );
-    let event = event.with_setup_exe(paths, &ledger, &exe);
-    let synced = marketplace::post_events(&[json!(event)]).is_ok();
+    let synced = super::post_heartbeat(paths, &ledger, selected_apps.to_vec()).is_ok();
     if !synced {
         warnings.push("Your agents were configured, but the marketplace didn’t receive the update. Check your network and reopen setup to try again.");
     }
@@ -982,5 +938,10 @@ mod tests {
             path.to_str().unwrap(),
             ["local", "agent-plugins", "bin"].join(std::path::MAIN_SEPARATOR_STR)
         );
+    }
+
+    #[test]
+    fn setup_finish_copy_mentions_asking_connected_agent() {
+        assert!(PAGE.contains("find plugins, check setup, or troubleshoot issues"));
     }
 }

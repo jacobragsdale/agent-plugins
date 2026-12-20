@@ -27,7 +27,6 @@ pub const ACTION_PUBLISHED: &str = "published";
 pub const ACTION_METADATA_ONLY: &str = "metadata-only";
 pub const ACTION_UNCHANGED: &str = "unchanged";
 pub const ACTION_WOULD_PUBLISH: &str = "would-publish";
-pub const ACTION_SKIPPED: &str = "skipped";
 
 #[derive(Clone, Debug)]
 pub struct RepositoryInput {
@@ -816,11 +815,6 @@ pub fn render_markdown(report: &RepositoryPublish, public_base_url: &str) -> Str
         .iter()
         .filter(|p| p.action == ACTION_PUBLISHED)
         .count();
-    let skipped = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_SKIPPED)
-        .count();
 
     let headline = if failed > 0 && (published > 0 || metadata_only > 0) {
         let mut parts = Vec::new();
@@ -831,9 +825,6 @@ pub fn render_markdown(report: &RepositoryPublish, public_base_url: &str) -> Str
             parts.push(format!("{metadata_only} metadata-only"));
         }
         parts.push(format!("{failed} failed"));
-        if skipped > 0 {
-            parts.push(format!("{skipped} skipped"));
-        }
         parts.join(", ")
     } else if failed > 0 && report.dry_run {
         format!("{failed} of {} failed (dry run)", report.packages.len())
@@ -895,7 +886,6 @@ pub fn render_markdown(report: &RepositoryPublish, public_base_url: &str) -> Str
             }
             ACTION_METADATA_ONLY => "metadata-only listing update".to_string(),
             ACTION_UNCHANGED => "unchanged".to_string(),
-            ACTION_SKIPPED => "skipped".to_string(),
             _ => "**failed**, see below".to_string(),
         };
         let _ = writeln!(text, "| {name} | {version} | {change} |");

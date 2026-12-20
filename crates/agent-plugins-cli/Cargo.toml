@@ -24,15 +24,14 @@ bench = false
 ring = "0.17"
 hex = "0.4"
 agent-plugins-core = { path = "../agent-plugins-core" }
-clap = { version = "4.6", features = ["derive", "env"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls-manual-roots", "system-proxy"] }
+clap = { version = "4.6", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["rt"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # Reading a secret from the terminal without echoing it.
 [target.'cfg(unix)'.dependencies]
@@ -48,7 +47,9 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

@@ -89,11 +89,6 @@ export interface MatchedTerm {
   readonly term: string;
 }
 
-export interface AlternativeMatch {
-  readonly id: string;
-  readonly score: number;
-}
-
 export interface ApprovalRecord {
   readonly id: number;
   readonly version: string;
@@ -171,31 +166,10 @@ export interface CatalogPackage {
   } | null;
 }
 
-export interface CatalogBundle {
-  readonly id: string;
-  readonly namespace: string;
-  readonly bundleId: string;
-  readonly name: string;
-  readonly description: string;
-  readonly members: readonly string[];
-  readonly composition: { readonly skills: number; readonly mcpServers: number };
-  readonly restricted: boolean;
-  readonly sharedWithYou: boolean;
-  readonly updatedAt?: string | null;
-}
-
-export interface StarterKitRef {
-  readonly namespace: string;
-  readonly teamName?: string | null;
-  readonly bundle: string;
-}
-
 export interface Catalog {
   readonly generatedAt?: string | null;
   readonly packages: readonly CatalogPackage[];
   readonly revoked: readonly string[];
-  readonly bundles?: readonly CatalogBundle[];
-  readonly starterKits?: readonly StarterKitRef[];
   readonly onboardingBundle?: string | null;
 }
 
@@ -205,7 +179,6 @@ export interface SearchResultItem {
   readonly reason: string;
   readonly winningComponent?: string | null;
   readonly matchedTerms?: readonly MatchedTerm[];
-  readonly closestAlternative?: AlternativeMatch | null;
   readonly abstain?: boolean;
 }
 
@@ -508,11 +481,6 @@ export interface DiscoveryPreferences {
   readonly revision: string;
 }
 
-export interface Directory {
-  readonly people: readonly PersonRef[];
-  readonly teams: readonly TeamRef[];
-}
-
 export interface ApiTokenInfo {
   readonly id: number;
   readonly name: string;
@@ -617,7 +585,6 @@ export const keys = {
   bindings: (ns: string) => ["bindings", ns] as const,
   bundle: (ns: string, bundleId: string) => ["bundle", ns, bundleId] as const,
   catalog: ["catalog"] as const,
-  directory: ["directory"] as const,
   downloads: ["downloads"] as const,
   file: (ns: string, pkg: string, ver: string, path: string) =>
     ["file", ns, pkg, ver, path] as const,
@@ -823,10 +790,6 @@ export function useTeam(ns: string) {
   });
 }
 
-export function useDirectory() {
-  return useQuery({ queryFn: () => getJson<Directory>("/v2/directory"), queryKey: keys.directory });
-}
-
 export function useTokens(ns: string, enabled = true) {
   return useQuery({
     enabled,
@@ -936,19 +899,25 @@ export function useYankVersion(ns: string, pkg: string) {
   });
 }
 
+async function invalidateCatalog(
+  qc: ReturnType<typeof useQueryClient>,
+  extra: readonly (readonly unknown[])[] = [],
+): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: keys.catalog }),
+    qc.invalidateQueries({ queryKey: keys.recommendations }),
+    qc.invalidateQueries({ queryKey: ["search"] }),
+    ...extra.map((queryKey) => qc.invalidateQueries({ queryKey })),
+  ]);
+}
+
 export function useRevokePackage(ns: string, pkg: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (revoke: boolean) =>
       sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}/revoke`, revoke ? "PUT" : "DELETE"),
     onSuccess: async () => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }),
-        qc.invalidateQueries({ queryKey: keys.catalog }),
-        qc.invalidateQueries({ queryKey: keys.recommendations }),
-        qc.invalidateQueries({ queryKey: ["search"] }),
-        qc.invalidateQueries({ queryKey: keys.admin }),
-      ]);
+      await invalidateCatalog(qc, [keys.pkg(ns, pkg), keys.admin]);
     },
   });
 }
@@ -1248,36 +1217,13 @@ export function usePromoteOfficial() {
   });
 }
 
-export function useAdminRevokePackage() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ ns, pkg, revoke }: { ns: string; pkg: string; revoke: boolean }) =>
-      sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}/revoke`, revoke ? "PUT" : "DELETE"),
-    onSuccess: async (_data, vars) => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: keys.admin }),
-        qc.invalidateQueries({ queryKey: keys.catalog }),
-        qc.invalidateQueries({ queryKey: keys.recommendations }),
-        qc.invalidateQueries({ queryKey: ["search"] }),
-        qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
-      ]);
-    },
-  });
-}
-
 export function useDecideReview() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ ns, pkg, request }: { ns: string; pkg: string; request: ReviewRequest }) =>
       sendJson(`/v2/admin/reviews/${enc(ns)}/${enc(pkg)}`, "POST", request),
     onSuccess: async (_data, vars) => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: keys.admin }),
-        qc.invalidateQueries({ queryKey: keys.catalog }),
-        qc.invalidateQueries({ queryKey: keys.recommendations }),
-        qc.invalidateQueries({ queryKey: ["search"] }),
-        qc.invalidateQueries({ queryKey: keys.pkg(vars.ns, vars.pkg) }),
-      ]);
+      await invalidateCatalog(qc, [keys.admin, keys.pkg(vars.ns, vars.pkg)]);
     },
   });
 }

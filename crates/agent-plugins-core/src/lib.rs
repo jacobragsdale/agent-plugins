@@ -1,31 +1,29 @@
 //! Agent Plugins core: manifests and validation, the secret scanner, app
 //! adapters, the planner and transactional executor, local state, the V2
 //! marketplace client, the Claude Cowork exporter, and the `mcp-bridge`
-//! engine. No GUI dependencies: the headless CLI and the desktop app both
-//! link it.
+//! engine.
 
 pub use agent_plugins_package::{
-    catalog, cowork, digest, inspection, listing, manifest, mcp, parallel, search, sources,
-    staging, validate,
+    catalog, cowork, inspection, listing, manifest, search, sources, staging,
 };
+use agent_plugins_package::{digest, mcp, parallel, validate};
+
 pub mod adapters;
 pub mod agent_profiles;
 pub mod app_state;
 pub mod application;
 pub mod artifact;
-pub mod choices;
-pub mod deep_link;
+pub(crate) mod choices;
 pub mod delivery;
 pub mod env;
 pub mod executor;
 pub mod fs_retry;
 pub mod host_identity;
-pub mod host_setup;
 pub mod install;
-pub mod invocation;
+pub(crate) mod invocation;
 pub mod ledger;
 pub mod locator;
-pub mod managed_documents;
+pub(crate) mod managed_documents;
 pub mod marketplace;
 pub mod mcp_bridge;
 pub mod package;
@@ -36,10 +34,6 @@ pub mod process;
 pub mod qa_paths;
 pub mod resource;
 pub mod state;
-pub mod telemetry;
+pub(crate) mod telemetry;
 
-pub use host_setup::prepare_host;
-
-pub use state::state_revision;
-pub use telemetry::record_mcp_usage;
-pub use validate::{validate_source, SourceValidationError, SourceValidationReport};
+pub use validate::validate_source;
