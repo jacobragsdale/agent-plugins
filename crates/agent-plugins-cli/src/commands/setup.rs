@@ -323,10 +323,6 @@ fn setup_state(paths: &SystemPaths) -> Result<Value, String> {
     }))
 }
 
-pub(super) fn helper_dir(local: &std::path::Path) -> PathBuf {
-    local.join("agent-plugins").join("bin")
-}
-
 #[cfg(windows)]
 pub(super) fn link_launcher(exe: &std::path::Path) -> PathBuf {
     exe.with_file_name("agent-plugins-link.exe")
@@ -334,7 +330,7 @@ pub(super) fn link_launcher(exe: &std::path::Path) -> PathBuf {
 
 fn register_links(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
-    if exe == helper_dir(&paths.local_data).join("agent-plugins.exe") {
+    if exe == paths.helper_executable() {
         let launcher = link_launcher(exe);
         let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/agent-plugins-link.exe"));
         fs_retry::replace_file(&launcher, bytes).map_err(|e| e.to_string())?;
@@ -351,8 +347,8 @@ fn register_links(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), Stri
 // when the browser renamed a repeated download to "agent-plugins (1).exe".
 fn install_helper(paths: &SystemPaths) -> Result<PathBuf, String> {
     let source = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = helper_dir(&paths.local_data);
-    let installed = dir.join(format!("agent-plugins{}", std::env::consts::EXE_SUFFIX));
+    let dir = paths.helper_dir();
+    let installed = paths.helper_executable();
     if source != installed {
         fs_retry::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let stage = agent_plugins_core::sources::temporary_path(&dir, "setup");
@@ -379,6 +375,20 @@ pub(super) fn configure_apps(
     kv_set(paths, agent_profiles::SETUP_APPS, selected)?;
     install_bundled_skills(paths, selected)?;
     Ok(exe)
+}
+
+/// Brings what setup put on this computer up to date after the helper replaced itself.
+pub(super) fn refresh(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), String> {
+    install_bundled_skills(paths, &agent_profiles::saved_setup_apps(paths))?;
+    if agent_plugins_core::qa_paths::root()?.is_some() {
+        return Ok(());
+    }
+    register_links(paths, exe)?;
+    // `setup --non-interactive` leaves the schedule out.
+    if agent_plugins_core::env::scheduled_sync::status() {
+        agent_plugins_core::env::scheduled_sync::register(exe)?;
+    }
+    Ok(())
 }
 
 /// Ships the model-invocable `agent-plugins` CLI guide and the explicit-use
@@ -781,15 +791,6 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("--apps cursor,github-copilot"));
-    }
-
-    #[test]
-    fn bin_path_uses_native_separators() {
-        let path = helper_dir(std::path::Path::new("local"));
-        assert_eq!(
-            path.to_str().unwrap(),
-            ["local", "agent-plugins", "bin"].join(std::path::MAIN_SEPARATOR_STR)
-        );
     }
 
     #[test]

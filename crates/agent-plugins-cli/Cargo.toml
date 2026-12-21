@@ -20,6 +20,12 @@ path = "src/bin/generate-schema.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "sign-release"
+path = "src/bin/sign-release.rs"
+test = false
+bench = false
+
 [dependencies]
 ring = "0.17"
 hex = "0.4"

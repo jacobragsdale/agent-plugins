@@ -6,6 +6,14 @@ export function isCurrentHelper(version?: string | null): boolean {
   return Number((version ?? "").split(".")[0]) >= 3;
 }
 
+// Whether a computer runs an older helper than the one people can download.
+export function isBehind(version?: string | null, latest?: string | null): boolean {
+  const [have, want] = [version, latest].map((v) => v?.split(".").map(Number));
+  if (have?.length !== 3 || want?.length !== 3) return false;
+  const at = want.findIndex((part, i) => part !== have[i]);
+  return at >= 0 && (want[at] ?? 0) > (have[at] ?? 0);
+}
+
 const supported = [
   "cursor",
   "grok-build",

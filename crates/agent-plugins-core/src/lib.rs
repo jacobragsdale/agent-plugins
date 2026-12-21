@@ -29,6 +29,7 @@ pub mod planner;
 pub mod preferences;
 pub mod process;
 pub mod qa_paths;
+pub mod release;
 pub mod resource;
 pub mod state;
 pub(crate) mod telemetry;

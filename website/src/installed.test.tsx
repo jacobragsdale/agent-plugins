@@ -16,7 +16,7 @@ vi.mock("@tanstack/react-router", () => ({
   ),
 }));
 
-function renderInstalled(device: ConnectedDevice) {
+function renderInstalled(device: ConnectedDevice, ...others: readonly ConnectedDevice[]) {
   const me: Me = {
     account: "CONTOSO\\alice",
     namespace: "alice",
@@ -25,7 +25,7 @@ function renderInstalled(device: ConnectedDevice) {
     admin: false,
     groups: [],
     teams: [],
-    devices: [device],
+    devices: [device, ...others],
   };
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -38,7 +38,10 @@ function renderInstalled(device: ConnectedDevice) {
   queryClient.setQueryData(keys.me, me);
   queryClient.setQueryData(keys.catalog, { packages: [], bundles: [], teams: [] });
   queryClient.setQueryData(keys.preferences, { exclusions: [] });
-  queryClient.setQueryData(keys.downloads, { release: null });
+  queryClient.setQueryData(keys.downloads, {
+    release: { version: "3.10.0", platforms: [{ id: "windows", file: "windows-x64/new.exe" }] },
+  });
+  queryClient.setQueryData(["download-available", "/downloads/windows-x64/new.exe"], true);
   queryClient.setQueryData(
     ["download-available", "/downloads/windows-x64/agent-plugins.exe"],
     true,
@@ -138,5 +141,28 @@ describe("InstalledPage zero-plugin uninstall", () => {
 
     expect(screen.getByRole("heading", { name: "No AI agents connected" })).toBeTruthy();
     expect(screen.queryByText(/Connected to/i)).toBeNull();
+  });
+
+  it("shows each computer's version and flags the ones that are behind", () => {
+    const device = (name: string, version: string): ConnectedDevice => ({
+      device: `${name}:windows`,
+      os: "windows/10.0.26300.10251",
+      version,
+      agents: ["cursor"],
+      installed: [],
+      setup: { detected: ["cursor"], repair: [], packages: {} },
+      lastSeenAt: new Date().toISOString(),
+    });
+    renderInstalled(device("OLD-PC", "3.9.0"), device("NEW-PC", "3.10.0"));
+
+    const names = screen.getAllByRole("option").map((option) => option.textContent);
+    expect(names).toEqual([
+      expect.stringMatching(/^OLD-PC .* v3\.9\.0 \(update available\)$/),
+      expect.stringMatching(/^NEW-PC .* v3\.10\.0$/),
+    ]);
+    act(() => screen.getByRole("button", { name: /Update available.*Manage/i }).click());
+    expect(screen.getByRole("link", { name: "Download it" }).getAttribute("href")).toBe(
+      "/downloads/windows-x64/new.exe",
+    );
   });
 });

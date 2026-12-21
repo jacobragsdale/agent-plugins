@@ -1083,6 +1083,9 @@ pub fn uninstall(args: &UninstallArgs, session: &Session) -> Result<Report, CliE
 }
 
 pub fn sync() -> Result<Report, CliError> {
+    if let Some(status) = super::self_update::before_sync(&super::paths()?) {
+        std::process::exit(status);
+    }
     let runtime = RuntimeState::new();
     let state = sync_state(&runtime)?;
     let report = &state.auto_update_report;

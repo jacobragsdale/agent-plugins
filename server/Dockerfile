@@ -46,10 +46,14 @@ RUN install -d -o 1654 -g 1654 /app/data
 COPY --from=rust /marketplace ./marketplace
 COPY --from=rust /agent-plugins ./downloads/linux-x64/agent-plugins
 COPY --from=rust /agent-plugins.tar.gz ./downloads/linux-x64/agent-plugins.tar.gz
-# CI stages the Windows build here. Local Linux builds can omit it.
+# CI stages the Windows build here. Local Linux builds can omit it. `sign-release` adds the
+# update.json that lets installed helpers update themselves to it.
 RUN --mount=type=bind,source=server/releases,target=/releases \
     if test -f /releases/windows-x64/agent-plugins.exe; then \
-        install -Dm644 /releases/windows-x64/agent-plugins.exe ./downloads/windows-x64/agent-plugins.exe; \
+        install -Dm644 -t ./downloads/windows-x64 /releases/windows-x64/agent-plugins.exe; \
+    fi; \
+    if test -f /releases/windows-x64/update.json; then \
+        install -Dm644 -t ./downloads/windows-x64 /releases/windows-x64/update.json; \
     fi
 COPY --from=web /build/agent-plugins/website/dist ./wwwroot
 COPY schemas ./wwwroot/schema

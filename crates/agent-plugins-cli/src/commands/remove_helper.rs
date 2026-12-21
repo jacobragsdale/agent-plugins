@@ -9,8 +9,7 @@ use std::{
 };
 
 pub(super) fn installed(paths: &SystemPaths) -> Result<PathBuf, String> {
-    let expected = setup::helper_dir(&paths.local_data)
-        .join(format!("agent-plugins{}", std::env::consts::EXE_SUFFIX));
+    let expected = paths.helper_executable();
     if std::env::current_exe().ok().as_ref() != Some(&expected)
         || !cfg!(any(windows, target_os = "linux"))
     {
@@ -98,6 +97,10 @@ fn windows(exe: &Path, script: &str) -> Result<(), String> {
         .creation_flags(0x08000000)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("AP_INSTALLED_EXE", exe)
+        .env(
+            "AP_TASK",
+            agent_plugins_core::env::scheduled_sync::task_name(),
+        )
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
@@ -115,12 +118,12 @@ fn unregister_sync(exe: &Path) -> Result<(), String> {
         exe,
         r#"
 $ErrorActionPreference='Stop'
-$raw = schtasks.exe /Query /TN AgentPluginsSync /XML
+$raw = schtasks.exe /Query /TN $env:AP_TASK /XML
 if ($LASTEXITCODE -ne 0) {exit 0}
 $t = ([xml]$raw).Task
 $u = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($t.Actions.ChildNodes.Count -ne 1 -or $t.Principals.Principal.UserId -notin @($u.Name,$u.User.Value) -or $t.Actions.Exec.Command.Trim('"') -ne $env:AP_INSTALLED_EXE -or $t.Actions.Exec.Arguments -ne 'sync') {exit 1}
-schtasks.exe /Delete /TN AgentPluginsSync /F
+schtasks.exe /Delete /TN $env:AP_TASK /F
 exit $LASTEXITCODE
 "#,
     )
@@ -203,6 +206,7 @@ pub(super) fn remove(
     unregister_sync(&exe)?;
     clean_managed(paths)?;
     clean_state(paths)?;
+    super::self_update::remove_leftovers(&exe, std::time::Duration::ZERO);
     drop(guard);
     delete(&paths.app_data().join("transaction.lock"))?;
     let _ = fs::remove_dir(paths.app_data());

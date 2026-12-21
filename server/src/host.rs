@@ -280,7 +280,7 @@ async fn files(State(s): State<AppState>, req: Request) -> Response {
         for (key, cache) in [
             (
                 "Server__DownloadsPath",
-                if file == "manifest.json" {
+                if file.ends_with(".json") {
                     "no-store"
                 } else {
                     immutable

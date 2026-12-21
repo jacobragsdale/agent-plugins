@@ -13,10 +13,17 @@ import {
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
-import { useCatalog, useMe, usePreferences, useRestorePackage } from "#api/client.ts";
+import {
+  useCatalog,
+  useDownloadsManifest,
+  useMe,
+  usePreferences,
+  useRestorePackage,
+} from "#api/client.ts";
 import type { ConnectedDevice, CatalogPackage } from "#api/client.ts";
 import {
   connectedAgents,
+  isBehind,
   isCurrentHelper,
   formatAgentName,
   pluginAgents,
@@ -30,6 +37,7 @@ import { PluginIcon } from "#components/package-card.tsx";
 import { PluginUsage } from "#components/plugin-usage.tsx";
 import {
   deviceDisplayLabel,
+  downloadPath,
   needsUpgrade,
   primaryDevice,
   SetupGuide,
@@ -334,6 +342,9 @@ function ConnectedSetup({
 }) {
   const review = useReview(device);
   const pending = useSetupProgress();
+  const release = useDownloadsManifest().data?.release ?? null;
+  const newer = isBehind(device.version, release?.version) ? release?.version : undefined;
+  const update = device.os?.startsWith("windows") ? downloadPath(release, "windows") : undefined;
   const [details, setDetails] = useState(false);
   const [switching, setSwitching] = useState(false);
   const agents = connectedAgents(device);
@@ -386,6 +397,7 @@ function ConnectedSetup({
           >
             <span className={cn("size-2 rounded-full", dot)} />
             {syncText(device, now)}
+            {newer && <span className="font-medium text-warning">Update available</span>}
             <span className="font-medium text-primary">Manage</span>
             <ChevronDownIcon aria-hidden="true" className={cn("size-4", details && "rotate-180")} />
           </button>
@@ -396,6 +408,16 @@ function ConnectedSetup({
               <p className="font-medium">
                 {device.device.split(":")[0]} · {device.os} · v{device.version}
               </p>
+              {newer && (
+                <p className="text-xs text-muted-foreground">
+                  Version {newer} is available.{" "}
+                  {update && (
+                    <a href={update} download className="font-medium text-primary hover:underline">
+                      Download it
+                    </a>
+                  )}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 Syncs every 15 min
                 {device.lastSeenAt && status !== "Unknown" && (
@@ -622,6 +644,7 @@ export function InstalledPage(): ReactElement {
   const [restoringIds, setRestoringIds] = useState<ReadonlySet<string>>(() => new Set());
   const [now, setNow] = useState(() => Date.now());
   const { refetch } = me;
+  const latest = useDownloadsManifest().data?.release?.version;
   useEffect(() => {
     const timer = window.setInterval(
       () => {
@@ -655,7 +678,8 @@ export function InstalledPage(): ReactElement {
               >
                 {devices.map((d) => (
                   <NativeSelectOption key={d.device} value={d.device}>
-                    {d.device.split(":")[0]} · {deviceDisplayLabel(d)}
+                    {d.device.split(":")[0]} · {deviceDisplayLabel(d)} · v{d.version}
+                    {isBehind(d.version, latest) && " (update available)"}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>

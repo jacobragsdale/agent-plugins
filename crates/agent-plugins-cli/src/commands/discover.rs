@@ -1084,6 +1084,18 @@ pub fn doctor(args: &DoctorArgs, session: &Session) -> Result<Report, CliError> 
         "hint": (!sync_scheduled).then_some("Run `agent-plugins setup` to enable periodic background sync."),
     }));
 
+    if let Some(update) = super::self_update::failed(&paths) {
+        checks.push(json!({
+            "id": "self-update",
+            "status": "warn",
+            "message": format!(
+                "This helper is {} and couldn’t update to {}: {}",
+                marketplace::CLIENT_VERSION, update.version, update.reason
+            ),
+            "hint": download_hint(),
+        }));
+    }
+
     let uv_path = agent_plugins_core::env::find_program("uv");
     checks.push(json!({
         "id": "uv",

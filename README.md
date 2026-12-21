@@ -5,7 +5,7 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 ## Parts
 
 - **Web portal (`website/`)** — Browse and search plugins, manage connected devices and installed plugins (**My setup**), publish packages, manage teams and access rules, and review external MCP servers.
-- **Local helper & CLI (`agent-plugins`)** — Single signed Rust binary. Runs one-time setup, handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, adds approved remote MCP servers to each agent's own settings, and provides a JSON CLI for people, agents, CI, and containers.
+- **Local helper & CLI (`agent-plugins`)** — Single Rust binary. Runs one-time setup, keeps itself up to date ([how to release it](docs/release-helper.md)), handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, adds approved remote MCP servers to each agent's own settings, and provides a JSON CLI for people, agents, CI, and containers.
 - **Marketplace server (`server/`)** — Single Rust container serving the V2 API, static portal, JSON schemas, and client downloads, backed by PostgreSQL 16 and an archive store: Azure Blob Storage, Artifact Keeper, or local disk for development.
 
 ## How it works
@@ -82,9 +82,10 @@ Key environment variables (`Section__Key`):
 Search for `PORT:` in the repo before deploying internally:
 
 1. [`crates/agent-plugins-core/src/locator.rs`](crates/agent-plugins-core/src/locator.rs) — Set `MARKETPLACE_URL` (or configure `HKLM\Software\Policies\AgentPlugins\MarketplaceUrl` via fleet policy).
-2. [`website/src/sign-in.ts`](website/src/sign-in.ts) — Adjust the Windows token endpoint if using a central issuer instead of `/api/v2/auth/token`.
-3. Archive storage — Set the `Storage__*` values for the corporate Blob container in the deployment configuration only, and follow the cutover runbook in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
-4. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
+2. [`crates/agent-plugins-core/src/release.rs`](crates/agent-plugins-core/src/release.rs) — Set `UPDATE_PUBLIC_KEY` **before the first helper goes to users**, or they can never update themselves ([steps](docs/release-helper.md)).
+3. [`website/src/sign-in.ts`](website/src/sign-in.ts) — Adjust the Windows token endpoint if using a central issuer instead of `/api/v2/auth/token`.
+4. Archive storage — Set the `Storage__*` values for the corporate Blob container in the deployment configuration only, and follow the cutover runbook in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
+5. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
 
 ## License
 

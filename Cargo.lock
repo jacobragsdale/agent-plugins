@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-plugins-cli"
-version = "2.3.7"
+version = "3.0.0"
 dependencies = [
  "agent-plugins-core",
  "clap",
@@ -32,13 +32,14 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-core"
-version = "2.3.7"
+version = "3.0.0"
 dependencies = [
  "agent-plugins-package",
  "base64",
  "dirs",
  "jsonc-parser",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
@@ -56,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-package"
-version = "2.3.7"
+version = "3.0.0"
 dependencies = [
  "schemars",
  "serde",
@@ -70,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-server"
-version = "2.3.7"
+version = "3.0.0"
 dependencies = [
  "agent-plugins-package",
  "axum",

@@ -11,6 +11,7 @@ mod manage;
 mod mcp;
 mod remove_helper;
 mod review;
+mod self_update;
 mod setup;
 
 use crate::cli::Command;

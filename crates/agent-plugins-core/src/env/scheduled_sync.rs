@@ -1,6 +1,6 @@
 //! Periodic background sync (`agent-plugins sync` every 15 minutes).
 //!
-//! - Windows: registers a per-user Scheduled Task (`AgentPluginsSync`) via
+//! - Windows: registers a Scheduled Task named after the user via
 //!   `schtasks.exe` with `CREATE_NO_WINDOW`.
 //! - Linux: writes `~/.config/systemd/user/agent-plugins-sync.{service,timer}`
 //!   and best-effort enables the timer when a systemd user session is active.
@@ -8,8 +8,17 @@
 
 use std::path::Path;
 
+/// Every user of a computer shares one list of task names, and cannot replace another's task.
 #[cfg(any(test, windows))]
-const WINDOWS_TASK_NAME: &str = "AgentPluginsSync";
+fn windows_task_name(account: &str) -> String {
+    format!("AgentPluginsSync-{}", account.replace('\\', "-"))
+}
+
+/// The current user's task.
+#[cfg(windows)]
+pub fn task_name() -> String {
+    windows_task_name(&crate::host_identity::current().account)
+}
 
 #[cfg(target_os = "linux")]
 const SYSTEMD_SERVICE_NAME: &str = "agent-plugins-sync.service";
@@ -98,7 +107,7 @@ fn task_matches(properties: &[u8], exe: &Path) -> bool {
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{windows_task_command, WINDOWS_TASK_NAME};
+    use super::{task_name, windows_task_command};
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -107,10 +116,11 @@ mod windows_impl {
 
     pub(super) fn register(exe: &Path) -> Result<(), String> {
         let task_run = windows_task_command(exe)?;
+        let task = task_name();
         let query = r#"
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-[xml]$xml = schtasks.exe /Query /TN AgentPluginsSync /XML
+[xml]$xml = schtasks.exe /Query /TN $env:AP_TASK /XML
 $t = $xml.Task
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = $t.Principals.Principal
@@ -128,6 +138,7 @@ if ($t.Actions.ChildNodes.Count -ne 1 -or $t.Triggers.ChildNodes.Count -ne 1 -or
         if Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .args(["-NoProfile", "-NonInteractive", "-Command", query])
+            .env("AP_TASK", &task)
             .stdin(Stdio::null())
             .output()
             .is_ok_and(|out| out.status.success() && super::task_matches(&out.stdout, exe))
@@ -137,16 +148,7 @@ if ($t.Actions.ChildNodes.Count -ne 1 -or $t.Triggers.ChildNodes.Count -ne 1 -or
         let output = Command::new("schtasks.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
-                "/Create",
-                "/F",
-                "/SC",
-                "MINUTE",
-                "/MO",
-                "15",
-                "/TN",
-                WINDOWS_TASK_NAME,
-                "/TR",
-                &task_run,
+                "/Create", "/F", "/SC", "MINUTE", "/MO", "15", "/TN", &task, "/TR", &task_run,
             ])
             .stdin(Stdio::null())
             .output()
@@ -168,7 +170,7 @@ if ($t.Actions.ChildNodes.Count -ne 1 -or $t.Triggers.ChildNodes.Count -ne 1 -or
     pub(super) fn status() -> bool {
         Command::new("schtasks.exe")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["/Query", "/TN", WINDOWS_TASK_NAME])
+            .args(["/Query", "/TN", &task_name()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -292,7 +294,10 @@ mod tests {
             r#""C:\Users\Alex\AppData\Local\agent-plugins\bin\agent-plugins.exe" sync"#
         );
         assert!(windows_task_command(Path::new("bad\"path")).is_err());
-        assert_eq!(WINDOWS_TASK_NAME, "AgentPluginsSync");
+        assert_eq!(
+            windows_task_name(r"CONTOSO\alice"),
+            "AgentPluginsSync-CONTOSO-alice"
+        );
     }
 
     #[cfg(target_os = "linux")]

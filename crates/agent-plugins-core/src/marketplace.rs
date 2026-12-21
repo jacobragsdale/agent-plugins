@@ -26,6 +26,7 @@ pub const DEV_DEPARTMENT_ENV: &str = "AGENT_PLUGINS_DEV_DEPARTMENT";
 pub const DEV_TITLE_ENV: &str = "AGENT_PLUGINS_DEV_TITLE";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// A failed request is tried at most this many more times.
 const RETRIES: u64 = 2;
 /// The longest a retry waits, even when the server's `Retry-After` asks for more.
@@ -443,6 +444,34 @@ pub fn fetch_health_probe(timeout: Duration) -> Result<HealthProbe, ApiError> {
         health,
         server_epoch_seconds,
     })
+}
+
+/// Fetches `/downloads/{path}` without signing in, so a helper the marketplace no longer serves
+/// can still update. `None` means there is no such file.
+pub fn fetch_download(path: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read as _;
+    let url = format!("{}/downloads/{path}", base_url()?);
+    let client = client()?;
+    let response = client
+        .get(&url)
+        .timeout(DOWNLOAD_TIMEOUT)
+        .send()
+        .map_err(|error| describe_error(&url, &error))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(status_error(&url, response).message().to_string());
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not download {url}: {error}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{url} is larger than expected."));
+    }
+    Ok(Some(bytes))
 }
 
 /// Best-effort display metadata for the setup wizard and MCP search. Keep

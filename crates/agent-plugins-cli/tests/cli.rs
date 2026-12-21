@@ -1541,3 +1541,190 @@ fn setup_ships_bundled_cli_and_publish_skills_and_migrates_legacy_publish_skill(
         "# user customized legacy publish\n"
     );
 }
+
+/// A helper that setup installed, and a marketplace that publishes a newer one for it. The newer
+/// one is a script that answers `--version` like a helper does, then runs `body`.
+#[cfg(target_os = "linux")]
+struct Published {
+    sandbox: Sandbox,
+    exe: PathBuf,
+    mock: Mock,
+    key: String,
+}
+
+#[cfg(target_os = "linux")]
+impl Published {
+    fn new(version: &str, helper: &str, tamper: impl Fn(&mut Value)) -> Self {
+        use agent_plugins_core::release::{SigningKey, LINUX};
+        let sandbox = Sandbox::new();
+        let exe = sandbox
+            .path()
+            .join("qa/local-data/agent-plugins/bin/agent-plugins");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_agent-plugins"), &exe).unwrap();
+        let (key, _) = SigningKey::generate().unwrap();
+        let mut note = serde_json::json!(key.sign(version, LINUX, helper.as_bytes()));
+        tamper(&mut note);
+        let mock = Mock::start(vec![
+            (
+                "GET",
+                "/downloads/linux-x64/update.json",
+                200,
+                note.to_string(),
+            ),
+            (
+                "GET",
+                "/downloads/linux-x64/agent-plugins?v=",
+                200,
+                helper.to_string(),
+            ),
+            ("GET", "/api/v2/catalog", 200, r#"{"packages":[]}"#.into()),
+        ]);
+        Self {
+            sandbox,
+            exe,
+            mock,
+            key: key.public(),
+        }
+    }
+
+    fn sync(&self) -> Run {
+        run(self
+            .sandbox
+            .command_at(&self.exe, &["sync", "--json"])
+            .env("AGENT_PLUGINS_QA_UPDATE_KEY", &self.key)
+            .env("AGENT_PLUGINS_MARKETPLACE_URL", &self.mock.url))
+    }
+
+    fn downloads(&self) -> usize {
+        let requests = self.mock.requests();
+        requests.iter().filter(|r| r.path.contains("?v=")).count()
+    }
+
+    /// The old helper is in place, works, and left nothing of the update behind.
+    fn assert_kept(&self) {
+        let bin = self.exe.parent().unwrap();
+        assert_eq!(std::fs::read_dir(bin).unwrap().count(), 1);
+        let version = run(&mut self.sandbox.command_at(&self.exe, &["--version"]));
+        assert_eq!(
+            version.stdout.trim(),
+            concat!("agent-plugins ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn new_helper(version: &str, body: &str) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'agent-plugins {version}'; exit; fi\n{body}\n"
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sync_installs_a_signed_update_and_lets_it_finish() {
+    let helper = new_helper("99.0.0", "echo \"new $* $AGENT_PLUGINS_UPDATED\"; exit 4");
+    let published = Published::new("99.0.0", &helper, |_| {});
+    let updated = published.sync();
+    assert_eq!(updated.code, 4, "{updated:?}");
+    assert_eq!(updated.stdout.trim(), "new sync --json 1");
+    assert_eq!(std::fs::read_to_string(&published.exe).unwrap(), helper);
+    // The new helper did the sync, so the old one asked for nothing but the update.
+    assert!(published
+        .mock
+        .requests()
+        .iter()
+        .all(|r| r.path.starts_with("/downloads/") && r.authorization.is_none()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bad_update_leaves_the_helper_and_its_sync_working() {
+    let works = new_helper("99.0.0", "exit 0");
+    let flip = |field: &'static str, value: &'static str| {
+        move |note: &mut Value| note[field] = value.into()
+    };
+    let cases = [
+        // Refused by its signature, so nothing is downloaded.
+        (
+            Published::new("99.0.0", &works, flip("version", "99.0.1")),
+            0,
+            "signature",
+        ),
+        (
+            Published::new("99.0.0", &works, flip("platform", "windows-x64")),
+            0,
+            "signature",
+        ),
+        // Published under a newer number than the file has.
+        (Published::new("99.0.1", &works, |_| {}), 1, "doesn’t start"),
+        (
+            Published::new("99.0.0", "#!/bin/sh\nexit 1\n", |_| {}),
+            1,
+            "doesn’t start",
+        ),
+        (
+            Published::new("99.0.0", "not a program", |_| {}),
+            1,
+            "doesn’t start",
+        ),
+        // Starts, then crashes in its first sync: the old one is put back.
+        (
+            Published::new("99.0.0", &new_helper("99.0.0", "kill -9 $$"), |_| {}),
+            1,
+            "crashed",
+        ),
+        (
+            Published::new("99.0.0", &new_helper("99.0.0", "exit 101"), |_| {}),
+            1,
+            "crashed",
+        ),
+    ];
+    for (published, downloads, reason) in cases {
+        let first = published.sync();
+        assert!(first.stderr.contains(reason), "{reason}: {first:?}");
+        assert!(
+            first.json()["data"]["connectivity"].is_string(),
+            "{first:?}"
+        );
+        published.assert_kept();
+        // The same release is not downloaded again at the next sync.
+        published.sync();
+        assert_eq!(published.downloads(), downloads, "{reason}");
+        published.assert_kept();
+        let doctor = run(published
+            .sandbox
+            .command_at(&published.exe, &["doctor", "--json"])
+            .env("AGENT_PLUGINS_MARKETPLACE_URL", &published.mock.url));
+        assert_eq!(doctor.all().contains("\"self-update\""), downloads == 1);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_newer_release_replaces_the_installed_helper() {
+    for version in ["1.0.0", env!("CARGO_PKG_VERSION")] {
+        let published = Published::new(version, &new_helper(version, "exit 4"), |_| {});
+        let synced = published.sync();
+        assert!(!synced.stderr.contains("stays at"), "{synced:?}");
+        assert_eq!(published.downloads(), 0);
+        published.assert_kept();
+    }
+    let published = Published::new("99.0.0", &new_helper("99.0.0", "exit 4"), |_| {});
+    // A copy setup did not install, and a build without a key, never ask.
+    let copy = published.sandbox.path().join("agent-plugins");
+    std::fs::copy(&published.exe, &copy).unwrap();
+    run(published
+        .sandbox
+        .command_at(&copy, &["sync"])
+        .env("AGENT_PLUGINS_QA_UPDATE_KEY", &published.key)
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &published.mock.url));
+    run(published
+        .sandbox
+        .command_at(&published.exe, &["sync"])
+        .env("AGENT_PLUGINS_QA_UPDATE_KEY", "")
+        .env("AGENT_PLUGINS_MARKETPLACE_URL", &published.mock.url));
+    let requests = published.mock.requests();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|r| !r.path.starts_with("/downloads/")));
+}
