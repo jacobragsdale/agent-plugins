@@ -79,6 +79,8 @@ Key environment variables (`Section__Key`):
 
 ## Porting to work
 
+Replacing an earlier version that people already use? Start with [`docs/work-upgrade-handoff.md`](docs/work-upgrade-handoff.md).
+
 Search for `PORT:` in the repo before deploying internally:
 
 1. [`crates/agent-plugins-core/src/locator.rs`](crates/agent-plugins-core/src/locator.rs) — Set `MARKETPLACE_URL` (or configure `HKLM\Software\Policies\AgentPlugins\MarketplaceUrl` via fleet policy).
