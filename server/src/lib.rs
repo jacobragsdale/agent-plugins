@@ -23,6 +23,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
+pub use storage::copy::Summary as CopySummary;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -60,7 +61,11 @@ impl AppState {
             db::migrate(&db).await?;
         }
         let config = Arc::new(config);
-        let store = storage::Store::new(config.clone(), http.clone());
+        let store = storage::Store::new(config.clone(), http.clone())?;
+        if config.flag("Storage__CreateContainer", false) {
+            store.create_container().await?;
+        }
+        tracing::info!(provider = store.provider(), location = %store.location(), "Archive store");
         Ok(Self {
             csp: host::content_policy(&config)?,
             probes: Arc::default(),
@@ -73,6 +78,47 @@ impl AppState {
             verifier,
         })
     }
+}
+
+/// `copy-archives`: copy every retained archive from the `from` store to the `to` store
+/// (`Disk`, `ArtifactKeeper` or `Blob`, each configured as for the server). Dry run unless `apply`.
+pub async fn copy_archives(
+    config: Config,
+    from: &str,
+    to: &str,
+    apply: bool,
+) -> Result<CopySummary> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .build()?;
+    let store = |provider: &str| {
+        let mut config = config.clone();
+        config.set("Storage__Provider", provider);
+        config.set("Storage__CreateContainer", "");
+        storage::Store::new(Arc::new(config), http.clone())
+    };
+    let (source, target) = (store(from)?, store(to)?);
+    if source.provider() == target.provider() {
+        return Err(Error::internal("Copy between two different stores."));
+    }
+    for (role, store) in [("source", &source), ("target", &target)] {
+        tracing::info!(role, provider = store.provider(), location = %store.location(), "Archive store");
+        if !store.healthy().await {
+            return Err(Error::internal(format!(
+                "The {role} store ({}) is not reachable.",
+                store.provider()
+            )));
+        }
+    }
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_with(config.database()?)
+        .await?;
+    storage::copy::copy_archives(&db, &source, &target, apply).await
 }
 
 pub async fn blocking<T: Send + 'static>(

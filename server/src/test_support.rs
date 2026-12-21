@@ -34,6 +34,13 @@ impl TestHarness {
             ("Auth__OfficialPublishers__0", r"TEST\curator"),
             ("Catalog__OnboardingBundle", "official/onboarding"),
         ]);
+        if let Some(storage) = storage_settings() {
+            let storage: Vec<_> = storage
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            config.extend(&storage);
+        }
         config.extend(settings);
         let state = AppState::new(config).await.unwrap();
         Some(Self {
@@ -53,4 +60,46 @@ impl TestHarness {
         .await
         .unwrap();
     }
+}
+
+/// Run store and integration tests against another archive store, for example Azurite or a
+/// disposable Azure container: each `TEST_STORAGE__Key` becomes `Storage__Key`. Every call
+/// gets its own prefix under any configured `TEST_STORAGE__Prefix`. `AZURE_*` identity
+/// variables pass through for identity credentials.
+pub(crate) fn storage_settings() -> Option<Vec<(String, String)>> {
+    let mut prefix = String::new();
+    let mut settings = Vec::new();
+    for (key, value) in std::env::vars() {
+        let Some(rest) = key.strip_prefix("TEST_STORAGE__") else {
+            continue;
+        };
+        if rest.eq_ignore_ascii_case("Prefix") {
+            prefix = value.trim_matches('/').to_owned();
+        } else {
+            settings.push((format!("Storage__{rest}"), value));
+        }
+    }
+    if settings.is_empty() {
+        return None;
+    }
+    let run = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let prefix = if prefix.is_empty() {
+        run
+    } else {
+        format!("{prefix}/{run}")
+    };
+    settings.push(("Storage__Prefix".into(), prefix));
+    for key in [
+        "AZURE_AUTHORITY_HOST",
+        "AZURE_CLIENT_ID",
+        "AZURE_FEDERATED_TOKEN_FILE",
+        "AZURE_TENANT_ID",
+        "IDENTITY_ENDPOINT",
+        "IDENTITY_HEADER",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            settings.push((key.into(), value));
+        }
+    }
+    Some(settings)
 }

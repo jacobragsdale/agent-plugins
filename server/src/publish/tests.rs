@@ -2112,3 +2112,113 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
 
     h.cleanup().await;
 }
+
+#[tokio::test]
+async fn pg_copy_archives_is_verified_resumable_and_honours_purges() {
+    use crate::storage::{copy::copy_archives, copy::Summary, Store};
+    // The source is the harness store: disk, or Blob when TEST_STORAGE__* configures it.
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let user = h.seed_person(r"TEST\mover", "mover", false).await;
+    let admin = h.seed_person(r"TEST\admin", "admin", true).await;
+    for description in ["One.", "Two.", "Three."] {
+        let archive = make_skill_package("mover", "tool", description, None);
+        let parts = [("archive", Some("a.zip"), archive.as_slice())];
+        let published = h.post_publish(&user, "mover", "tool", &parts).await;
+        assert_eq!(published.0, StatusCode::CREATED);
+    }
+    let purge = Request::builder()
+        .method(Method::DELETE)
+        .uri("/admin/packages/mover/tool/versions/1.0.1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(&admin, purge).await.0, StatusCode::NO_CONTENT);
+    let paths: Vec<String> = sqlx::query_scalar(
+        r#"SELECT v."StoragePath" FROM "PackageVersions" v JOIN "Packages" p ON p."Id" = v."PackageId"
+           WHERE p."Namespace" = 'mover' ORDER BY v."Id""#,
+    )
+    .fetch_all(&h.state.db)
+    .await
+    .unwrap();
+    let [kept, purged, latest] = paths.as_slice() else {
+        panic!("three versions")
+    };
+    let source = &h.state.store;
+    let disk = || {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::Config::test(&[
+            ("Storage__Provider", "Disk"),
+            ("Storage__LocalPath", dir.path().to_str().unwrap()),
+        ]);
+        let store = Store::new(std::sync::Arc::new(config), reqwest::Client::new()).unwrap();
+        (dir, store)
+    };
+    let run = |target, apply| copy_archives(&h.state.db, source, target, apply);
+
+    // A rollback target that still holds a purged archive and a stale copy of another release.
+    let (_dir, target) = disk();
+    target.put(purged, b"secret".to_vec()).await.unwrap();
+    target.put(latest, b"stale".to_vec()).await.unwrap();
+    let planned = run(&target, false).await.unwrap();
+    assert_eq!(
+        planned,
+        Summary {
+            copied: 1,
+            erased: 1,
+            conflicts: 1,
+            ..Summary::default()
+        }
+    );
+    assert!(!planned.clean());
+    assert_eq!(target.get(kept).await.unwrap_err().status, 404, "dry run");
+    assert_eq!(target.get(purged).await.unwrap(), b"secret");
+
+    let applied = run(&target, true).await.unwrap();
+    assert_eq!(
+        (applied.copied, applied.erased, applied.conflicts),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        target.get(kept).await.unwrap(),
+        source.get(kept).await.unwrap()
+    );
+    assert_eq!(target.get(purged).await.unwrap_err().status, 404);
+    assert_eq!(
+        target.get(latest).await.unwrap(),
+        b"stale",
+        "never overwritten"
+    );
+
+    // Once the operator clears the conflict, a rerun finishes the copy and then has nothing to do.
+    target.delete(latest).await.unwrap();
+    let resumed = run(&target, true).await.unwrap();
+    assert_eq!((resumed.present, resumed.copied), (1, 1));
+    assert!(resumed.clean());
+    let settled = run(&target, true).await.unwrap();
+    assert_eq!(
+        settled,
+        Summary {
+            present: 2,
+            ..Summary::default()
+        }
+    );
+
+    // Gaps in the source block cutover, and unfinished purges in the source are reported.
+    source.delete(kept).await.unwrap();
+    source.put(purged, b"leftover".to_vec()).await.unwrap();
+    let (_dir2, fresh) = disk();
+    let gaps = run(&fresh, false).await.unwrap();
+    assert_eq!(
+        gaps,
+        Summary {
+            copied: 1,
+            missing: 1,
+            purged_in_source: 1,
+            ..Summary::default()
+        }
+    );
+    assert!(!gaps.clean());
+    source.delete(purged).await.unwrap();
+    h.cleanup().await;
+}

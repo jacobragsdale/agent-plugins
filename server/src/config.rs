@@ -2,7 +2,7 @@ use crate::{Error, Result};
 use sqlx::postgres::PgConnectOptions;
 use std::{collections::BTreeMap, str::FromStr};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Config {
     pub development: bool,
     settings: BTreeMap<String, String>,
@@ -30,6 +30,7 @@ impl Config {
                         | "publishing"
                         | "ratelimits"
                         | "server"
+                        | "storage"
                 )
             ) || matches!(
                 k,
@@ -38,6 +39,13 @@ impl Config {
                     | "MARKETPLACE_LISTEN"
                     | "DATABASE_URL"
                     | "ASPNETCORE_URLS"
+                    // Injected by AKS workload identity and managed identity hosts.
+                    | "AZURE_AUTHORITY_HOST"
+                    | "AZURE_CLIENT_ID"
+                    | "AZURE_FEDERATED_TOKEN_FILE"
+                    | "AZURE_TENANT_ID"
+                    | "IDENTITY_ENDPOINT"
+                    | "IDENTITY_HEADER"
             ) {
                 config
                     .settings
@@ -55,6 +63,10 @@ impl Config {
             .get(&key.to_ascii_lowercase())
             .map(String::as_str)
             .filter(|v| !v.is_empty())
+    }
+    pub(crate) fn set(&mut self, key: &str, value: &str) {
+        self.settings
+            .insert(key.to_ascii_lowercase(), value.to_owned());
     }
     pub fn value(&self, key: &str, default: &str) -> String {
         self.get(key).unwrap_or(default).into()

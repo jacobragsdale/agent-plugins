@@ -169,6 +169,11 @@ jobs:
           POSTGRES_DB: marketplace
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U marketplace" --health-interval 5s --health-timeout 3s --health-retries 12
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.38.0
+        env:
+          AZURITE_ACCOUNTS: marketplace:YXp1cml0ZS1kZXYtb25seS1rZXktbm90LWEtc2VjcmV0
+        ports: ["10000:10000"]
     env:
       TEST_DATABASE_URL: postgres://marketplace:marketplace@127.0.0.1:5432/marketplace
     steps:
@@ -180,6 +185,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libclang-dev libkrb5-dev
       - run: cargo clippy --locked -p agent-plugins-server --features kerberos --all-targets -- -D warnings
       - name: API, database upgrades and integration tests
+        run: cargo test --locked -p agent-plugins-server --features kerberos -- --test-threads=4
+      # The same suite with every archive in Azure Blob Storage, through the Azurite emulator.
+      - name: Integration tests against Azure Blob Storage (Azurite)
+        env:
+          TEST_STORAGE__Provider: Blob
+          TEST_STORAGE__AccountUrl: http://127.0.0.1:10000/marketplace
+          TEST_STORAGE__Container: marketplace-test
+          TEST_STORAGE__Credential: SharedKey
+          TEST_STORAGE__AccountKey: YXp1cml0ZS1kZXYtb25seS1rZXktbm90LWEtc2VjcmV0
+          TEST_STORAGE__CreateContainer: "true"
         run: cargo test --locked -p agent-plugins-server --features kerberos -- --test-threads=4
 
       - name: Include the Windows helper in the server image

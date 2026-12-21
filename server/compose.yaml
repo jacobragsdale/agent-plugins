@@ -1,7 +1,11 @@
-# Local development only. Synthetic identities, PostgreSQL and a local artifact volume.
+# Local development only. Synthetic identities, PostgreSQL and a local archive volume.
 #
 #   docker compose -f server/compose.yaml up --build
 #   curl -H 'X-Dev-User: CONTOSO\alex' http://localhost:8080/api/v2/me
+#
+# Archives go to a disk volume. To use Azure Blob Storage through the Azurite emulator instead:
+#
+#   MARKETPLACE_STORAGE=Blob docker compose -f server/compose.yaml up --build
 #
 # The web portal is at http://localhost:8080. Never deploy this file outside localhost.
 
@@ -19,7 +23,14 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Marketplace: Host=db;Port=5432;Database=marketplace;Username=marketplace;Password=marketplace
       Server__PublicBaseUrl: http://localhost:8080
-      ArtifactKeeper__LocalPath: /app/data
+      Storage__Provider: ${MARKETPLACE_STORAGE:-Disk}
+      Storage__LocalPath: /app/data
+      Storage__AccountUrl: http://azurite:10000/marketplace
+      Storage__Container: marketplace
+      Storage__Credential: SharedKey
+      # The emulator account declared on the azurite service. Not a real key.
+      Storage__AccountKey: YXp1cml0ZS1kZXYtb25seS1rZXktbm90LWEtc2VjcmV0
+      Storage__CreateContainer: "true"
       Auth__DevAccount: developer
       Auth__AdminAccounts__0: developer
       Auth__UserJwt__SigningKey: dev-only-local-compose-signing-key-not-for-production
@@ -32,6 +43,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      azurite:
+        condition: service_started
 
   db:
     image: postgres:16-alpine
@@ -45,5 +58,14 @@ services:
       timeout: 5s
       retries: 10
 
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0
+    command: azurite-blob --blobHost 0.0.0.0 --location /data
+    environment:
+      AZURITE_ACCOUNTS: marketplace:YXp1cml0ZS1kZXYtb25seS1rZXktbm90LWEtc2VjcmV0
+    volumes:
+      - blobs:/data
+
 volumes:
   artifacts:
+  blobs:

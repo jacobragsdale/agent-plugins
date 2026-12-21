@@ -14,11 +14,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::{fs, sync::Mutex};
 use tokio_util::io::StreamReader;
 
+mod blob;
+pub mod copy;
+
 const LIMIT: usize = 50 * 1024 * 1024;
 #[derive(Clone)]
 pub enum Store {
     Local(PathBuf),
     Remote(Arc<Keeper>),
+    Blob(Arc<blob::Blob>),
 }
 pub struct Keeper {
     config: Arc<Config>,
@@ -27,20 +31,72 @@ pub struct Keeper {
 }
 
 impl Store {
-    pub fn new(config: Arc<Config>, client: Client) -> Self {
-        if let Some(path) = config.get("ArtifactKeeper__LocalPath") {
-            return Self::Local(path.into());
+    /// `Storage__Provider` selects `Disk`, `ArtifactKeeper` or `Blob` explicitly. Without it,
+    /// earlier deployments keep their behavior: `ArtifactKeeper__LocalPath` means disk, else Keeper.
+    pub fn new(config: Arc<Config>, client: Client) -> Result<Self> {
+        let provider = config.get("Storage__Provider").map(str::to_ascii_lowercase);
+        if config.flag("Storage__CreateContainer", false) && !config.development {
+            return Err(Error::internal(
+                "Storage__CreateContainer is only for Development.",
+            ));
         }
-        Self::Remote(Arc::new(Keeper {
-            config,
-            client,
-            token: Mutex::default(),
-        }))
+        let local = config
+            .get("Storage__LocalPath")
+            .or_else(|| config.get("ArtifactKeeper__LocalPath"));
+        let keeper = |config| {
+            Self::Remote(Arc::new(Keeper {
+                config,
+                client: client.clone(),
+                token: Mutex::default(),
+            }))
+        };
+        Ok(match provider.as_deref() {
+            None => match config.get("ArtifactKeeper__LocalPath") {
+                Some(path) => Self::Local(path.into()),
+                None => keeper(config),
+            },
+            Some("disk") => Self::Local(
+                local
+                    .ok_or_else(|| Error::internal("Disk storage requires Storage__LocalPath."))?
+                    .into(),
+            ),
+            Some("artifactkeeper") => keeper(config),
+            Some("blob") => Self::Blob(Arc::new(blob::Blob::new(&config, client.clone())?)),
+            Some(_) => {
+                return Err(Error::internal(
+                    "Storage__Provider must be Disk, ArtifactKeeper or Blob.",
+                ))
+            }
+        })
+    }
+    /// The store's name in operator messages.
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Local(_) => "local disk storage",
+            Self::Remote(_) => "Artifact Keeper",
+            Self::Blob(_) => "Azure Blob Storage",
+        }
+    }
+    /// Where archives go, for the startup log. Never includes credentials.
+    pub fn location(&self) -> String {
+        match self {
+            Self::Local(root) => root.display().to_string(),
+            Self::Remote(k) => k.base(),
+            Self::Blob(b) => b.location(),
+        }
+    }
+    /// Development only (see `Storage__CreateContainer`): create the Blob container.
+    pub async fn create_container(&self) -> Result<()> {
+        match self {
+            Self::Blob(b) => b.create_container().await,
+            _ => Ok(()),
+        }
     }
     pub async fn healthy(&self) -> bool {
         match self {
             Self::Local(root) => fs::create_dir_all(root).await.is_ok(),
             Self::Remote(k) => k.send(Method::GET, "", None).await.is_ok(),
+            Self::Blob(b) => b.healthy().await,
         }
     }
     async fn reader(&self, path: &str) -> Result<Box<dyn AsyncRead + Unpin + Send>> {
@@ -61,6 +117,7 @@ impl Store {
                 let stream = response.bytes_stream().map_err(std::io::Error::other);
                 Ok(Box::new(StreamReader::new(stream)))
             }
+            Self::Blob(b) => b.reader(path).await,
         }
     }
 
@@ -150,6 +207,7 @@ impl Store {
                 }
                 Ok(())
             }
+            Self::Blob(b) => b.put(path, data).await,
         }
     }
     pub async fn delete(&self, path: &str) -> Result<()> {
@@ -163,6 +221,7 @@ impl Store {
                 k.send(Method::DELETE, path, None).await?;
                 Ok(())
             }
+            Self::Blob(b) => b.delete(path).await,
         }
     }
 }
@@ -280,6 +339,8 @@ impl Keeper {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{
@@ -325,7 +386,8 @@ mod tests {
         let store = Store::new(
             Arc::new(config),
             Client::builder().no_proxy().build().unwrap(),
-        );
+        )
+        .unwrap();
         assert!(store.healthy().await);
         let (mut file, size) = store
             .download("test.zip", &sha256_hex(b"archive"))

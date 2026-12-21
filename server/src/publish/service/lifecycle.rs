@@ -598,8 +598,9 @@ pub async fn purge_version(
         return Err(Error::new(
             502,
             format!(
-                "The package store refused to delete {storage_path} ({}). Try again, or delete it in Artifact Keeper.",
-                err.title
+                "The package store refused to delete {storage_path} ({}). Try again, or delete it in {}.",
+                err.title,
+                state.store.provider()
             ),
         ));
     }

@@ -6,7 +6,7 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 
 - **Web portal (`website/`)** — Browse and search plugins, manage connected devices and installed plugins (**My setup**), publish packages, manage teams and access rules, and review external MCP servers.
 - **Local helper & CLI (`agent-plugins`)** — Single signed Rust binary. Runs one-time setup, handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, proxies remote MCP servers with corporate auth (`mcp-bridge`), and provides a JSON CLI for people, agents, CI, and containers.
-- **Marketplace server (`server/`)** — Single Rust container serving the V2 API, static portal, JSON schemas, and client downloads, backed by PostgreSQL 16 and Artifact Keeper.
+- **Marketplace server (`server/`)** — Single Rust container serving the V2 API, static portal, JSON schemas, and client downloads, backed by PostgreSQL 16 and an archive store: Azure Blob Storage, Artifact Keeper, or local disk for development.
 
 ## How it works
 
@@ -61,7 +61,7 @@ Build the single runtime container from the repo root:
 docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t marketplace-api .
 ```
 
-Production requirements: PostgreSQL 16 (migrations run automatically on startup unless `Database__MigrateOnStartup=false`), Artifact Keeper generic repository, and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`.
+Production requirements: PostgreSQL 16 (migrations run automatically on startup unless `Database__MigrateOnStartup=false`), a private Azure Blob Storage container (or an Artifact Keeper generic repository), and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`.
 
 Key environment variables (`Section__Key`):
 
@@ -72,7 +72,9 @@ Key environment variables (`Section__Key`):
 | `Auth__UserJwt__SigningKey` | Random secret (>= 32 bytes) shared by replicas for portal JWTs |
 | `Auth__LdapDomain`, `Auth__LdapServer` | Optional AD group lookup (SASL GSSAPI or LDAPS machine account) |
 | `Auth__AdminGroup` / `Auth__AdminAccounts__0` | Marketplace administrators |
-| `ArtifactKeeper__BaseUrl`, `Repository`, `Username`, `Password` | Immutable archive storage (or `ArtifactKeeper__LocalPath` for local disk) |
+| `Storage__Provider` | Archive store: `Blob`, `ArtifactKeeper` or `Disk`. Unset keeps the earlier rule: `ArtifactKeeper__LocalPath` means disk, otherwise Artifact Keeper |
+| `Storage__AccountUrl`, `Container`, `Credential`, `Prefix` | Azure Blob Storage: account endpoint, private container, `WorkloadIdentity` / `ManagedIdentity` / `SharedKey`, optional path prefix ([details](docs/azure-blob-storage.md)) |
+| `ArtifactKeeper__BaseUrl`, `Repository`, `Username`, `Password` | Artifact Keeper archive storage (or `Storage__LocalPath` / `ArtifactKeeper__LocalPath` for local disk) |
 | `Mcp__AllowedRemoteDomains__0` | Internal HTTPS domains for `internal-remote` trust tier |
 | `Mcp__AutoApproveInternalRemote` | Auto-approve `internal-remote` MCP servers (default `true`) |
 
@@ -82,7 +84,8 @@ Search for `PORT:` in the repo before deploying internally:
 
 1. [`crates/agent-plugins-core/src/locator.rs`](crates/agent-plugins-core/src/locator.rs) — Set `MARKETPLACE_URL` (or configure `HKLM\Software\Policies\AgentPlugins\MarketplaceUrl` via fleet policy).
 2. [`website/src/sign-in.ts`](website/src/sign-in.ts) — Adjust the Windows token endpoint if using a central issuer instead of `/api/v2/auth/token`.
-3. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
+3. Archive storage — Set the `Storage__*` values for the corporate Blob container in the deployment configuration only, and follow the cutover runbook in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
+4. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
 
 ## License
 
