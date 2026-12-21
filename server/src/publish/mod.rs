@@ -93,6 +93,11 @@ async fn publish_handler(
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> Result<Response> {
     check_target(&user, &ns, &package_id)?;
+    if user.token.as_ref().is_some_and(|t| t.binding_id.is_some()) {
+        return Err(Error::forbidden(
+            "This publish token only publishes from its Git repository. Use `agent-plugins publish-repo` in that repository's pipeline.",
+        ));
+    }
     ensure_multipart(&headers, PUBLISH_FORM_HINT)?;
     let mut form = unwrap_multipart(multipart)?;
 

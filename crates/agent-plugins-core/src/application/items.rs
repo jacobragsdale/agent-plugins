@@ -696,6 +696,37 @@ mod tests {
         assert!(check_shown(&package, true, None).is_ok());
     }
 
+    /// Approving one definition does not cover another: a new address or
+    /// header needs a new yes.
+    #[test]
+    fn a_changed_server_needs_a_new_approval() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = test_paths(root.path());
+        enable(&paths, &[crate::agent_profiles::TargetId::Cursor]);
+        let source = root.path().join("package");
+        let write = |definition: &str| {
+            crate::package::tests::write_package(
+                &source,
+                "acme",
+                "tools",
+                "review",
+                Some(definition),
+            );
+        };
+        write(REMOTE);
+        assert!(install_local_at(&paths, &source, None, false, false).is_err());
+        install_local_at(&paths, &source, None, true, false).expect("approved");
+        for changed in [
+            REMOTE.replace("warehouse.contoso.internal", "elsewhere.example"),
+            REMOTE.replace("${WAREHOUSE_REGION}", "${GITHUB_TOKEN}"),
+        ] {
+            write(&changed);
+            let error =
+                install_local_at(&paths, &source, None, false, false).expect_err("asks again");
+            assert!(error.contains("approval"), "{error}");
+        }
+    }
+
     #[test]
     fn a_local_install_does_not_take_over_a_marketplace_one() {
         let root = tempfile::tempdir().expect("root");

@@ -36,28 +36,22 @@ impl McpServerFacts {
         serde_json::from_value(value.clone()).unwrap_or_default()
     }
 
-    /// SHA-256 over the sorted launch properties `(name, transport, url)`.
-    /// A later version whose MCP servers launch identically inherits an earlier approval.
+    /// SHA-256 over everything an admin approves about each server: its name, address, headers and
+    /// variables. A later version with the same definitions keeps the approval; any change needs a
+    /// new one.
     pub fn launch_spec(servers: &[Self]) -> String {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Spec<'a> {
-            name: &'a str,
-            transport: &'a str,
-            url: &'a Option<String>,
-        }
-        let mut ordered: Vec<&Self> = servers.iter().collect();
-        ordered.sort_by(|a, b| ordinal_cmp(&a.name, &b.name));
-        let entries: Vec<Spec<'_>> = ordered
-            .into_iter()
-            .map(|s| Spec {
-                name: &s.name,
-                transport: &s.transport,
-                url: &s.url,
+        let mut servers: Vec<wire::McpServerFacts> = servers
+            .iter()
+            .map(|server| wire::McpServerFacts {
+                path: None,
+                ..server.server.clone()
             })
             .collect();
-        let bytes = serde_json::to_vec(&entries).unwrap_or_default();
-        sha256_hex(&bytes)
+        servers.sort_by(|a, b| ordinal_cmp(&a.name, &b.name));
+        for server in &mut servers {
+            server.env.sort_by(|a, b| ordinal_cmp(&a.name, &b.name));
+        }
+        sha256_hex(&serde_json::to_vec(&servers).unwrap_or_default())
     }
 }
 

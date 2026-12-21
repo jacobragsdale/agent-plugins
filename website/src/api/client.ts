@@ -822,7 +822,6 @@ export function useSaveAccess(ns: string, pkg?: string) {
 interface PublishedVersion {
   readonly version: string;
   readonly approval: string;
-  readonly waitingForPublicReview: boolean;
   readonly warnings?: readonly string[];
 }
 

@@ -31,54 +31,6 @@ pub(super) struct ShareRequest {
     groups: Option<Vec<String>>,
 }
 
-/// Whether MCP review applies to `ns/id` (reads live state on `conn`, including uncommitted transaction writes).
-pub async fn needs_review(conn: &mut PgConnection, ns: &str, id: &str) -> Result<bool> {
-    let blocked_personal: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
-               FROM "Publishers" p
-               JOIN "Blocks" b ON b."UserId" = p."OwnerUserId"
-               WHERE p."Namespace" = $1 AND p."Kind" = 'Personal'
-           )"#,
-    )
-    .bind(ns)
-    .fetch_one(&mut *conn)
-    .await?;
-
-    if blocked_personal {
-        return Ok(false);
-    }
-
-    let item_id = if id.is_empty() { None } else { Some(id) };
-    let targets: Vec<String> = match item_id {
-        Some(item) => vec![ns.to_string(), format!("{ns}/{item}")],
-        None => vec![ns.to_string()],
-    };
-
-    let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(
-        r#"SELECT "Target", "Visibility", "Groups"
-           FROM "AccessRules"
-           WHERE "Target" = ANY($1)"#,
-    )
-    .bind(&targets)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let mut rules: HashMap<String, Rule> = HashMap::new();
-    for (target, vis, groups) in rows {
-        rules.insert(
-            target,
-            Rule {
-                visibility: Visibility::from_db(&vis),
-                user_ids: Vec::new(),
-                teams: Vec::new(),
-                groups,
-            },
-        );
-    }
-    Ok(super::rule_needs_review(&rules, ns, item_id))
-}
-
 /// Checks whether `user` is allowed to modify access rules or group grants for `ns`.
 pub async fn check_may_set_groups(state: &AppState, user: &Identity, ns: &str) -> Result<()> {
     check_may_set(state, user, ns).await

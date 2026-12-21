@@ -12,8 +12,7 @@ use std::collections::BTreeMap;
 use crate::access::{
     self, effective, is_team_verified, lane, latest_version, load_catalog_packages,
     load_directory_linked_teams, load_publishers, load_rules, load_verified_teams,
-    parse_mcp_servers, parse_semver, parse_skills, quality_tier, rule_needs_review, PackageRow,
-    Visibility,
+    parse_mcp_servers, parse_semver, parse_skills, quality_tier, PackageRow, Visibility,
 };
 use crate::{db, AppState, Error, Identity, Result};
 
@@ -114,21 +113,16 @@ async fn overview(
             .fetch_one(&state.db)
             .await?;
 
-    let rules = load_rules(&state.db).await?;
-    let pending_rows: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT p."Namespace", p."PackageId"
+    let pending_reviews: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
            FROM "Packages" p
            JOIN "PackageVersions" v ON v."PackageId" = p."Id"
            WHERE p."RevokedAt" IS NULL
              AND NOT v."Yanked"
              AND v."McpApproval" = 'Pending'"#,
     )
-    .fetch_all(&state.db)
+    .fetch_one(&state.db)
     .await?;
-    let pending_reviews = pending_rows
-        .iter()
-        .filter(|(ns, pkg_id)| rule_needs_review(&rules, ns, Some(pkg_id)))
-        .count() as i64;
 
     let agent_mix_rows: Vec<AgentMixItem> = sqlx::query_as(
         r#"SELECT agent, COUNT(DISTINCT "UserId")::bigint AS users

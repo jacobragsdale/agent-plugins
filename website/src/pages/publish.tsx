@@ -274,7 +274,7 @@ function DirectPublish({
         ["search"],
       ].map((queryKey) => qc.invalidateQueries({ queryKey })),
     );
-    const pending = result.waitingForPublicReview || result.approval === "pending";
+    const pending = result.approval === "pending";
     toast.add({
       title: `${pending ? "Submitted for review" : "Published"} ${ns}/${id} ${result.version ?? ""}`,
       type: pending ? "warning" : "success",

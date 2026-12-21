@@ -179,6 +179,13 @@ export function PackagePage({
   const roles = detail.listing?.roles ?? detail.roles ?? [];
   const summary = detail.listing?.summary ?? detail.summary;
   const approvalRecords = detail.approvalRecords ?? [];
+  // Only the publishing team sees versions whose MCP servers nobody approved yet.
+  const awaitingReview = detail.versions.find((v) => v.approval === "pending" && !v.yanked);
+  const installable =
+    !detail.revoked &&
+    detail.versions.some(
+      (v) => v.version === detail.version && ["approved", "not-required"].includes(v.approval),
+    );
   const upgrade = needsUpgrade(me);
   const connected = hasApps(me) ? connectedAgents(primary) : [];
   const single = connected.length === 1 ? agentList(connected) : "";
@@ -341,7 +348,7 @@ export function PackagePage({
                 Installed on another device ({otherDevices.map(deviceDisplayLabel).join(", ")})
               </span>
             )}
-            {!detail.revoked && detail.version && (
+            {installable && (
               <InstallAction
                 id={detail.id}
                 name={detail.name}
@@ -363,6 +370,16 @@ export function PackagePage({
               <AlertTitle>Revoked</AlertTitle>
               <AlertDescription>
                 This package has been revoked and will be removed on the next sync.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {awaitingReview && (
+            <Alert variant="warning">
+              <AlertTitle>Waiting for review</AlertTitle>
+              <AlertDescription>
+                Nobody can install v{awaitingReview.version} until an admin approves its MCP
+                servers.
               </AlertDescription>
             </Alert>
           )}
@@ -429,7 +446,7 @@ export function PackagePage({
               </div>
             )}
 
-            {!detail.revoked && detail.version && (
+            {installable && (
               <div className="space-y-3 border-t border-border/60 pt-4">
                 <PluginUsage
                   pkg={detail}
@@ -682,6 +699,11 @@ export function PackagePage({
                         {v.yanked && (
                           <Badge variant="warning" className="ml-2">
                             Withdrawn
+                          </Badge>
+                        )}
+                        {(v.approval === "pending" || v.approval === "rejected") && (
+                          <Badge variant="warning" className="ml-2">
+                            {v.approval === "pending" ? "In review" : "Rejected"}
                           </Badge>
                         )}
                       </TableCell>

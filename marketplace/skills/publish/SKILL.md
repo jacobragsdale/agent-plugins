@@ -90,7 +90,7 @@ Only after the user explicitly approves that preview, apply with `--if-plan`:
 agent-plugins publish <path> --namespace <ns> --visibility private --if-plan <PLAN_ID> --yes --json
 ```
 
-- Report the marketplace URL (`url`), `version`, `listingRevision`, `metadataOnly`, effective visibility, and any pending admin MCP review (`waitingForPublicReview`).
+- Report the marketplace URL (`url`), `version`, `listingRevision`, `metadataOnly`, effective visibility, and whether an admin still has to approve its MCP servers (`approval` is `pending`).
 - If the plan drifted or expired (exit 6), run `--dry-run --json` again for a fresh `planId` and re-confirm.
 - If the request times out, check the recorded outcome before retrying:
 

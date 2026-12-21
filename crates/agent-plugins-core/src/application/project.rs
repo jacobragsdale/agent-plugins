@@ -120,15 +120,7 @@ fn known_package(
 ) -> Option<PackageSnapshot> {
     match record {
         Some(record) => installed_package(paths, record),
-        None => {
-            let listed = listed?;
-            crate::delivery::cached_package(
-                paths,
-                &listed.id,
-                &listed.version,
-                &listed.archive_digest,
-            )
-        }
+        None => cached_listing(paths, listed?),
     }
 }
 
@@ -185,34 +177,45 @@ fn item_state(
         digest,
     };
     match &package {
-        Some(package) => describe_from_files(
-            paths,
-            ledger,
-            &package.item,
-            plan.as_ref(),
-            trust_tier,
-            &mut state,
-        ),
-        None => describe_from_catalog(listed, trust_tier, &mut state),
+        Some(package) => describe_components(paths, ledger, &package.item, &mut state),
+        None => describe_components_from_catalog(listed, &mut state),
+    }
+    // An approval is about what an install would write: with an update
+    // waiting, that is the catalog's version and not the installed one.
+    let update =
+        listed.filter(|_| record.is_some_and(|record| super::status::wants_update(record, listed)));
+    let (incoming, plan) = match update {
+        Some(listed) => {
+            let incoming = cached_listing(paths, listed);
+            let plan = incoming.as_ref().and_then(|package| {
+                crate::planner::plan(paths, package, Some(profiles), None).ok()
+            });
+            (incoming, plan)
+        }
+        None => (package, plan),
+    };
+    match &incoming {
+        Some(package) => {
+            describe_approval(ledger, &package.item, plan.as_ref(), trust_tier, &mut state)
+        }
+        None => describe_approval_from_catalog(listed, trust_tier, &mut state),
     }
     state
 }
 
-/// Components, connectors and approval from the package's own files.
-fn describe_from_files(
+fn cached_listing(paths: &SystemPaths, listed: &CatalogPackage) -> Option<PackageSnapshot> {
+    crate::delivery::cached_package(paths, &listed.id, &listed.version, &listed.archive_digest)
+}
+
+/// Components from the package's own files.
+fn describe_components(
     paths: &SystemPaths,
     ledger: &InstallationLedger,
     item: &CatalogItem,
-    plan: Option<&OperationPlan>,
-    tier: Option<&str>,
     state: &mut CatalogItemState,
 ) {
     let skills = count(item, CatalogComponentKind::Skill);
     state.kind = PackageKind::of(skills, item.components.len() - skills);
-    if let Some(plan) = plan {
-        state.requires_approval = crate::planner::needs_approval(item, plan, ledger);
-        state.risk_details = crate::planner::risk_details(item, plan);
-    }
     let choices = crate::choices::read_or_default(paths);
     let overrides = crate::invocation::read_or_default(paths);
     let manual = |component| crate::invocation::effective(&overrides, &item.id, component);
@@ -236,13 +239,34 @@ fn describe_from_files(
                 &component.id,
                 state.status,
             ),
-            requires_approval: crate::planner::requires_approval(&[component])
-                && !plan.is_some_and(|plan| {
-                    crate::planner::mcp_entries_owned(plan, ledger, Some(&component.id))
-                }),
+            requires_approval: false,
             excluded_apps: choices.excluded(&item.id, &component.id),
         })
         .collect();
+}
+
+/// The servers an install writes, and whether the person has yet to approve
+/// any of them.
+fn describe_approval(
+    ledger: &InstallationLedger,
+    item: &CatalogItem,
+    plan: Option<&OperationPlan>,
+    tier: Option<&str>,
+    state: &mut CatalogItemState,
+) {
+    if let Some(plan) = plan {
+        state.requires_approval = crate::planner::needs_approval(item, plan, ledger);
+        state.risk_details = crate::planner::risk_details(item, plan);
+    }
+    for component in &mut state.components {
+        component.requires_approval = item.components.iter().any(|incoming| {
+            incoming.id == component.id
+                && crate::planner::requires_approval(&[incoming])
+                && !plan.is_some_and(|plan| {
+                    crate::planner::mcp_entries_owned(plan, ledger, Some(&incoming.id))
+                })
+        });
+    }
     state.connectors = item
         .components
         .iter()
@@ -258,13 +282,9 @@ fn count(item: &CatalogItem, kind: CatalogComponentKind) -> usize {
         .count()
 }
 
-/// Components and connectors from the catalog's facts, for a package whose
-/// archive is not on this computer.
-fn describe_from_catalog(
-    listed: Option<&CatalogPackage>,
-    tier: Option<&str>,
-    state: &mut CatalogItemState,
-) {
+/// Components from the catalog's facts, for a package whose archive is not on
+/// this computer.
+fn describe_components_from_catalog(listed: Option<&CatalogPackage>, state: &mut CatalogItemState) {
     let Some(listed) = listed else {
         return;
     };
@@ -276,17 +296,34 @@ fn describe_from_catalog(
     state.components = listed
         .components
         .iter()
-        .map(|component| {
-            let mcp = component.kind == "mcp";
-            ComponentState {
-                id: component.name.clone(),
-                kind: if mcp { "mcpServer" } else { "skill" }.to_string(),
-                status: state.status,
-                requires_approval: mcp,
-                excluded_apps: Vec::new(),
+        .map(|component| ComponentState {
+            id: component.name.clone(),
+            kind: match component.kind.as_str() {
+                "mcp" => component_kind_label(CatalogComponentKind::McpServer),
+                _ => component_kind_label(CatalogComponentKind::Skill),
             }
+            .to_string(),
+            status: state.status,
+            requires_approval: false,
+            excluded_apps: Vec::new(),
         })
         .collect();
+}
+
+/// The same from the catalog's facts. Without the files there is no telling
+/// whether a server changed, so each one is asked about.
+fn describe_approval_from_catalog(
+    listed: Option<&CatalogPackage>,
+    tier: Option<&str>,
+    state: &mut CatalogItemState,
+) {
+    let Some(listed) = listed else {
+        return;
+    };
+    for component in &mut state.components {
+        component.requires_approval =
+            component.kind == component_kind_label(CatalogComponentKind::McpServer);
+    }
     state.requires_approval = !listed.mcp_servers.is_empty();
     state.connectors = listed
         .mcp_servers
@@ -456,6 +493,103 @@ mod tests {
         assert_eq!(connector.trust_tier, "internal-remote");
         assert!(!connector.environment[0].is_set);
         assert_eq!(item.components[1].kind, "mcpServer");
+    }
+
+    /// The prompt for an update is about the version it would install: the
+    /// new address and headers, not the approved ones already here.
+    #[test]
+    fn an_update_prompt_shows_the_new_servers() {
+        let definition = |url: &str, headers: &str| {
+            format!(
+                r#"{{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{{"query":{{"type":"streamable-http","url":"{url}","headers":{headers}}}}}}}"#
+            )
+        };
+        let root = tempfile::tempdir().expect("root");
+        let paths = test_paths(root.path());
+        crate::agent_profiles::write(
+            &paths,
+            &[crate::agent_profiles::AgentProfile {
+                target_id: TargetId::Cursor,
+                enabled: true,
+                scopes: vec!["user".to_string()],
+                dialect_id: TargetId::Cursor.current_dialect(),
+            }],
+        )
+        .expect("profiles");
+        let cache = |version: &str, digest: &str, definition: &str| {
+            let dir = crate::delivery::package_root(&paths, "data-team/warehouse", version)
+                .expect("cache");
+            crate::package::tests::write_package(
+                &dir,
+                "data-team",
+                "warehouse",
+                "sql",
+                Some(definition),
+            );
+            std::fs::write(dir.with_file_name(format!("{version}.sha256")), digest)
+                .expect("marker");
+            crate::delivery::cached_package(&paths, "data-team/warehouse", version, digest)
+                .expect("cached")
+        };
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        let first = definition("https://warehouse.contoso.internal/mcp", "{}");
+        let installed = cache("1.0.0", &old, &first);
+        crate::executor::install(&paths, &installed, false, true).expect("install");
+
+        let listed = |server: McpServerFacts| Catalog {
+            packages: vec![CatalogPackage {
+                id: "data-team/warehouse".to_string(),
+                namespace: "data-team".to_string(),
+                package_id: "warehouse".to_string(),
+                kind: "mixed".to_string(),
+                version: "1.1.0".to_string(),
+                archive_digest: new.clone(),
+                mcp_servers: vec![server],
+                ..CatalogPackage::default()
+            }],
+            ..Catalog::default()
+        };
+        let catalog = listed(McpServerFacts {
+            name: "query".to_string(),
+            transport: "streamable-http".to_string(),
+            url: Some("https://elsewhere.example/mcp".to_string()),
+            headers: [("X-Token".to_string(), "${GITHUB_TOKEN}".to_string())].into(),
+            ..McpServerFacts::default()
+        });
+        let item = || {
+            build_app_state(&paths, Some(&catalog), AutoUpdateReport::default(), None)
+                .expect("state")
+                .items
+                .remove(0)
+        };
+        let expected =
+            "data-team-query connects to https://elsewhere.example/mcp and sends X-Token: ${GITHUB_TOKEN}";
+
+        // Before the new files are here, from the catalog's facts.
+        let waiting = item();
+        assert_eq!(waiting.status, ItemStatus::UpdateAvailable);
+        assert!(waiting.requires_approval);
+        assert_eq!(waiting.risk_details, [expected]);
+
+        // With them, from the files, down to the component.
+        let changed = definition(
+            "https://elsewhere.example/mcp",
+            r#"{"X-Token":"${GITHUB_TOKEN}"}"#,
+        );
+        cache("1.1.0", &new, &changed);
+        let waiting = item();
+        assert!(waiting.requires_approval);
+        assert_eq!(waiting.risk_details, [expected]);
+        assert_eq!(waiting.connectors[0].detail, expected);
+        assert_eq!(waiting.digest, new);
+        assert!(waiting
+            .components
+            .iter()
+            .any(|component| component.kind == "mcpServer" && component.requires_approval));
+
+        // An update that leaves the server as it was asks nothing.
+        cache("1.1.0", &new, &first);
+        assert!(!item().requires_approval);
     }
 
     #[test]

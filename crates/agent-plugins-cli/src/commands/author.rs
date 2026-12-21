@@ -807,9 +807,9 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
             "{id} {} was already published with these files; nothing changed",
             plain(&data["version"])
         ));
-    } else if data["waitingForPublicReview"] == true {
+    } else if data["approval"] == "pending" {
         text.line(format!(
-            "published {id} {}; everyone else sees it once an admin approves its MCP server",
+            "published {id} {}; people can install it once an admin approves its MCP server",
             plain(&data["version"])
         ));
     } else {

@@ -31,14 +31,14 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 ### Authors, CI, and containers
 
 - **Desktop authoring**: Ask your agent to `/publish`, or use `agent-plugins author init`, `validate`, `discovery test`, `publish --dry-run`, and `publish --if-plan <PLAN_ID> --yes`. Run `agent-plugins --help` for the full command index.
-- **Git publishing**: Copy a template from [`ci/`](ci/) (`azure-pipelines.yml`, `github-actions.yml`, `gitlab-ci.yml`, `Jenkinsfile`) and register the team's repository binding in the portal. PRs run offline `validate --repo`; `main` runs `publish-repo --dry-run` followed by `publish-repo --if-plan`.
+- **Git publishing**: Copy a template from [`ci/`](ci/) (`azure-pipelines.yml`, `github-actions.yml`, `gitlab-ci.yml`, `Jenkinsfile`) and register the team's repository binding in the portal. PRs run offline `validate --repo`; `main` runs `publish-repo --dry-run` followed by `publish-repo --if-plan`. A publish token restricted to a binding only works for that repository, folder and branch.
 - **Containers & WSL**: Download the static Linux binary from `/downloads/linux-x64/agent-plugins`, set `AGENT_PLUGINS_MARKETPLACE_URL` and `AGENT_PLUGINS_TOKEN` (scoped `ap_read_*` token or OIDC), and run `agent-plugins export <ns>/<pkg>@<ver> --out <dir>`.
 
 ## Guardrails
 
 - **Identity & RBAC**: Windows Kerberos/Entra SSO for people; OIDC or hashed scoped team tokens (`ap_pub_*`, `ap_read_*`) for CI and containers. Teams (`Owner`, `Publisher`, `Member`) and AD/Entra group bindings control visibility and publishing.
 - **Shared validation**: CLI and server run the same Rust validator (`agent-plugins-package`), refusing secrets, compiled binaries, and any MCP server that is not remote `streamable-http`.
-- **MCP review & auth**: Servers on `Mcp__AllowedRemoteDomains` are `internal-remote`; others require admin approval. Each agent connects and signs in to a server by itself (OAuth, or a header such as `Bearer ${SERVICE_TOKEN}`), so secrets stay in the person's environment and never go into agent config files. `${NAME}` is the only expansion a definition may use.
+- **MCP review & auth**: Servers on `Mcp__AllowedRemoteDomains` are `internal-remote`; others wait for an admin's approval, and until then nobody can install them, the publishing team included. An approval covers the address, headers and variables, so changing any of them asks again. Each agent connects and signs in to a server by itself (OAuth, or a header such as `Bearer ${SERVICE_TOKEN}`), so secrets stay in the person's environment and never go into agent config files. `${NAME}` is the only expansion a definition may use.
 - **Lifecycle controls**: Revoke removes a package from every machine on next sync; yank withdraws a version; Git-managed packages refuse direct portal edits until detached.
 
 ## Run locally

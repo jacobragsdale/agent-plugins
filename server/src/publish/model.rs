@@ -207,7 +207,6 @@ pub struct PublishedVersion {
     pub tags: Vec<String>,
     pub approval: String,
     pub trust_tier: Option<String>,
-    pub waiting_for_public_review: bool,
     pub warnings: Vec<String>,
     #[serde(default)]
     pub listing_revision: i32,

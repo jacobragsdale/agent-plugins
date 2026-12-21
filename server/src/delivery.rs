@@ -49,11 +49,10 @@ struct Version {
     version: String,
 }
 impl Version {
-    async fn resolve(&self, s: &AppState, u: &Identity) -> Result<(String, String)> {
-        View::load(s, u)
-            .await?
-            .readable(&self.ns, &self.id, &self.version)
-            .await
+    /// The files, for reading: the publishing team also gets a version that waits for review.
+    async fn readable(&self, s: &AppState, u: &Identity) -> Result<(String, String)> {
+        let view = View::load(s, u).await?;
+        view.readable(&self.ns, &self.id, &self.version).await
     }
 }
 async fn verified(s: &AppState, path: &str, digest: &str) -> Result<Vec<u8>> {
@@ -100,7 +99,8 @@ async fn download(
     h: HeaderMap,
     method: Method,
 ) -> Result<Response> {
-    let (path, digest) = v.resolve(&s, &u).await?;
+    let view = View::load(&s, &u).await?;
+    let (path, digest) = view.installable(&v.ns, &v.id, &v.version).await?;
     let (mut headers, matched) = cache(&h, &digest, "private, max-age=31536000, immutable")?;
     if matched {
         return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
@@ -140,7 +140,7 @@ async fn files(
     Extension(u): Extension<Identity>,
     Path(v): Path<Version>,
 ) -> Result<Json<Vec<Value>>> {
-    let (path, digest) = v.resolve(&s, &u).await?;
+    let (path, digest) = v.readable(&s, &u).await?;
     let bytes = verified(&s, &path, &digest).await?;
     blocking(move || {
         let (mut zip, prefix) = open(bytes)?;
@@ -176,7 +176,7 @@ async fn portal_file(
     if q.path.trim().is_empty() {
         return Err(Error::invalid("Name the archive file path to read."));
     }
-    let (path, digest) = v.resolve(&s, &u).await?;
+    let (path, digest) = v.readable(&s, &u).await?;
     let tag = format!("{digest}:{}", &sha256_hex(q.path.as_bytes())[..16]);
     let (headers, matched) = cache(&h, &tag, "private, max-age=300")?;
     if matched {

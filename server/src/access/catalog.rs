@@ -789,9 +789,6 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
             .max_by_key(|v| parse_semver(&v.version))
     });
 
-    let reviewed = live
-        .as_ref()
-        .is_some_and(|v| matches!(v.mcp_approval.as_str(), "NotRequired" | "Approved"));
     let live_ver = live.as_ref().map(|v| parse_semver(&v.version));
 
     let mut visible_versions: Vec<&VersionRow> = package
@@ -802,7 +799,7 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
                 || (!v.yanked
                     && v.purged_at.is_none()
                     && live_ver.is_some_and(|lv| parse_semver(&v.version) <= lv)
-                    && (!reviewed || matches!(v.mcp_approval.as_str(), "NotRequired" | "Approved")))
+                    && v.reviewed())
         })
         .collect();
     visible_versions.sort_by_key(|a| std::cmp::Reverse(parse_semver(&a.version)));

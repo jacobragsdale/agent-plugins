@@ -7,7 +7,7 @@ use crate::{AppState, Error, Identity, Result};
 use chrono::Utc;
 use std::collections::HashMap;
 
-/// Lists versions whose MCP servers wait for admin approval before audiences that need review get them,
+/// Lists versions whose MCP servers wait for admin approval before anyone can install them,
 /// oldest first.
 pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Vec<PublicReview>> {
     if !user.is_admin {
@@ -57,9 +57,6 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
 
     let mut reviews = Vec::new();
     for pkg in &packages {
-        if !crate::access::rule_needs_review(&rules, &pkg.namespace, Some(&pkg.package_id)) {
-            continue;
-        }
         let pkg_versions = versions_by_pkg
             .get(&pkg.id)
             .map(Vec::as_slice)

@@ -87,7 +87,13 @@ pub(super) fn reconcile(
             .items
             .values()
             .filter(|record| record.origin == PackageOrigin::Marketplace)
-            .map(|record| (record.id(), record.version.clone()))
+            .flat_map(|record| {
+                // An update waiting for the person's approval stays downloaded,
+                // so the prompt can show what it changes.
+                let listed = catalog.and_then(|catalog| catalog.package(&record.id()));
+                let waiting = listed.map(|listed| (record.id(), listed.version.clone()));
+                std::iter::once((record.id(), record.version.clone())).chain(waiting)
+            })
             .collect::<Vec<_>>();
         crate::delivery::prune_package_cache(paths, &keep);
     }

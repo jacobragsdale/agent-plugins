@@ -171,7 +171,7 @@ pub async fn resolve_binding_for_repo(
             .is_some_and(|u| normalize_repo_url(&b.repo_url) == u)
             && req_ref
                 .as_deref()
-                .is_none_or(|r| normalize_ref(&b.protected_ref) == r)
+                .is_some_and(|r| normalize_ref(&b.protected_ref) == r)
             && b.source_root.eq_ignore_ascii_case(source_root)
             && b.pipeline_subject
                 .as_deref()
@@ -204,13 +204,12 @@ fn verify_request_matches_binding(
             repo_url.unwrap_or("(unspecified)")
         )));
     }
-    if let Some(b) = branch {
-        if normalize_ref(b) != normalize_ref(&binding.protected_ref) {
-            return Err(Error::forbidden(format!(
-                "This credential is bound to protected ref `{}`, not `{b}`.",
-                binding.protected_ref
-            )));
-        }
+    let expected_ref = normalize_ref(&binding.protected_ref);
+    if branch.map(normalize_ref).as_deref() != Some(expected_ref.as_str()) {
+        return Err(Error::forbidden(format!(
+            "This credential is bound to protected ref `{expected_ref}`, not {}.",
+            branch.map_or("(unspecified)".to_string(), |b| format!("`{b}`"))
+        )));
     }
     if !binding.source_root.eq_ignore_ascii_case(source_root) {
         return Err(Error::forbidden(format!(

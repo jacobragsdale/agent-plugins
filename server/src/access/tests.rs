@@ -20,14 +20,12 @@ use crate::{AppState, Config, Identity};
 // ============================================================================
 
 #[test]
-fn effective_and_needs_review_matrix() {
+fn effective_visibility_matrix() {
     let mut rules = HashMap::new();
-    // Default namespace (no rule): public, needs review.
+    // Default namespace (no rule): public.
     assert!(!effective(&rules, "acme", None).0);
-    assert!(rule_needs_review(&rules, "acme", None));
-    assert!(rule_needs_review(&rules, "acme", Some("tool")));
 
-    // Private namespace with named users only -> no review needed.
+    // Private namespace with named users only.
     rules.insert(
         "acme".to_string(),
         Rule {
@@ -38,10 +36,8 @@ fn effective_and_needs_review_matrix() {
         },
     );
     assert!(effective(&rules, "acme", None).0);
-    assert!(!rule_needs_review(&rules, "acme", None));
-    assert!(!rule_needs_review(&rules, "acme", Some("tool")));
 
-    // Inherit item with an AD group under private namespace -> needs review.
+    // Inherit item with an AD group under private namespace: both share lists apply.
     rules.insert(
         "acme/tool".to_string(),
         Rule {
@@ -54,9 +50,8 @@ fn effective_and_needs_review_matrix() {
     let (is_private, lists) = effective(&rules, "acme", Some("tool"));
     assert!(is_private);
     assert_eq!(lists.len(), 2);
-    assert!(rule_needs_review(&rules, "acme", Some("tool")));
 
-    // Explicit Public item under private namespace -> public, ignores space rule, needs review.
+    // Explicit Public item under private namespace -> public, ignores space rule.
     rules.insert(
         "acme/pub-tool".to_string(),
         Rule {
@@ -69,9 +64,8 @@ fn effective_and_needs_review_matrix() {
     let (is_private, lists) = effective(&rules, "acme", Some("pub-tool"));
     assert!(!is_private);
     assert_eq!(lists.len(), 1);
-    assert!(rule_needs_review(&rules, "acme", Some("pub-tool")));
 
-    // Explicit Private item under public namespace with teams only -> no review needed.
+    // Explicit Private item under public namespace with teams only.
     rules.insert(
         "open/secret".to_string(),
         Rule {
@@ -82,7 +76,6 @@ fn effective_and_needs_review_matrix() {
         },
     );
     assert!(effective(&rules, "open", Some("secret")).0);
-    assert!(!rule_needs_review(&rules, "open", Some("secret")));
 }
 
 #[test]
@@ -705,7 +698,8 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
     )
     .await;
 
-    // Unapproved public package: outsider gets 404 on detail & readable; insider gets 200 & Ok.
+    // Unapproved package: nobody can install it. Outsiders do not see it at all; its publishers can
+    // read the files that wait for review.
     let reader_view = View::load(state, &reader).await.unwrap();
     assert!(reader_view
         .catalog()
@@ -730,6 +724,23 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
             .0,
         "mcp-owner/dbtool/1.0.0.zip"
     );
+    assert_eq!(
+        owner_view
+            .installable("mcp-owner", "dbtool", "1.0.0")
+            .await
+            .unwrap_err()
+            .status,
+        403
+    );
+    assert!(owner_view
+        .catalog()
+        .await
+        .unwrap()
+        .package("mcp-owner/dbtool")
+        .is_none());
+    let waiting = owner_view.detail("mcp-owner", "dbtool").await.unwrap();
+    assert_eq!(waiting["version"], "1.0.0");
+    assert_eq!(waiting["versions"][0]["approval"], "pending");
 
     // Approve v1.0.0, add v1.0.1 Pending and v1.0.2 Rejected with note.
     sqlx::query(r#"UPDATE "PackageVersions" SET "McpApproval" = 'Approved' WHERE "Id" = $1"#)
@@ -811,7 +822,7 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
     assert_eq!(owner_det["versions"][0]["approval"], "rejected");
     assert_eq!(owner_det["versions"][0]["reviewNote"], "Pin runtime.");
 
-    // Private share with named friend -> narrow audience (needs_review == false) -> friend gets v1.0.2.
+    // However few people a package is shared with, they get the reviewed version.
     let (put_status, _, put_body) = send(
         state,
         owner.clone(),
@@ -835,17 +846,19 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         .package("mcp-owner/dbtool")
         .cloned()
         .expect("friend sees private dbtool");
-    assert_eq!(friend_entry.version, "1.0.2");
+    assert_eq!(friend_entry.version, "1.0.0");
     assert!(friend_entry.restricted);
     assert!(friend_entry.shared_with_you);
-    assert_eq!(
-        friend_view
-            .readable("mcp-owner", "dbtool", "1.0.2")
-            .await
-            .unwrap()
-            .0,
-        "mcp-owner/dbtool/1.0.2.zip"
-    );
+    for unreviewed in ["1.0.1", "1.0.2"] {
+        assert_eq!(
+            friend_view
+                .installable("mcp-owner", "dbtool", unreviewed)
+                .await
+                .unwrap_err()
+                .status,
+            403
+        );
+    }
 
     let shares: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM "AuditEvents"
@@ -857,7 +870,7 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
     .unwrap();
     assert_eq!(shares, 1);
 
-    // Add AD group to share list -> broad audience again -> group member gets v1.0.0 only and 403 on v1.0.2.
+    // The same through an AD group.
     let (put2, _, _) = send(
         state,
         owner.clone(),
@@ -888,15 +901,8 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         403
     );
 
-    // Exercise apply_visibility + needs_review inside an uncommitted transaction.
     {
         let mut tx = pool.begin().await.unwrap();
-        assert!(needs_review(&mut tx, "mcp-owner", "dbtool").await.unwrap());
-        apply_visibility(&mut tx, "mcp-owner/dbtool", "Public", &owner.account)
-            .await
-            .unwrap();
-        assert!(needs_review(&mut tx, "mcp-owner", "dbtool").await.unwrap());
-
         // Inherit on absent target is a no-op.
         apply_visibility(&mut tx, "mcp-owner/no-rule-yet", "Inherit", &owner.account)
             .await
@@ -912,9 +918,6 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         apply_visibility(&mut tx, "mcp-owner/no-rule-yet", "Private", &owner.account)
             .await
             .unwrap();
-        assert!(!needs_review(&mut tx, "mcp-owner", "no-rule-yet")
-            .await
-            .unwrap());
         tx.rollback().await.unwrap();
     }
 
@@ -951,11 +954,6 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
             .status,
         404
     );
-    let mut conn = pool.acquire().await.unwrap();
-    assert!(!needs_review(&mut conn, "mcp-owner", "dbtool")
-        .await
-        .unwrap());
-    drop(conn);
     env.cleanup().await;
 }
 

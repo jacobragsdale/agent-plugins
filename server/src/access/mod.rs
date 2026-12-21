@@ -17,7 +17,7 @@ use sqlx::PgPool;
 
 use crate::{AppState, Config, Error, Identity, Result};
 
-pub use rules::{apply_visibility, needs_review};
+pub use rules::apply_visibility;
 
 pub const OFFICIAL_NAMESPACE: &str = "official";
 pub const MAX_ENTRIES: usize = 200;
@@ -159,6 +159,13 @@ pub(crate) struct VersionRow {
     pub provenance_mode: String,
 }
 
+impl VersionRow {
+    /// Whether people may install it: it has no MCP servers, or an admin approved them.
+    pub(crate) fn reviewed(&self) -> bool {
+        matches!(self.mcp_approval.as_str(), "NotRequired" | "Approved")
+    }
+}
+
 /// Publisher row with optional personal owner account.
 #[derive(Clone, Debug)]
 pub(crate) struct PublisherInfo {
@@ -206,7 +213,7 @@ pub struct View {
     pub(crate) state: AppState,
     pub(crate) user: Identity,
     pub(crate) rules: HashMap<String, Rule>,
-    pub(crate) granted: HashMap<String, bool>,
+    pub(crate) granted: HashSet<String>,
     pub(crate) token_bundle_members: Option<HashSet<String>>,
 }
 
@@ -217,8 +224,8 @@ impl View {
         let plain = Self {
             state: state.clone(),
             user: user.clone(),
-            rules: rules.clone(),
-            granted: HashMap::new(),
+            rules,
+            granted: HashSet::new(),
             token_bundle_members: None,
         };
 
@@ -228,18 +235,11 @@ impl View {
         .fetch_all(&state.db)
         .await?;
 
-        let mut granted: HashMap<String, bool> = HashMap::new();
+        let mut granted = HashSet::new();
         for (b_ns, b_id, members) in granting_bundles {
-            if !plain.can_see_bundle(&b_ns, &b_id) {
-                continue;
-            }
-            let review = rule_needs_review(&rules, &b_ns, Some(&b_id));
-            let prefix = format!("{b_ns}/");
-            for member in members.into_iter().filter(|m| m.starts_with(&prefix)) {
-                granted
-                    .entry(member)
-                    .and_modify(|other| *other = *other && review)
-                    .or_insert(review);
+            if plain.can_see_bundle(&b_ns, &b_id) {
+                let prefix = format!("{b_ns}/");
+                granted.extend(members.into_iter().filter(|m| m.starts_with(&prefix)));
             }
         }
 
@@ -263,11 +263,9 @@ impl View {
             };
 
         Ok(Self {
-            state: state.clone(),
-            user: user.clone(),
-            rules,
             granted,
             token_bundle_members,
+            ..plain
         })
     }
 
@@ -292,27 +290,42 @@ impl View {
         self.can_see(ns, Some(id))
     }
 
-    /// Verifies the caller may download/read `ns/id` at `version` and returns `(StoragePath, ArchiveDigest)`.
+    /// Verifies the caller may read the files of `ns/id` at `version` and returns
+    /// `(StoragePath, ArchiveDigest)`. The publishing team can read a version that waits for review.
     pub async fn readable(&self, ns: &str, id: &str, version: &str) -> Result<(String, String)> {
+        let (package, ver) = self.readable_version(ns, id, version).await?;
+        if !self.user.insider(ns) {
+            check_reviewed(&package, &ver)?;
+        }
+        Ok((ver.storage_path, ver.archive_digest))
+    }
+
+    /// Like [`Self::readable`], for the archive an install uses: nobody gets one whose MCP servers
+    /// an admin has not approved, the publishing team included.
+    pub async fn installable(&self, ns: &str, id: &str, version: &str) -> Result<(String, String)> {
+        let (package, ver) = self.readable_version(ns, id, version).await?;
+        check_reviewed(&package, &ver)?;
+        Ok((ver.storage_path, ver.archive_digest))
+    }
+
+    async fn readable_version(
+        &self,
+        ns: &str,
+        id: &str,
+        version: &str,
+    ) -> Result<(PackageRow, VersionRow)> {
         let (package, _) = self.visible_package(ns, id).await?;
-        let found = package.versions.iter().find(|v| v.version == version);
-        let insider = self.user.insider(ns);
-        let Some(ver) = found else {
-            return Err(Error::not_found(&format!("{ns}/{id} {version}")));
-        };
-        if ver.purged_at.is_some() || !(insider || (!ver.yanked && package.revoked_at.is_none())) {
-            return Err(Error::not_found(&format!("{ns}/{id} {version}")));
+        let open = self.user.insider(ns) || package.revoked_at.is_none();
+        let found = package
+            .versions
+            .iter()
+            .find(|v| v.version == version && v.purged_at.is_none())
+            .filter(|v| open && (self.user.insider(ns) || !v.yanked))
+            .cloned();
+        match found {
+            Some(ver) => Ok((package, ver)),
+            None => Err(Error::not_found(&format!("{ns}/{id} {version}"))),
         }
-        if !insider
-            && matches!(ver.mcp_approval.as_str(), "Pending" | "Rejected")
-            && self.review_applies(&package.namespace, &package.package_id) != Some(false)
-        {
-            return Err(Error::forbidden(format!(
-                "The MCP servers in {} {} wait for an admin's review before they reach everyone. Install the version the catalog lists.",
-                package.name, ver.version
-            )));
-        }
-        Ok((ver.storage_path.clone(), ver.archive_digest.clone()))
     }
 
     /// Whether the caller may see a namespace, package, or bundle by its access rules alone.
@@ -322,23 +335,6 @@ impl View {
         }
         let (is_private, lists) = effective(&self.rules, ns, id);
         !is_private || lists.iter().any(|rule| self.listed(rule))
-    }
-
-    /// Whether this caller reaches the package only through an audience requiring MCP review;
-    /// `None` when no rule or bundle grant lets them see it.
-    pub(crate) fn review_applies(&self, ns: &str, package_id: &str) -> Option<bool> {
-        if self.user.insider(ns) {
-            return Some(false);
-        }
-        let by_rule = self.can_see(ns, Some(package_id));
-        let canonical = format!("{ns}/{package_id}");
-        let by_grant = self.granted.get(&canonical).copied();
-        if !by_rule && by_grant.is_none() {
-            return None;
-        }
-        let rule_needs = !by_rule || rule_needs_review(&self.rules, ns, Some(package_id));
-        let grant_needs = by_grant.unwrap_or(true);
-        Some(rule_needs && grant_needs)
     }
 
     /// The version of `package` this caller installs, or `None` when hidden/revoked/unreviewed.
@@ -352,13 +348,12 @@ impl View {
                 return None;
             }
         }
-        if self.user.insider(&package.namespace) {
-            return latest_version(package);
-        }
-        match self.review_applies(&package.namespace, &package.package_id) {
-            None => None,
-            Some(true) => reviewed_version(package),
-            Some(false) => latest_version(package),
+        let sees = self.can_see(&package.namespace, Some(&package.package_id))
+            || self.granted.contains(&canonical);
+        if sees {
+            reviewed_version(package)
+        } else {
+            None
         }
     }
 
@@ -370,7 +365,7 @@ impl View {
         let (is_private, lists) = effective(&self.rules, ns, id);
         is_private
             && (lists.iter().any(|rule| self.listed(rule))
-                || id.is_some_and(|i| self.granted.contains_key(&format!("{ns}/{i}"))))
+                || id.is_some_and(|i| self.granted.contains(&format!("{ns}/{i}"))))
     }
 
     fn listed(&self, rule: &Rule) -> bool {
@@ -642,10 +637,19 @@ pub(crate) fn effective<'a>(
     }
 }
 
-/// Whether MCP review applies to `ns` or `ns/id`: public, or private shared with any AD group.
-pub(crate) fn rule_needs_review(rules: &HashMap<String, Rule>, ns: &str, id: Option<&str>) -> bool {
-    let (is_private, lists) = effective(rules, ns, id);
-    !is_private || lists.iter().any(|rule| !rule.groups.is_empty())
+fn check_reviewed(package: &PackageRow, version: &VersionRow) -> Result<()> {
+    if version.reviewed() {
+        return Ok(());
+    }
+    let state = if version.mcp_approval == "Rejected" {
+        "were rejected in"
+    } else {
+        "wait for"
+    };
+    Err(Error::forbidden(format!(
+        "The MCP servers in {} {} {state} an admin's review, so nobody can install it. Install the version the catalog lists.",
+        package.name, version.version
+    )))
 }
 
 /// Splits `"ns/id"` into `("ns", Some("id"))`, or `"ns"` into `("ns", None)`.
@@ -690,11 +694,7 @@ pub(crate) fn reviewed_version(package: &PackageRow) -> Option<&VersionRow> {
     package
         .versions
         .iter()
-        .filter(|v| {
-            !v.yanked
-                && v.purged_at.is_none()
-                && matches!(v.mcp_approval.as_str(), "NotRequired" | "Approved")
-        })
+        .filter(|v| !v.yanked && v.purged_at.is_none() && v.reviewed())
         .max_by_key(|v| parse_semver(&v.version))
 }
 

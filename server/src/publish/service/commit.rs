@@ -205,13 +205,7 @@ pub(super) async fn apply_listing_only(
     pkg.tags = tags.clone();
     pkg.listing_revision = next_rev;
 
-    let mut view = version_view(
-        &pkg,
-        &live,
-        false,
-        checked.warnings.clone(),
-        &allowed_domains,
-    );
+    let mut view = version_view(&pkg, &live, checked.warnings.clone(), &allowed_domains);
     view.tags = tags;
     view.listing_revision = next_rev;
     view.content_digest = Some(checked.content_digest.clone());
@@ -404,15 +398,13 @@ impl<'a> PreparedPublish<'a> {
         pkg.listing_revision = next_listing_rev;
         self.update_listing(&mut tx, &mut pkg, &version).await?;
         self.record_publish(&mut tx, &version, is_new_pkg).await?;
-        let waiting = version.mcp_approval == APPROVAL_PENDING
-            && crate::access::needs_review(&mut tx, ns, package_id).await?;
-        let mut warnings = review_warnings(&pkg, &versions, &version, waiting);
+        let mut warnings = review_warnings(&pkg, &versions, &version);
         for w in &self.checked.warnings {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
             }
         }
-        let mut view = version_view(&pkg, &version, waiting, warnings, &self.allowed_domains);
+        let mut view = version_view(&pkg, &version, warnings, &self.allowed_domains);
         view.listing_revision = next_listing_rev;
         view.content_digest = Some(self.checked.content_digest.clone());
         view.listing_digest = Some(self.checked.listing_digest.clone());
@@ -579,7 +571,7 @@ impl<'a> PreparedPublish<'a> {
                 && published.purged_at.is_none()
             {
                 return Ok(Some(CommitResult {
-                    version: version_view(pkg, published, false, Vec::new(), &self.allowed_domains),
+                    version: version_view(pkg, published, Vec::new(), &self.allowed_domains),
                     created: false,
                 }));
             }
@@ -997,18 +989,17 @@ fn review_warnings(
     pkg: &PackageRow,
     versions: &[VersionRow],
     new_version: &VersionRow,
-    waiting: bool,
 ) -> Vec<String> {
-    if !waiting {
+    if new_version.mcp_approval != APPROVAL_PENDING {
         Vec::new()
     } else if let Some(rev) = reviewed_version(pkg, versions) {
         vec![format!(
-            "Everyone outside the team keeps getting {} {} until an admin approves the MCP servers in {}.",
+            "Everyone keeps getting {} {} until an admin approves the MCP servers in {}.",
             pkg.name, rev.version, new_version.version
         )]
     } else {
         vec![format!(
-            "Only the team sees {} until an admin approves its MCP servers.",
+            "Nobody can install {} until an admin approves its MCP servers.",
             pkg.name
         )]
     }
@@ -1118,7 +1109,6 @@ fn decide_approval(
 fn version_view(
     pkg: &PackageRow,
     ver: &VersionRow,
-    waiting: bool,
     warnings: Vec<String>,
     allowed_domains: &[String],
 ) -> PublishedVersion {
@@ -1136,7 +1126,6 @@ fn version_view(
         tags: ver.tags.clone(),
         approval: approval_text(&ver.mcp_approval).to_string(),
         trust_tier: trust_tier(&servers, allowed_domains),
-        waiting_for_public_review: waiting,
         warnings,
         listing_revision: pkg.listing_revision,
         content_digest: ver

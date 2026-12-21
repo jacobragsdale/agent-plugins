@@ -97,7 +97,9 @@ fn make_skill_and_mcp_package(ns: &str, pkg_id: &str, desc: &str, endpoint: &str
     ])
 }
 
-fn make_stdio_mcp_package(ns: &str, pkg_id: &str) -> Vec<u8> {
+const STDIO: &str = r#"{ "type": "stdio", "command": "uvx", "args": ["db-mcp"] }"#;
+
+fn make_mcp_package(ns: &str, pkg_id: &str, server: &str) -> Vec<u8> {
     let manifest = format!(
         r#"{{
   "version": 2,
@@ -108,7 +110,9 @@ fn make_stdio_mcp_package(ns: &str, pkg_id: &str) -> Vec<u8> {
   }}]
 }}"#
     );
-    let mcp_json = r#"{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": { "database": { "type": "stdio", "command": "uvx", "args": ["db-mcp"] } } }"#;
+    let mcp_json = format!(
+        r#"{{ "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{ "database": {server} }} }}"#
+    );
     make_zip(&[
         ("agent-plugins.json", manifest.as_bytes()),
         ("mcp/database.json", mcp_json.as_bytes()),
@@ -410,7 +414,7 @@ async fn prepare_upload_and_inspect_validation_rules() {
     assert_eq!(checked.package.package_id, "notes");
 
     // 3. Stdio MCP server is refused with 422.
-    let stdio = make_stdio_mcp_package("alice", "localdb");
+    let stdio = make_mcp_package("alice", "localdb", STDIO);
     let err = inspect_archive("alice", "localdb", stdio)
         .await
         .expect_err("stdio refused")
@@ -742,7 +746,6 @@ async fn pg_publish_version_idempotency_dry_run_and_validation() {
     assert_eq!(body["version"], "1.0.0");
     assert_eq!(body["archiveDigest"], expected_digest);
     assert_eq!(body["approval"], "not-required");
-    assert_eq!(body["waitingForPublicReview"], false);
     assert_eq!(body["tags"], json!(["greeting", "demo"]));
 
     // Verify digest-specific storage path, SkillsJson fingerprint, AccessRule Private, AuditEvent.
@@ -992,7 +995,6 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["approval"], "pending");
     assert_eq!(body["trustTier"], "external-remote");
-    assert_eq!(body["waitingForPublicReview"], true);
     assert!(!body["warnings"].as_array().unwrap().is_empty());
 
     sqlx::query(
@@ -1083,6 +1085,26 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body3["approval"], "pending");
     assert!(body3["warnings"][0].as_str().unwrap().contains("1.0.1"));
+
+    // The approved address with a new header asks for someone's token: that is a new decision too.
+    let asks_for_a_token = make_mcp_package(
+        "mcpdev",
+        "dbtool",
+        r#"{"type":"streamable-http","url":"https://db.contoso.example/mcp","headers":{"X-Github":"${GITHUB_TOKEN}"}}"#,
+    );
+    let (status, _, preview) = h
+        .post_publish(
+            &owner,
+            "mcpdev",
+            "dbtool",
+            &[
+                ("archive", Some("pkg.zip"), &asks_for_a_token),
+                ("dryRun", None, b"true"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["approval"], "pending");
 
     // Reject 1.0.2 with note -> 204 + notification contains note.
     let req = Request::builder()
@@ -1852,6 +1874,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/monorepo",
         ),
         ("sourceRoot", None, b"skills-b"),
+        ("sourceBranch", None, b"main"),
     ]);
     let req = Request::builder()
         .method(Method::POST)
@@ -1860,6 +1883,43 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
         .body(Body::from(body))
         .unwrap();
     assert_eq!(h.send(&pipeline_a, req).await.0, StatusCode::FORBIDDEN);
+
+    // Nor from another branch, or without saying which branch it is.
+    for branch in [Some("feature"), None] {
+        let mut parts: Vec<(&str, Option<&str>, &[u8])> = vec![
+            ("archive", Some("repo.zip"), &repo_a_zip),
+            (
+                "sourceRepoUrl",
+                None,
+                b"https://git.contoso.internal/plat/monorepo",
+            ),
+            ("sourceRoot", None, b"skills-a"),
+        ];
+        if let Some(branch) = branch {
+            parts.push(("sourceBranch", None, branch.as_bytes()));
+        }
+        let (ct, body) = build_multipart(&parts);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/namespaces/plat/publish-repo")
+            .header(header::CONTENT_TYPE, ct)
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(h.send(&pipeline_a, req).await.0, StatusCode::FORBIDDEN);
+    }
+
+    // And it cannot go around the repository with a direct publish.
+    let direct = make_skill_package("plat", "rogue", "Not from the repository.", None);
+    let (status, _, refused) = h
+        .post_publish(
+            &pipeline_a,
+            "plat",
+            "rogue",
+            &[("archive", Some("pkg.zip"), &direct)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(refused["title"].as_str().unwrap().contains("publish-repo"));
 
     // Silent takeover of direct package is refused (422 report with failed package)!
     let (ct, body) = build_multipart(&[
@@ -1870,6 +1930,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/monorepo",
         ),
         ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
     ]);
     let req = Request::builder()
         .method(Method::POST)
@@ -1958,6 +2019,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/monorepo",
         ),
         ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
         ("ifPlan", None, plan_id.as_bytes()),
     ]);
     let req = Request::builder()
@@ -2005,6 +2067,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/monorepo",
         ),
         ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
         ("ifPlan", None, plan_id.as_bytes()),
     ]);
     let req = Request::builder()
@@ -2030,6 +2093,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/other-repo",
         ),
         ("sourceRoot", None, b"."),
+        ("sourceBranch", None, b"main"),
     ]);
     let req = Request::builder()
         .method(Method::POST)
@@ -2084,6 +2148,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
             b"https://git.contoso.internal/plat/monorepo",
         ),
         ("sourceRoot", None, b"skills-a"),
+        ("sourceBranch", None, b"main"),
     ]);
     let req = Request::builder()
         .method(Method::POST)
