@@ -116,14 +116,12 @@ fn trust_tier_classification() {
     let local = wire::McpServerFacts {
         name: "local".to_string(),
         transport: "stdio".to_string(),
-        remote: false,
         ..Default::default()
     };
     let remote = wire::McpServerFacts {
         name: "remote".to_string(),
         transport: "streamable-http".to_string(),
         url: Some("https://wiki.contoso.internal/mcp".to_string()),
-        remote: true,
         ..Default::default()
     };
     let cfg = Config::default();
@@ -688,11 +686,7 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         "name": "db",
         "transport": "streamable-http",
         "url": "https://db.contoso.example/mcp",
-        "command": null,
-        "args": [],
-        "auth": "none",
-        "runtime": null,
-        "headerNames": ["Authorization"],
+        "headers": {"Authorization": "Bearer ${DB_TOKEN}"},
         "env": [{"name": "DB_TOKEN", "required": true, "secret": true}]
     }]);
 
@@ -781,7 +775,10 @@ async fn mcp_review_gating_readable_apply_visibility_and_blocked_owner() {
         .expect("approved v1.0.0 visible");
     assert_eq!(entry.version, "1.0.0");
     assert_eq!(entry.trust_tier.as_deref(), Some("external-remote"));
-    assert!(entry.mcp_servers[0].remote);
+    assert_eq!(
+        entry.mcp_servers[0].headers["Authorization"],
+        "Bearer ${DB_TOKEN}"
+    );
     assert_eq!(
         reader_view
             .readable("mcp-owner", "dbtool", "1.0.0")

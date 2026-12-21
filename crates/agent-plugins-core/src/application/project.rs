@@ -288,17 +288,16 @@ fn describe_from_catalog(
         })
         .collect();
     state.requires_approval = !listed.mcp_servers.is_empty();
-    let mut risk_details = Vec::new();
     state.connectors = listed
         .mcp_servers
         .iter()
-        .map(|facts| {
-            let (connector, detail) = connector_from_facts(&listed.namespace, facts, tier);
-            risk_details.push(detail);
-            connector
-        })
+        .map(|facts| connector_from_facts(&listed.namespace, facts, tier))
         .collect();
-    state.risk_details = risk_details;
+    state.risk_details = state
+        .connectors
+        .iter()
+        .map(|connector| connector.detail.clone())
+        .collect();
 }
 
 fn component_kind_label(kind: CatalogComponentKind) -> &'static str {
@@ -328,7 +327,7 @@ fn connector_from_server(
     server: &McpServer,
     tier: Option<&str>,
 ) -> ConnectorState {
-    let metadata = server.env_metadata();
+    let metadata = &server.env_metadata;
     let environment = server
         .environment_names()
         .into_iter()
@@ -345,29 +344,19 @@ fn connector_from_server(
             }
         })
         .collect();
-    let (summary, url, command, trust_tier) = match server {
-        McpServer::Stdio { command, .. } => (
-            format!("Starts a program called {command} on this computer."),
-            None,
-            Some(command.clone()),
-            "local".to_string(),
-        ),
-        McpServer::StreamableHttp { url, .. } | McpServer::Sse { url, .. } => (
-            format!("Sends your requests to {}.", host_of(url)),
-            Some(url.clone()),
-            None,
-            remote_tier(tier),
-        ),
-    };
     ConnectorState {
         component_id: component.id.clone(),
         name: component.effective_name.clone(),
-        transport: server.transport().to_string(),
-        url,
-        command,
-        summary,
+        transport: crate::mcp::TRANSPORT.to_string(),
+        summary: format!("Sends your requests to {}.", host_of(&server.url)),
+        detail: crate::planner::risk_detail(
+            &component.effective_name,
+            &server.url,
+            &server.headers,
+        ),
+        url: Some(server.url.clone()),
         environment,
-        trust_tier,
+        trust_tier: remote_tier(tier),
     }
 }
 
@@ -375,31 +364,15 @@ fn connector_from_facts(
     namespace: &str,
     facts: &McpServerFacts,
     tier: Option<&str>,
-) -> (ConnectorState, String) {
+) -> ConnectorState {
     let name = format!("{namespace}-{}", facts.name);
-    let remote = facts.transport != "stdio";
-    let detail = match (&facts.url, &facts.command) {
-        (Some(url), _) if remote => format!("{name} connects to {url}"),
-        (_, Some(command)) => {
-            let mut line = format!("{name} runs: {command}");
-            for arg in &facts.args {
-                line.push(' ');
-                line.push_str(arg);
-            }
-            line
-        }
-        _ => name.clone(),
-    };
-    let connector = ConnectorState {
+    let url = facts.url.as_deref().unwrap_or_default();
+    ConnectorState {
         component_id: facts.name.clone(),
         transport: facts.transport.clone(),
         url: facts.url.clone(),
-        command: facts.command.clone(),
-        summary: match (&facts.url, &facts.command) {
-            (Some(url), _) if remote => format!("Sends your requests to {}.", host_of(url)),
-            (_, Some(command)) => format!("Starts a program called {command} on this computer."),
-            _ => String::new(),
-        },
+        summary: format!("Sends your requests to {}.", host_of(url)),
+        detail: crate::planner::risk_detail(&name, url, &facts.headers),
         environment: facts
             .env
             .iter()
@@ -413,14 +386,9 @@ fn connector_from_facts(
                 help_url: env.help_url.clone(),
             })
             .collect(),
-        trust_tier: if remote {
-            remote_tier(tier)
-        } else {
-            "local".to_string()
-        },
+        trust_tier: remote_tier(tier),
         name,
-    };
-    (connector, detail)
+    }
 }
 
 #[cfg(test)]
@@ -463,7 +431,6 @@ mod tests {
                     name: "query".to_string(),
                     transport: "streamable-http".to_string(),
                     url: Some("https://warehouse.contoso.internal/mcp".to_string()),
-                    auth: Some("negotiate".to_string()),
                     env: vec![EnvFact {
                         name: "WAREHOUSE_TEST_REGION_UNSET".to_string(),
                         required: true,

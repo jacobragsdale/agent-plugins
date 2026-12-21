@@ -3,7 +3,6 @@
 
 use crate::catalog::{read_manifest_catalog, ManifestCatalog};
 use crate::manifest::{SourceManifest, SOURCE_MANIFEST_FILE};
-use crate::mcp::McpServer;
 use std::fs;
 use std::path::Path;
 
@@ -32,7 +31,6 @@ pub fn validate_source(input: &str) -> Result<SourceValidationReport, String> {
     require_strict_manifest(root)?;
     let catalog = read_manifest_catalog(root)?;
     let mut report = report_catalog(&catalog);
-    reject_stdio_mcp_servers(&catalog, &mut report);
     reject_compiled_binaries(root, &mut report)?;
     Ok(report)
 }
@@ -58,19 +56,6 @@ fn report_catalog(catalog: &ManifestCatalog) -> SourceValidationReport {
                 message: error.message.clone(),
             })
             .collect(),
-    }
-}
-
-fn reject_stdio_mcp_servers(catalog: &ManifestCatalog, report: &mut SourceValidationReport) {
-    for item in catalog.items.values() {
-        for component in &item.components {
-            if matches!(component.mcp_server, Some(McpServer::Stdio { .. })) {
-                report.errors.push(SourceValidationError {
-                    path: component.source.clone(),
-                    message: "Local stdio MCP servers are not supported. Use a Skill for local workflows, or publish a remote streamable-http MCP server.".to_string(),
-                });
-            }
-        }
     }
 }
 
@@ -167,13 +152,10 @@ mod tests {
             r#"{"version":2,"source":{"id":"acme","name":"Acme","description":"Acme"},"packages":[{"id":"db","components":[{"kind":"mcpServer","path":"mcp/db.json"}]}]}"#,
         )
         .expect("manifest");
-        let report = validate_source(&root.path().display().to_string()).expect("report");
+        let error = validate_source(&root.path().display().to_string()).expect_err("refused");
         assert!(
-            report.errors.iter().any(|error| error
-                .message
-                .contains("Local stdio MCP servers are not supported")),
-            "{:?}",
-            report.errors
+            error.contains("local stdio MCP servers are not supported"),
+            "{error}"
         );
     }
 

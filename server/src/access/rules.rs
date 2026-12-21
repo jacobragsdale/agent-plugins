@@ -715,7 +715,6 @@ pub(crate) fn validate_stored_listing_for_shared(
             sidecar.as_ref(),
             &server.transport,
             server.url.as_deref(),
-            server.auth.as_deref(),
             &env_names,
             AudienceFloor::Shared,
             None,

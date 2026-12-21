@@ -5,7 +5,7 @@
 
 use super::discover::{catalog, is_installed, scratch_dir};
 use super::{base_url, block_on, cached_state, known_item, paths, status_word, Target};
-use crate::cli::{ConfigCommand, ExportArgs, ExportFormat, InstallArgs, UninstallArgs, UpdateArgs};
+use crate::cli::{ConfigCommand, ExportArgs, InstallArgs, UninstallArgs, UpdateArgs};
 use crate::error::CliError;
 use crate::output::{listed, Report, Text};
 use crate::terminal::Session;
@@ -16,7 +16,7 @@ use agent_plugins_core::catalog::{read_manifest_catalog, CatalogComponentKind};
 use agent_plugins_core::install::{ItemStatus, OperationOutcome};
 use agent_plugins_core::paths::SystemPaths;
 use agent_plugins_core::staging::{stage_tree, StageRequest};
-use agent_plugins_core::{cowork, delivery, executor};
+use agent_plugins_core::{adapters, delivery, executor};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -29,10 +29,10 @@ const MCP_COMPONENT: &str = "mcpServer";
 
 fn approval_error(id: &str, servers: Value) -> CliError {
     CliError::approval(format!(
-        "{id} includes MCP servers: they connect your AI agents to a URL or run a program on this computer."
+        "{id} includes MCP servers: they connect your AI agents to a remote address."
     ))
     .with_hint(format!(
-        "Show the user what each server runs (the details list them{}) and, with their explicit yes, run again with {APPROVE_FLAG}.",
+        "Show the user where each server connects and what it sends (the details list them{}) and, with their explicit yes, run again with {APPROVE_FLAG}.",
         if id.starts_with(&format!("{LOCAL_NAMESPACE}/")) {
             String::new()
         } else {
@@ -50,9 +50,9 @@ fn servers_of(item: &CatalogItemState) -> Value {
             "name": connector.name,
             "transport": connector.transport,
             "url": connector.url,
-            "command": connector.command,
             "trustTier": connector.trust_tier,
             "summary": connector.summary,
+            "detail": connector.detail,
         }))
         .collect::<Vec<_>>())
 }
@@ -61,15 +61,7 @@ fn servers_of(item: &CatalogItemState) -> Value {
 fn approve(session: &Session, id: &str, servers: Value) -> Result<(), CliError> {
     if session.interactive {
         for server in servers.as_array().into_iter().flatten() {
-            let endpoint = server["url"]
-                .as_str()
-                .or(server["command"].as_str())
-                .unwrap_or_default();
-            eprintln!(
-                "  MCP server {} ({}) {endpoint}",
-                server["name"].as_str().unwrap_or_default(),
-                server["transport"].as_str().unwrap_or_default()
-            );
+            eprintln!("  {}", server["detail"].as_str().unwrap_or_default());
         }
     }
     session.confirm(&format!("Allow the MCP servers in {id}?"), || {
@@ -593,16 +585,15 @@ fn install_local(path: &Path, args: &InstallArgs, session: &Session) -> Result<R
                 .map(|server| (component, server))
         })
         .map(|(component, server)| {
-            // What it runs or where it connects; never its env or headers.
-            let entry = cowork::cowork_server(server);
             json!({
                 "name": component.effective_name,
-                "transport": agent_plugins_core::mcp_bridge::BridgeSpec::from_server(server)
-                    .map(|spec| spec.transport())
-                    .unwrap_or("stdio"),
-                "command": entry["command"],
-                "args": entry["args"],
-                "url": entry["url"],
+                "transport": agent_plugins_core::mcp::TRANSPORT,
+                "url": server.url,
+                "detail": agent_plugins_core::planner::risk_detail(
+                    &component.effective_name,
+                    &server.url,
+                    &server.headers,
+                ),
             })
         })
         .collect::<Vec<_>>();
@@ -706,9 +697,9 @@ fn local_staging(paths: &SystemPaths, folder: &Path) -> Result<PathBuf, CliError
     Ok(staging)
 }
 
-/// What an export writes from: package roots and the plugin's identity.
+/// What an export writes from: package roots and what to call the result.
 struct ExportSource {
-    plugin: cowork::CoworkPlugin,
+    name: String,
     packages: Vec<Value>,
     roots: Vec<PathBuf>,
     /// A staging folder to delete afterwards.
@@ -723,10 +714,7 @@ pub fn export(args: &ExportArgs, session: &Session) -> Result<Report, CliError> 
             session.timeout,
         )?,
     };
-    let result = match args.format {
-        ExportFormat::Cowork => export_cowork(&source, &args.out),
-        ExportFormat::Portable => export_portable(&source, &args.out),
-    };
+    let result = write_export(&source, &args.out);
     if let Some(scratch) = &source.scratch {
         let _ = std::fs::remove_dir_all(scratch);
     }
@@ -753,12 +741,7 @@ fn local_export_source(path: &Path) -> Result<ExportSource, CliError> {
     let package = agent_plugins_core::package::read_local_package(&staged.root, None)
         .map_err(CliError::validation)?;
     Ok(ExportSource {
-        plugin: cowork::CoworkPlugin {
-            name: package.item.id.replace('/', "-"),
-            version: "0.0.0".to_string(),
-            description: package.item.description.clone(),
-            author: None,
-        },
+        name: package.item.id.replace('/', "-"),
         packages: vec![
             json!({ "id": package.item.id, "version": null, "path": canonical.display().to_string() }),
         ],
@@ -828,12 +811,7 @@ fn marketplace_export_source(
             roots.push(package.root);
         }
         return Ok(ExportSource {
-            plugin: cowork::CoworkPlugin {
-                name: id.replace('/', "-"),
-                version: "1.0.0".to_string(),
-                description: bundle.description.clone(),
-                author: None,
-            },
+            name: id.replace('/', "-"),
             packages,
             roots,
             scratch: None,
@@ -844,19 +822,8 @@ fn marketplace_export_source(
         .package(&id)
         .is_some_and(|current| current.version != listed.version);
     let package = download(&listed, pinned)?;
-    let author = listed.publisher.as_ref().map(|publisher| {
-        publisher
-            .display_name
-            .clone()
-            .unwrap_or_else(|| publisher.account.clone())
-    });
     Ok(ExportSource {
-        plugin: cowork::CoworkPlugin {
-            name: id.replace('/', "-"),
-            version: package.version.clone(),
-            description: package.item.description.clone(),
-            author,
-        },
+        name: id.replace('/', "-"),
         packages: vec![
             json!({ "id": id, "version": package.version, "archiveDigest": package.archive_digest }),
         ],
@@ -865,39 +832,11 @@ fn marketplace_export_source(
     })
 }
 
-fn export_cowork(source: &ExportSource, out: &Path) -> Result<Report, CliError> {
-    let file = if out.extension().is_some_and(|extension| extension == "zip") {
-        out.to_path_buf()
-    } else {
-        std::fs::create_dir_all(out).map_err(|error| {
-            CliError::internal(format!("Could not create {}: {error}", out.display()))
-        })?;
-        out.join(format!("{}-cowork.zip", source.plugin.name))
-    };
-    let summary =
-        cowork::export(&source.plugin, &source.roots, &file).map_err(CliError::from_core)?;
-    let mut text = Text::default();
-    text.line(format!("wrote {}", summary.path));
-    text.line(format!("  skills       {}", listed(&summary.skills)));
-    text.line(format!("  MCP servers  {}", listed(&summary.mcp_servers)));
-    text.line("  Add it in Claude: Customize > Plugins > Upload.");
-    Report::new(
-        json!({
-            "format": "cowork",
-            "path": summary.path,
-            "skills": summary.skills,
-            "mcpServers": summary.mcp_servers,
-            "packages": source.packages,
-        }),
-        text.into_string(),
-    )
-}
-
 /// `<out>/skills/<name>/` for each skill, `<out>/mcp.json` with every MCP
 /// server in the common `mcpServers` shape (`${VAR}` placeholders kept, no
 /// secret written), and `<out>/agent-plugins-export.json` saying what came
 /// from where.
-fn export_portable(source: &ExportSource, out: &Path) -> Result<Report, CliError> {
+fn write_export(source: &ExportSource, out: &Path) -> Result<Report, CliError> {
     let skills_dir = out.join("skills");
     std::fs::create_dir_all(&skills_dir).map_err(|error| {
         CliError::internal(format!(
@@ -937,7 +876,7 @@ fn export_portable(source: &ExportSource, out: &Path) -> Result<Report, CliError
                         if let Some(server) = &component.mcp_server {
                             servers.insert(
                                 component.effective_name.clone(),
-                                cowork::cowork_server(server),
+                                adapters::portable_server(server),
                             );
                         }
                     }
@@ -959,7 +898,7 @@ fn export_portable(source: &ExportSource, out: &Path) -> Result<Report, CliError
     }
     let manifest = json!({
         "format": "portable",
-        "name": source.plugin.name,
+        "name": source.name,
         "packages": source.packages,
         "skills": skills,
         "mcpServers": server_names,

@@ -9,7 +9,6 @@ use crate::error::CliError;
 use crate::output::Report;
 use agent_plugins_core::adapters;
 use agent_plugins_core::agent_profiles::{self, TargetId};
-use agent_plugins_core::application;
 use agent_plugins_core::delivery::Catalog;
 use agent_plugins_core::fs_retry;
 use agent_plugins_core::locator;
@@ -470,7 +469,6 @@ pub(super) fn configure_apps(
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
-    application::cleanup_legacy_marketplace_mcp(paths, &TargetId::ALL)?;
     kv_set(paths, agent_profiles::SETUP_APPS, selected)?;
     install_bundled_skills(paths, selected)?;
     Ok(exe)

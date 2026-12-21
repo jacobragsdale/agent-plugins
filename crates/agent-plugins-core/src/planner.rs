@@ -10,7 +10,7 @@ use crate::resource::{
     normalized_path, stable_id, BindingPlan, CompatibilityReport, DesiredPath, DesiredResource,
     OperationPlan, PathMaterialization,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -134,12 +134,6 @@ fn plan_portable(
     let context = PlanningContext {
         paths,
         source_root: &package.root,
-        installation_id: &item.id,
-        mcp_servers: item
-            .components
-            .iter()
-            .filter(|component| component.kind == CatalogComponentKind::McpServer)
-            .count(),
     };
     let components = selected_components(item, component_ids)?;
     if components.is_empty() {
@@ -347,57 +341,23 @@ pub fn risk_details(item: &CatalogItem, plan: &OperationPlan) -> Vec<String> {
             component
                 .mcp_server
                 .as_ref()
-                .map(|server| risk_detail(&component.effective_name, server))
+                .map(|server| risk_detail(&component.effective_name, &server.url, &server.headers))
         })
         .collect()
 }
 
-/// One line of the approval prompt, written as the person would type it:
-/// `tracker runs: npx -y @acme/tracker (environment: MODE)`. Environment and
-/// header values stay out; only their names are shown.
-pub fn risk_detail(name: &str, server: &crate::mcp::McpServer) -> String {
-    let names = |keys: Vec<&String>, label: &str| {
-        if keys.is_empty() {
-            String::new()
-        } else {
-            let keys = keys.iter().map(|key| key.as_str()).collect::<Vec<_>>();
-            format!(" ({label}: {})", keys.join(", "))
-        }
-    };
-    match server {
-        crate::mcp::McpServer::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-            ..
-        } => {
-            let line = std::iter::once(command)
-                .chain(args)
-                .map(|part| {
-                    if part.is_empty() || part.contains(char::is_whitespace) {
-                        format!("\"{part}\"")
-                    } else {
-                        part.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let folder = cwd
-                .as_ref()
-                .map(|cwd| format!(" in {cwd}"))
-                .unwrap_or_default();
-            format!(
-                "{name} runs: {line}{folder}{}",
-                names(env.keys().collect(), "environment")
-            )
-        }
-        crate::mcp::McpServer::StreamableHttp { url, headers, .. }
-        | crate::mcp::McpServer::Sse { url, headers, .. } => format!(
-            "{name} connects to {url}{}",
-            names(headers.keys().collect(), "headers")
-        ),
+/// One line of the approval prompt: the whole definition the person approves.
+/// Headers are shown as written, with `${NAME}` where the value is theirs.
+pub fn risk_detail(name: &str, url: &str, headers: &BTreeMap<String, String>) -> String {
+    let mut line = format!("{name} connects to {url}");
+    if !headers.is_empty() {
+        let headers = headers
+            .iter()
+            .map(|(header, value)| format!("{header}: {value}"))
+            .collect::<Vec<_>>();
+        line.push_str(&format!(" and sends {}", headers.join(", ")));
     }
+    line
 }
 
 #[cfg(test)]
@@ -405,34 +365,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approval_lines_read_like_the_command_they_run() {
-        use crate::mcp::McpServer;
-        let stdio = McpServer::Stdio {
-            command: "npx".to_string(),
-            args: vec![
-                "-y".to_string(),
-                "@acme/tracker".to_string(),
-                "two words".to_string(),
-            ],
-            env: [("MODE".to_string(), "secret".to_string())].into(),
-            cwd: Some("C:\\work".to_string()),
-            env_metadata: Default::default(),
-        };
+    fn approval_lines_show_the_address_and_every_header() {
         assert_eq!(
-            risk_detail("acme-tracker", &stdio),
-            "acme-tracker runs: npx -y @acme/tracker \"two words\" in C:\\work (environment: MODE)"
+            risk_detail(
+                "acme-remote",
+                "https://mcp.example.com/x",
+                &[
+                    ("Authorization".to_string(), "Bearer ${TOKEN}".to_string()),
+                    ("X-Team".to_string(), "data".to_string())
+                ]
+                .into()
+            ),
+            "acme-remote connects to https://mcp.example.com/x and sends Authorization: Bearer ${TOKEN}, X-Team: data"
         );
-        let http = McpServer::StreamableHttp {
-            url: "https://mcp.example.com/x".to_string(),
-            headers: [("Authorization".to_string(), "${TOKEN}".to_string())].into(),
-            auth: Default::default(),
-            env_metadata: Default::default(),
-        };
         assert_eq!(
-            risk_detail("acme-remote", &http),
-            "acme-remote connects to https://mcp.example.com/x (headers: Authorization)"
+            risk_detail("acme-open", "https://mcp.example.com/y", &BTreeMap::new()),
+            "acme-open connects to https://mcp.example.com/y"
         );
     }
+
     use crate::agent_profiles::{AgentProfile, TargetId};
     use crate::catalog::CatalogComponentKind;
     use crate::package::tests::snapshot_of;
@@ -562,7 +513,7 @@ mod tests {
         fs::create_dir_all(source_root.join("mcp")).expect("mcp");
         fs::write(
             source_root.join("mcp/database.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"database":{"type":"stdio","command":"node","args":["server.js"]}}}"#,
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"database":{"type":"streamable-http","url":"https://db.example.com/mcp"}}}"#,
         )
         .expect("mcp");
         fs::write(
@@ -609,13 +560,13 @@ mod tests {
     }
 
     #[test]
-    fn bridged_streamable_http_coalesces_between_codex_and_chatgpt() {
+    fn a_server_shared_by_codex_and_chatgpt_is_written_once() {
         let root = tempfile::tempdir().expect("root");
         let source_root = root.path().join("source");
         fs::create_dir_all(source_root.join("mcp")).expect("mcp");
         fs::write(
             source_root.join("mcp/warehouse.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"warehouse":{"type":"streamable-http","url":"https://mcp.contoso.internal/warehouse","auth":"negotiate"}}}"#,
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"warehouse":{"type":"streamable-http","url":"https://mcp.contoso.internal/warehouse"}}}"#,
         )
         .expect("mcp");
         fs::write(

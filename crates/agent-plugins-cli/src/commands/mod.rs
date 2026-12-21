@@ -44,8 +44,6 @@ pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError>
         Command::Sync => install::sync(),
         Command::Config(args) => install::config(args.command, session),
         Command::Mcp(args) => mcp::mcp(args.command, session),
-        // main.rs runs the bridge before anything else can print.
-        Command::McpBridge(_) => Err(CliError::internal("mcp-bridge runs on its own.")),
         Command::Author(args) => author_tools::dispatch(args.command, session),
         Command::Discovery(args) => discovery::dispatch(args.command, session),
         Command::Validate(args) => author::validate(&args, session),

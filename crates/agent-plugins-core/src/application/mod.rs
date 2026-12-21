@@ -2,10 +2,7 @@
 
 mod items;
 mod setup;
-pub use setup::{
-    apply_app_choices, cleanup_legacy_marketplace_mcp, connector_preview, set_connector_access,
-    setup_report,
-};
+pub use setup::{apply_app_choices, connector_preview, set_connector_access, setup_report};
 mod packages;
 mod project;
 mod reconcile;
@@ -15,9 +12,9 @@ mod sync;
 use tokio::sync::Mutex;
 
 pub use items::{
-    install_item, install_local, install_local_at, plan_items, replace_item, resolve_mcp_server,
-    run_items, save_connector_settings, set_excluded_apps, set_manual_invocation, set_pin,
-    uninstall_item, ResolvedMcpServer, Shown,
+    install_item, install_local, install_local_at, plan_items, replace_item, run_items,
+    save_connector_settings, set_excluded_apps, set_manual_invocation, set_pin, uninstall_item,
+    Shown,
 };
 pub use sync::{load_cached_app_state, sync_app_state};
 

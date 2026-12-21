@@ -369,7 +369,6 @@ fn package_facts(
                     let mut facts = server_facts(name, server, path);
                     let transport = facts["transport"].as_str().unwrap_or("unknown");
                     let url = facts["url"].as_str();
-                    let auth = facts["auth"].as_str();
                     let env_names: Vec<String> = facts["env"]
                         .as_array()
                         .into_iter()
@@ -384,7 +383,6 @@ fn package_facts(
                         entry,
                         transport,
                         url,
-                        auth,
                         &env_names,
                         audience,
                         taxonomy,
@@ -459,57 +457,22 @@ fn package_facts(
     (value, issues)
 }
 
-/// What one MCP server runs or connects to: names only, never header or environment values.
+/// Everything one MCP server definition says, which is what an approval covers.
+/// Header values are templates: secrets appear only as `${NAME}`.
 fn server_facts(name: &str, server: &Value, path: &str) -> Value {
-    let transport = server["type"].as_str().unwrap_or("unknown");
-    let remote = matches!(transport, "streamable-http" | "sse");
-    let command = server["command"].as_str();
-    let runtime = command.and_then(|command| {
-        let program = command
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(command)
-            .to_ascii_lowercase();
-        let program = [".exe", ".cmd", ".bat"]
-            .iter()
-            .find_map(|suffix| program.strip_suffix(suffix))
-            .unwrap_or(&program)
-            .to_string();
-        match program.as_str() {
-            "uv" | "uvx" => Some("uv"),
-            "node" | "npx" => Some("node"),
-            "docker" => Some("docker"),
-            _ => None,
-        }
-    });
-    let keys = |field: &str| {
-        server[field]
-            .as_object()
-            .map(|map| map.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default()
-    };
-    let mut names = keys("env");
-    let mut texts = vec![server["url"].as_str().unwrap_or_default().to_string()];
-    texts.extend(
-        server["args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|arg| arg.as_str().map(str::to_string)),
-    );
-    texts.extend(
-        server["headers"]
+    let headers = server["headers"].as_object().cloned().unwrap_or_default();
+    let mut names = headers
+        .values()
+        .filter_map(Value::as_str)
+        .flat_map(crate::mcp::environment_references)
+        .map(|(_, name)| name.to_string())
+        .collect::<Vec<_>>();
+    names.extend(
+        server["envMetadata"]
             .as_object()
             .into_iter()
-            .flatten()
-            .filter_map(|(_, value)| value.as_str().map(str::to_string)),
+            .flat_map(|map| map.keys().cloned()),
     );
-    if remote {
-        for text in &texts {
-            names.extend(placeholders(text));
-        }
-    }
-    names.extend(keys("envMetadata"));
     let env = dedupe(names)
         .into_iter()
         .map(|variable| {
@@ -523,34 +486,14 @@ fn server_facts(name: &str, server: &Value, path: &str) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    let mut header_names = keys("headers");
-    header_names.sort();
     json!({
         "name": name,
-        "transport": transport,
+        "transport": server["type"].as_str().unwrap_or("unknown"),
         "url": server["url"].as_str(),
-        "command": command,
-        "args": server["args"].as_array().cloned().unwrap_or_default(),
-        "auth": if remote { Some(server["auth"].as_str().unwrap_or("none")) } else { None },
-        "runtime": runtime,
-        "headerNames": header_names,
+        "headers": headers,
         "env": env,
         "path": path,
     })
-}
-
-/// The `NAME` of every `${NAME}` in `text`.
-fn placeholders(text: &str) -> Vec<String> {
-    text.split("${")
-        .skip(1)
-        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_string()))
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        })
-        .collect()
 }
 
 /// A SKILL.md header as JSON, or None when the file has none or it is not valid YAML.

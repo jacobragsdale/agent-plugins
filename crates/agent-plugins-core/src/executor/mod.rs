@@ -1784,7 +1784,7 @@ mod tests {
             source_root.join("mcp/database.json"),
             r#"{
               "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-              "mcpServers":{"database":{"type":"stdio","command":"node","args":["server.js"],"env":{"MODE":"safe"}}}
+              "mcpServers":{"database":{"type":"streamable-http","url":"https://db.example.com/mcp","headers":{"X-Mode":"safe"}}}
             }"#,
         )
         .expect("mcp config");
@@ -1841,7 +1841,7 @@ mod tests {
         fs::create_dir_all(source_root.join("mcp")).expect("mcp");
         fs::write(
             source_root.join("mcp/database.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"database":{"type":"stdio","command":"node","args":["server.js"]}}}"#,
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"database":{"type":"streamable-http","url":"https://db.example.com/mcp"}}}"#,
         )
         .expect("mcp");
         fs::write(

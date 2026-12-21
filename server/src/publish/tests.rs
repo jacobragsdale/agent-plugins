@@ -12,7 +12,6 @@ use super::repo::render_markdown;
 use super::routes;
 use super::service::publish_package;
 use crate::auth::Team;
-use crate::facts::EnvVarFacts;
 use crate::Identity;
 use agent_plugins_package::hash::sha256_hex;
 use axum::body::{to_bytes, Body};
@@ -240,30 +239,20 @@ fn trust_tiers_approval_text_and_launch_spec() {
         &domains
     ));
 
-    let make_srv = |name: &str, transport: &str, url: Option<&str>| {
-        let mut s = McpServerFacts {
+    let make_srv = |name: &str, transport: &str, url: Option<&str>| McpServerFacts {
+        server: agent_plugins_package::wire::McpServerFacts {
             name: name.to_string(),
             transport: transport.to_string(),
             url: url.map(str::to_string),
-            command: None,
-            args: Vec::new(),
-            auth: Some("none".to_string()),
-            runtime: None,
-            header_names: vec!["Authorization".to_string()],
-            env: vec![EnvVarFacts {
+            headers: [("Authorization".to_string(), "Bearer ${TOK}".to_string())].into(),
+            env: vec![agent_plugins_package::wire::EnvFact {
                 name: "TOK".to_string(),
                 required: true,
-                secret: false,
-                description: None,
-                help_url: None,
+                ..Default::default()
             }],
             path: Some("mcp/s.json".to_string()),
-            remote: false,
-            listing: None,
-            review: None,
-        };
-        s.normalize();
-        s
+        },
+        ..Default::default()
     };
 
     let internal = make_srv(
@@ -274,7 +263,7 @@ fn trust_tiers_approval_text_and_launch_spec() {
     let external = make_srv("b", "streamable-http", Some("https://ext.example.com/mcp"));
     let local = make_srv("c", "stdio", None);
 
-    assert_eq!(trust_tier(&[], &domains), None);
+    assert_eq!(trust_tier::<McpServerFacts>(&[], &domains), None);
     assert_eq!(
         trust_tier(std::slice::from_ref(&internal), &domains).as_deref(),
         Some("internal-remote")
@@ -294,7 +283,7 @@ fn trust_tiers_approval_text_and_launch_spec() {
         McpServerFacts::launch_spec(&[external.clone(), internal.clone()])
     );
     let mut changed = internal.clone();
-    changed.url = Some("https://wiki2.contoso.internal/mcp".to_string());
+    changed.server.url = Some("https://wiki2.contoso.internal/mcp".to_string());
     assert_ne!(
         McpServerFacts::launch_spec(&[internal]),
         McpServerFacts::launch_spec(&[changed])
@@ -1036,7 +1025,7 @@ async fn pg_mcp_review_queue_carry_forward_and_admin_decisions() {
     assert_eq!(review["version"], "1.0.0");
     assert_eq!(review["audience"], "Everyone");
     assert_eq!(review["installedBase"], 1);
-    assert_eq!(review["mcpServers"][0]["remote"], true);
+    assert_eq!(review["mcpServers"][0]["transport"], "streamable-http");
 
     // Reject without note -> 422.
     let req = Request::builder()

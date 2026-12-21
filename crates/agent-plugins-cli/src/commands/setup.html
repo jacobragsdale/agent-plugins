@@ -184,7 +184,7 @@ async function load(rescan=false){
       const action={install:"Install",uninstall:"Uninstall",configure:"Set up"}[state.action];
       el("title").textContent=action+" "+state.name+"?";
       el("intro").textContent=state.id;
-      for(const risk of state.risks||[]){
+      for(const risk of [...(state.risks||[]),...(state.notes||[])]){
         const item=document.createElement("p");
         item.textContent=risk;
         choices.append(item);
@@ -194,7 +194,7 @@ async function load(rescan=false){
         const note=document.createElement("p");
         note.textContent="These settings are saved on this computer for the server above. They aren’t sent to the marketplace.";
         choices.append(note);
-      }else if(state.action==="configure"){
+      }else if(state.action==="configure" && !(state.notes||[]).length){
         el("message").textContent="All required settings are already saved.";
       }
       for(const [name,description] of fields){

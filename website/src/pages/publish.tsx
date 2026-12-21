@@ -166,7 +166,7 @@ function DirectPublish({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [visibility, setVisibility] = useState<Visibility | "">("");
-  const [auth, setAuth] = useState("negotiate");
+  const [auth, setAuth] = useState("none");
   const file = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const id = pluginId.trim().toLowerCase();
@@ -214,7 +214,7 @@ function DirectPublish({
             helpUrl: value("help") || undefined,
           },
         };
-      } else if (auth !== "none") server["auth"] = auth;
+      }
       source = {
         files: [
           {
@@ -314,10 +314,8 @@ function DirectPublish({
                   <div className="space-y-1.5">
                     <Label htmlFor="auth">Authentication</Label>
                     <NativeSelect id="auth" value={auth} onChange={(e) => setAuth(e.target.value)}>
-                      <NativeSelectOption value="negotiate">Windows SSO</NativeSelectOption>
-                      <NativeSelectOption value="entra">Entra ID</NativeSelectOption>
+                      <NativeSelectOption value="none">OAuth sign-in or none</NativeSelectOption>
                       <NativeSelectOption value="key">Bearer token</NativeSelectOption>
-                      <NativeSelectOption value="none">None</NativeSelectOption>
                     </NativeSelect>
                   </div>
                   {auth === "key" && (

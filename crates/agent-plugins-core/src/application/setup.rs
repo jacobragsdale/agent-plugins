@@ -4,9 +4,8 @@ use super::{items, packages::installed_package, reconcile};
 use crate::{
     adapters,
     agent_profiles::{self, TargetId},
-    choices, executor, fs_retry,
+    choices, executor,
     ledger::InstallationLedger,
-    managed_documents,
     package::PackageOrigin,
     paths::SystemPaths,
     planner,
@@ -14,90 +13,16 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const LEGACY_MARKETPLACE_SERVER_KEY: &str = "agent-plugins-marketplace";
-
-/// True when an `agent-plugins-marketplace` entry actually launches the
-/// retired `mcp-marketplace` subcommand (either via `args` in JSON/TOML or
-/// inside the `command` array for OpenCode).
-fn is_legacy_marketplace_mcp_entry(value: &Value) -> bool {
-    let has_marker = |key: &str| {
-        value
-            .get(key)
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.as_str() == Some("mcp-marketplace"))
-            })
-    };
-    has_marker("args") || has_marker("command")
-}
-
-/// Removes retired `agent-plugins-marketplace` MCP entries from any existing
-/// agent config files for `targets`, leaving missing files and unrelated user
-/// MCP entries untouched.
-pub fn cleanup_legacy_marketplace_mcp(
-    paths: &SystemPaths,
-    targets: &[TargetId],
-) -> Result<usize, String> {
-    let mut seen = BTreeSet::new();
-    let mut cleaned = 0usize;
-    for &id in targets {
-        for (path, format, root) in adapters::adapter(id).legacy_marketplace_mcp_locations(paths) {
-            if !seen.insert((path.clone(), root)) || !path.is_file() {
-                continue;
-            }
-            let original = std::fs::read(&path)
-                .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-            let key = vec![root.to_owned(), LEGACY_MARKETPLACE_SERVER_KEY.to_owned()];
-            let entry = match managed_documents::entry_value(&original, format, &key) {
-                Ok(entry) => entry,
-                Err(error) => {
-                    eprintln!(
-                        "Skipped legacy marketplace MCP cleanup for {}: {error}",
-                        path.display()
-                    );
-                    continue;
-                }
-            };
-            if entry.as_ref().is_some_and(is_legacy_marketplace_mcp_entry) {
-                let updated = managed_documents::remove_entries(&original, format, &[key])?;
-                fs_retry::replace_file(&path, &updated)
-                    .map_err(|error| format!("Could not update {}: {error}", path.display()))?;
-                cleaned += 1;
-            }
-        }
-    }
-    Ok(cleaned)
-}
-
 pub fn setup_report(paths: &SystemPaths, ledger: &InstallationLedger) -> Option<Value> {
     let selected = agent_profiles::setup_selection(paths).ok().flatten()?;
     let mut repair = Vec::new();
     for &id in &selected {
         let adapter = adapters::adapter(id);
-        let has_stale_mcp = adapter
-            .legacy_marketplace_mcp_locations(paths)
-            .into_iter()
-            .any(|(path, format, root)| {
-                if !path.is_file() {
-                    return false;
-                }
-                let key = [root.to_owned(), LEGACY_MARKETPLACE_SERVER_KEY.to_owned()];
-                std::fs::read(&path)
-                    .ok()
-                    .and_then(|raw| {
-                        managed_documents::entry_value(&raw, format, &key)
-                            .ok()
-                            .flatten()
-                    })
-                    .is_some_and(|v| is_legacy_marketplace_mcp_entry(&v))
-            });
         let missing_bundled_skills = adapter.skill_root(paths).is_some_and(|root| {
             !root.join("agent-plugins").join("SKILL.md").is_file()
                 || !root.join("publish").join("SKILL.md").is_file()
         });
-        if has_stale_mcp || missing_bundled_skills {
+        if missing_bundled_skills {
             repair.push(id.as_str());
         }
     }
@@ -211,7 +136,7 @@ pub fn connector_preview(paths: &SystemPaths, id: &str) -> Result<(String, Vec<S
         .filter_map(|c| {
             c.mcp_server
                 .as_ref()
-                .map(|s| planner::risk_detail(&c.effective_name, s))
+                .map(|s| planner::risk_detail(&c.effective_name, &s.url, &s.headers))
         })
         .collect::<Vec<_>>();
     if risks.is_empty() {
@@ -293,118 +218,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn cleanup_legacy_marketplace_mcp_strips_only_mcp_marketplace_entries() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let paths = crate::state::tests::test_paths(root.path());
-
-        // Cursor JSON: legacy entry + unrelated user server.
-        let cursor_mcp = paths.home.join(".cursor/mcp.json");
-        fs::create_dir_all(cursor_mcp.parent().unwrap()).unwrap();
-        fs::write(
-            &cursor_mcp,
-            r#"{
-  "mcpServers": {
-    "agent-plugins-marketplace": {
-      "command": "/usr/local/bin/agent-plugins",
-      "args": ["mcp-marketplace"],
-      "type": "stdio"
-    },
-    "my-server": {
-      "command": "node",
-      "args": ["server.js"]
-    }
-  }
-}
-"#,
-        )
-        .unwrap();
-
-        // OpenCode JSONC: command array contains "mcp-marketplace", plus a comment.
-        let opencode = paths.home.join(".config/opencode/opencode.jsonc");
-        fs::create_dir_all(opencode.parent().unwrap()).unwrap();
-        fs::write(
-            &opencode,
-            r#"{
-  // keep comment
-  "mcp": {
-    "agent-plugins-marketplace": {
-      "type": "local",
-      "command": ["/opt/agent-plugins", "mcp-marketplace"],
-      "enabled": true
-    },
-    "custom": {
-      "type": "local",
-      "command": ["python", "srv.py"]
-    }
-  }
-}
-"#,
-        )
-        .unwrap();
-
-        // Codex TOML: legacy entry + unrelated server.
-        let codex = paths.home.join(".codex/config.toml");
-        fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        fs::write(
-            &codex,
-            r#"model = "o3"
-
-[mcp_servers.agent-plugins-marketplace]
-command = "agent-plugins"
-args = ["mcp-marketplace"]
-
-[mcp_servers.keep]
-command = "node"
-args = ["keep.js"]
-"#,
-        )
-        .unwrap();
-
-        // Claude Code JSON: custom user server that happens to share the key name
-        // but does NOT run mcp-marketplace — must stay untouched.
-        let claude = paths.home.join(".claude.json");
-        fs::write(
-            &claude,
-            r#"{"mcpServers":{"agent-plugins-marketplace":{"command":"node","args":["other.js"]}}}"#,
-        )
-        .unwrap();
-
-        let cleaned = cleanup_legacy_marketplace_mcp(&paths, &TargetId::ALL).expect("cleanup");
-        assert_eq!(cleaned, 3);
-
-        // Missing files were not created.
-        assert!(!paths.home.join(".copilot/mcp-config.json").exists());
-        assert!(!paths.home.join(".grok/config.toml").exists());
-
-        // Cursor stripped legacy entry, kept my-server.
-        let cursor_val: Value =
-            serde_json::from_str(&fs::read_to_string(&cursor_mcp).unwrap()).unwrap();
-        assert!(cursor_val["mcpServers"]["agent-plugins-marketplace"].is_null());
-        assert_eq!(cursor_val["mcpServers"]["my-server"]["command"], "node");
-
-        // OpenCode kept comment and custom server.
-        let opencode_text = fs::read_to_string(&opencode).unwrap();
-        assert!(opencode_text.contains("// keep comment"));
-        assert!(!opencode_text.contains("agent-plugins-marketplace"));
-        assert!(opencode_text.contains("\"custom\""));
-
-        // Codex stripped legacy table, kept model and keep table.
-        let codex_text = fs::read_to_string(&codex).unwrap();
-        assert!(!codex_text.contains("agent-plugins-marketplace"));
-        assert!(codex_text.contains("model = \"o3\""));
-        assert!(codex_text.contains("[mcp_servers.keep]"));
-
-        // Unrelated entry under same key name in Claude Code stays untouched.
-        let claude_val: Value =
-            serde_json::from_str(&fs::read_to_string(&claude).unwrap()).unwrap();
-        assert_eq!(
-            claude_val["mcpServers"]["agent-plugins-marketplace"]["command"],
-            "node"
-        );
-    }
-
-    #[test]
-    fn setup_report_flags_stale_mcp_or_missing_bundled_skills() {
+    fn setup_report_flags_missing_bundled_skills() {
         let root = tempfile::tempdir().expect("tempdir");
         let paths = crate::state::tests::test_paths(root.path());
         let ledger = InstallationLedger::default();
@@ -424,25 +238,6 @@ args = ["keep.js"]
         // Add publish skill -> Cursor is now healthy.
         fs::create_dir_all(skills.join("publish")).unwrap();
         fs::write(skills.join("publish/SKILL.md"), "pub").unwrap();
-        let report = setup_report(&paths, &ledger).expect("report");
-        assert_eq!(report["repair"], json!([]));
-
-        // A stale MCP entry also requires repair.
-        let cursor_cfg = paths.home.join(".cursor/mcp.json");
-        fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
-        fs::write(
-            &cursor_cfg,
-            r#"{"mcpServers":{"agent-plugins-marketplace":{"command":"agent-plugins","args":["mcp-marketplace"]}}}"#,
-        )
-        .unwrap();
-        let report = setup_report(&paths, &ledger).expect("report");
-        assert_eq!(report["repair"], json!(["cursor"]));
-
-        // Cleanup removes it -> repair is empty again.
-        assert_eq!(
-            cleanup_legacy_marketplace_mcp(&paths, &TargetId::ALL).unwrap(),
-            1
-        );
         let report = setup_report(&paths, &ledger).expect("report");
         assert_eq!(report["repair"], json!([]));
     }

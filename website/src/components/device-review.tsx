@@ -51,6 +51,7 @@ type Preview = Pick<Target, "action" | "kind" | "id" | "device"> & {
   count?: number;
   selected?: string[];
   risks?: string[];
+  notes?: string[];
   required?: Record<string, string>;
 };
 // Only the helper knows which settings are already saved on this computer.
@@ -156,11 +157,13 @@ export function useReview(device: ConnectedDevice | null) {
           continue;
         }
         for (const server of item.mcpServers ?? []) {
-          // Match connector_from_facts. Local commands may have extra arguments
-          // or a working directory, so leave those lines to the helper.
-          if (server.transport !== "stdio" && server.url) {
-            draft.risks.push(`${item.namespace}-${server.name} connects to ${server.url}`);
-          } else pending++;
+          // Match risk_detail in the helper, which shows the same line.
+          const sends = Object.entries(server.headers ?? {})
+            .map(([header, value]) => `${header}: ${value}`)
+            .join(", ");
+          draft.risks.push(
+            `${item.namespace}-${server.name} connects to ${server.url ?? ""}${sends && ` and sends ${sends}`}`,
+          );
           if (target.action === "install") {
             for (const field of server.env ?? [])
               if (field.required) settings.set(field.name, field.description || field.name);
@@ -199,6 +202,7 @@ function sameReview(draft: Preview, live: Preview) {
     Boolean(draft.sharedSkills) === Boolean(live.sharedSkills) &&
     draft.count === live.count &&
     sameSet(draft.risks, live.risks) &&
+    !live.notes?.length &&
     !Object.keys(live.required ?? {}).length
   );
 }
@@ -232,6 +236,7 @@ function isPreview(value: unknown, target: Target): value is Preview {
         Number.isSafeInteger(value.count) &&
         value.count >= 0)) &&
     (!("risks" in value) || strings(value.risks)) &&
+    (!("notes" in value) || strings(value.notes)) &&
     (!("required" in value) ||
       (value.required !== null &&
         typeof value.required === "object" &&
@@ -655,6 +660,11 @@ export function DeviceReviewProvider({
                       ))}
                     </ul>
                   )}
+                  {preview.notes?.map((note) => (
+                    <p key={note} className="text-xs text-muted-foreground wrap-anywhere">
+                      {note}
+                    </p>
+                  ))}
                   {preview === screen.review.draft && (
                     <ReviewPlaceholders draft={screen.review.draft} />
                   )}
@@ -665,6 +675,7 @@ export function DeviceReviewProvider({
                   )}
                   {preview !== screen.review.draft &&
                     !!screen.review.draft.pendingSettings?.length &&
+                    !preview.notes?.length &&
                     !Object.keys(preview.required ?? {}).length && (
                       <p className="text-muted-foreground">
                         No additional settings are needed on this computer.

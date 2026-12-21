@@ -60,27 +60,30 @@ agent-plugins config decline <ns>/<id> --undo --json
 - Check agent-specific availability (for Cursor, verify in Cursor Settings ->
   Tools & MCP / Skills) rather than assuming a full restart is always required.
 
-## MCP server settings and testing
+## MCP server settings
 
 ```sh
 agent-plugins mcp env <ns>/<id> --json
-agent-plugins mcp test <ns>/<id> --json
 ```
 
+- Every MCP server here is remote, and your agent connects to it directly. If it
+  asks for a sign-in, complete it in the agent (for Cursor: Settings -> Tools &
+  MCP).
 - Never ask the user to paste a token or secret into chat, and never put a
   secret value on a command line.
-- `agent-plugins mcp env set <NAME> --prompt` requires a real interactive
-  terminal and fails when run inside an agent shell. Give the user
-  `agent-plugins mcp env set <NAME> --prompt` to run in their own terminal, or
-  give them the `agent-plugins://configure/<ns>/<id>` link to set variables in
-  the local helper window.
+- On Windows, `agent-plugins mcp env set <NAME> --prompt` saves a variable. It
+  requires a real interactive terminal and fails when run inside an agent shell.
+  Give the user `agent-plugins mcp env set <NAME> --prompt` to run in their own
+  terminal, or the `agent-plugins://configure/<ns>/<id>` link to set variables
+  in the local helper window. Then reopen the agent.
+- On Linux and WSL nothing is saved: `howToSet` says what to export in the shell
+  profile that starts the agent.
 
 ## Troubleshooting
 
 ```sh
 agent-plugins doctor --json
 agent-plugins whoami --json
-agent-plugins mcp test <ns>/<id> --json
 ```
 
 - Start with `agent-plugins doctor --json` for network, proxy, TLS certificate,
@@ -89,8 +92,8 @@ agent-plugins mcp test <ns>/<id> --json
   suggested fix.
 - Run `agent-plugins whoami --json` to confirm the active marketplace account,
   teams, and publishable namespaces.
-- Run `agent-plugins mcp test <ns>/<id> --json` to diagnose a specific installed
-  MCP server.
+- If one MCP server fails, check its variables with
+  `agent-plugins mcp env <ns>/<id> --json`, then the agent's own MCP status.
 
 ## Authoring and publishing
 

@@ -1,6 +1,6 @@
 use crate::{access::View, AppState, Error, Identity, Result};
 use axum::{extract::State, http::StatusCode, Extension, Json};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -29,14 +29,6 @@ struct Event {
     version: Option<String>,
     to_version: Option<String>,
     from_version: Option<String>,
-    server: Option<String>,
-    tool: Option<String>,
-    app: Option<String>,
-    calls: Option<i32>,
-    errors: Value,
-    p50_ms: Option<i32>,
-    p95_ms: Option<i32>,
-    day: Option<NaiveDate>,
 }
 fn normalize_device(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
@@ -89,39 +81,6 @@ impl Event {
                     "windows-vdi" | "wsl" | "linux-container" | "linux" | "windows"
                 )
             })
-    }
-    async fn usage(&self, db: &mut PgConnection, u: &Identity, today: NaiveDate) -> Result<bool> {
-        let day = self
-            .day
-            .or_else(|| self.occurred_at.map(|d| d.date_naive()));
-        let (Some(day), Some(server), Some(tool), Some(app), Some(calls)) =
-            (day, &self.server, &self.tool, &self.app, self.calls)
-        else {
-            return Ok(false);
-        };
-        if !(today - Duration::days(30)..=today + Duration::days(1)).contains(&day)
-            || !server.contains('/')
-            || !(3..=81).contains(&server.len())
-            || !(1..=128).contains(&tool.len())
-            || !(1..=64).contains(&app.len())
-            || calls < 0
-        {
-            return Ok(false);
-        }
-        let errors = filtered(&self.errors, 32, |k, v| {
-            (1..=32).contains(&k.len())
-                && k.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-                && v.as_i64().is_some_and(|n| n > 0 && n <= i32::MAX.into())
-        });
-        sqlx::query(r#"INSERT INTO "McpUsage" ("Day","Server","Tool","App","Environment","Subject","Calls","ErrorsJson","P50Ms","P95Ms","ReceivedAt")
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
-            ON CONFLICT ("Day","Server","Tool","App","Environment","Subject") DO UPDATE SET
-            "Calls"=$7,"ErrorsJson"=$8,"P50Ms"=$9,"P95Ms"=$10,"ReceivedAt"=now()"#)
-            .bind(day).bind(server).bind(tool).bind(app).bind(self.environment().as_deref().unwrap_or("unknown"))
-            .bind(u.subject()).bind(calls).bind(errors).bind(self.p50_ms.filter(|n|*n>=0)).bind(self.p95_ms.filter(|n|*n>=0))
-            .execute(db).await?;
-        Ok(true)
     }
     async fn heartbeat(self, db: &mut PgConnection, id: i32) -> Result<bool> {
         let env = self.environment();
@@ -198,12 +157,6 @@ pub(super) async fn record(
         };
         let kind = event.kind.take().unwrap_or_default();
         match kind.as_str() {
-            "mcp_usage" => {
-                if !event.usage(&mut tx, &user, now.date_naive()).await? {
-                    problems.push("mcp_usage needs server (ns/pkg), tool, app, calls, and a day in the last 30.".into());
-                }
-                continue;
-            }
             "disconnect" | "heartbeat" | "install" | "update" | "uninstall" => {}
             _ => {
                 problems.push(format!("Unknown event kind {kind}."));
@@ -212,7 +165,7 @@ pub(super) async fn record(
         }
         let Some(id) = user.user_id else {
             problems.push(format!(
-                "{kind} comes from a person's app. A pipeline or token reports mcp_usage only."
+                "{kind} comes from a person's helper, not a pipeline or token."
             ));
             continue;
         };

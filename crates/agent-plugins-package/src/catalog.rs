@@ -272,7 +272,7 @@ fn normalize_component(
                         format!("Could not serialize MCP server {server_name}: {error}")
                     })?),
                     effective_name: format!("{source_id}-{server_name}"),
-                    description: mcp_component_description(&server),
+                    description: format!("HTTP MCP server at {}.", server.url),
                     disable_model_invocation: false,
                     mcp_server: Some(server),
                     tags: Vec::new(),
@@ -469,14 +469,6 @@ fn skill_tags(mapping: &Mapping) -> Vec<String> {
     tags
 }
 
-fn mcp_component_description(server: &McpServer) -> String {
-    match server {
-        McpServer::Stdio { command, .. } => format!("Runs {command}."),
-        McpServer::StreamableHttp { url, .. } => format!("HTTP MCP server at {url}."),
-        McpServer::Sse { url, .. } => format!("SSE MCP server at {url}."),
-    }
-}
-
 pub(crate) fn split_skill_markdown(contents: &str) -> Result<(&str, &str), String> {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let first_end = contents
@@ -640,7 +632,7 @@ mod tests {
         fs::write(
             root.path().join("mcp/database.json"),
             format!(
-                r#"{{"$schema":"{schema}","mcpServers":{{"database":{{"type":"stdio","command":"uvx","args":["db"]}}}}}}"#,
+                r#"{{"$schema":"{schema}","mcpServers":{{"database":{{"type":"streamable-http","url":"https://db.example.com/mcp"}}}}}}"#,
                 schema = crate::mcp::MCP_SCHEMA_V1
             ),
         )
@@ -673,7 +665,10 @@ mod tests {
         assert_eq!(item.components[1].description, "A test skill.");
         assert!(!item.components[1].disable_model_invocation);
         assert_eq!(item.components[2].id, "database");
-        assert_eq!(item.components[2].description, "Runs uvx.");
+        assert_eq!(
+            item.components[2].description,
+            "HTTP MCP server at https://db.example.com/mcp."
+        );
         assert!(!item.components[2].disable_model_invocation);
     }
 
@@ -686,7 +681,7 @@ mod tests {
         fs::write(
             root.path().join("mcp/database.json"),
             format!(
-                r#"{{"$schema":"{schema}","mcpServers":{{"database":{{"type":"stdio","command":"uvx","args":["db"]}}}}}}"#,
+                r#"{{"$schema":"{schema}","mcpServers":{{"database":{{"type":"streamable-http","url":"https://db.example.com/mcp"}}}}}}"#,
                 schema = crate::mcp::MCP_SCHEMA_V1
             ),
         )

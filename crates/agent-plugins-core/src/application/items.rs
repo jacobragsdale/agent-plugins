@@ -663,76 +663,6 @@ pub async fn install_local(
     .await
 }
 
-/// An installed MCP server as `agent-plugins mcp-bridge` runs it.
-#[derive(Clone, Debug)]
-pub struct ResolvedMcpServer {
-    /// `namespace/package`.
-    pub installation_id: String,
-    pub component_id: String,
-    /// The name the agents list it under, `<ns>-<server>`.
-    pub name: String,
-    pub server: crate::mcp::McpServer,
-    /// Every `${NAME}` the server reads, declared in `envMetadata` or not.
-    pub environment: Vec<String>,
-}
-
-/// Resolves `server` (`ns/pkg`, or `ns/pkg/<component>` for a package with
-/// several MCP servers) from the ledger and the installed version's files.
-/// Only a server installed (and so approved) on this computer resolves.
-pub fn resolve_mcp_server(paths: &SystemPaths, server: &str) -> Result<ResolvedMcpServer, String> {
-    let mut parts = server.splitn(3, '/');
-    let (Some(namespace), Some(package_id)) = (parts.next(), parts.next()) else {
-        return Err(format!(
-            "{server} is not an installed server such as data-team/warehouse."
-        ));
-    };
-    let component_id = parts.next();
-    let installation_id = format!("{namespace}/{package_id}");
-    let ledger = crate::executor::read_ledger(paths)?;
-    let record = ledger
-        .items
-        .get(&installation_id)
-        .ok_or_else(|| format!("{installation_id} is not installed."))?;
-    let package = installed_package(paths, record).ok_or_else(|| {
-        format!("The files of {installation_id} are not on this computer; refresh to download them again.")
-    })?;
-    let bound = record
-        .binding_ids
-        .iter()
-        .filter_map(|binding_id| ledger.bindings.get(binding_id))
-        .map(|binding| binding.component_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let candidates = package
-        .item
-        .components
-        .iter()
-        .filter(|component| component.kind == CatalogComponentKind::McpServer)
-        .filter(|component| bound.contains(component.id.as_str()))
-        .filter(|component| component_id.is_none_or(|id| component.id == id))
-        .collect::<Vec<_>>();
-    let component = match candidates.as_slice() {
-        [component] => *component,
-        [] => return Err(format!("{server} has no installed MCP server.")),
-        _ => {
-            return Err(format!(
-            "{installation_id} has several MCP servers; name one, such as {installation_id}/{}.",
-            candidates[0].id
-        ))
-        }
-    };
-    let definition = component
-        .mcp_server
-        .clone()
-        .ok_or_else(|| format!("{server} has no server definition."))?;
-    Ok(ResolvedMcpServer {
-        installation_id,
-        component_id: component.id.clone(),
-        name: component.effective_name.clone(),
-        environment: definition.environment_names().into_iter().collect(),
-        server: definition,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,34 +681,7 @@ mod tests {
         crate::agent_profiles::write(paths, &profiles).expect("profiles");
     }
 
-    const REMOTE: &str = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"query":{"type":"streamable-http","url":"https://warehouse.contoso.internal/mcp","headers":{"X-Region":"${WAREHOUSE_REGION}"},"auth":"negotiate"}}}"#;
-
-    #[test]
-    fn an_installed_mcp_server_resolves_with_its_variables() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = test_paths(root.path());
-        enable(&paths, &[crate::agent_profiles::TargetId::Cursor]);
-        let source = root.path().join("package");
-        crate::package::tests::write_package(
-            &source,
-            "data-team",
-            "warehouse",
-            "sql",
-            Some(REMOTE),
-        );
-        let (id, _) = install_local_at(&paths, &source, None, true, false).expect("install");
-        assert_eq!(id, "data-team/warehouse");
-        let resolved = resolve_mcp_server(&paths, "data-team/warehouse").expect("resolved");
-        assert_eq!(resolved.component_id, "server");
-        assert_eq!(resolved.name, "data-team-query");
-        assert_eq!(resolved.environment, ["WAREHOUSE_REGION"]);
-        assert!(matches!(
-            resolved.server,
-            crate::mcp::McpServer::StreamableHttp { .. } | crate::mcp::McpServer::Sse { .. }
-        ));
-        assert!(resolve_mcp_server(&paths, "data-team/other").is_err());
-        assert!(resolve_mcp_server(&paths, "data-team/warehouse/sql").is_err());
-    }
+    const REMOTE: &str = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"query":{"type":"streamable-http","url":"https://warehouse.contoso.internal/mcp","headers":{"X-Region":"${WAREHOUSE_REGION}"}}}}"#;
 
     #[test]
     fn an_approval_covers_only_the_archive_the_dialog_showed() {

@@ -18,6 +18,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     migration!("20261219000000_EventDevice"),
     migration!("20261220000000_PublishingWorkflow"),
     migration!("20261221000000_DeviceSetup"),
+    migration!("20261222000000_DropMcpUsage"),
 ];
 
 /// Continue EF's history in place, including its transactional data migrations.

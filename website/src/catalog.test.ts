@@ -453,8 +453,6 @@ describe("regression coverage", () => {
         {
           name: "warehouse",
           transport: "streamable-http",
-          remote: true,
-          headerNames: [],
           env: [],
         },
       ],

@@ -14,7 +14,6 @@ use agent_plugins_core::host_identity::{self, HostIdentity, JoinState};
 use agent_plugins_core::install::ItemStatus;
 use agent_plugins_core::locator;
 use agent_plugins_core::marketplace::{self, ApiError, AuthMode, NetworkFailureKind};
-use agent_plugins_core::mcp_bridge::BridgePolicy;
 use agent_plugins_core::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -616,15 +615,9 @@ pub(crate) fn compatibility(
         local_data: scratch.join("local-data"),
         cache: scratch.join("cache"),
     };
-    let mcp_servers = components
-        .iter()
-        .filter(|component| component.kind == CatalogComponentKind::McpServer)
-        .count();
     let context = agent_plugins_core::adapters::PlanningContext {
         paths: &paths,
         source_root,
-        installation_id: "local/check",
-        mcp_servers,
     };
     let mut entries = Vec::new();
     for component in components {
@@ -809,13 +802,10 @@ pub fn doctor(args: &DoctorArgs, session: &Session) -> Result<Report, CliError> 
         .and_then(|parsed| parsed.host_str().map(str::to_string))
         .unwrap_or_else(|| "the marketplace host".to_string());
     let proxy = ProxySnapshot::from_system(marketplace_url);
-    let (bridge_policy, auth_domains_source) = BridgePolicy::from_system_with_source();
     let config_details = json!({
         "marketplaceUrl": marketplace_url,
         "source": url_source,
         "proxy": &proxy,
-        "allowedAuthDomains": &bridge_policy.allowed_auth_domains,
-        "allowedAuthDomainsSource": auth_domains_source,
     });
     let (config_status, config_cause, config_message, config_hint) = match marketplace_url {
         None => (

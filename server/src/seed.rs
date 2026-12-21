@@ -322,7 +322,7 @@ day_count:
     .execute(&state.db)
     .await?;
 
-    // 4. Official Remote MCP Server (Windows SSO).
+    // 4. Official Remote MCP Server (OAuth sign-in).
     publish_files(
         state,
         &admin,
@@ -330,7 +330,7 @@ day_count:
         "jira-remote",
         "2.0.0",
         "Jira & Issue Tracker MCP",
-        "Search tickets, read sprint status, and draft issue updates using your corporate Windows sign-in.",
+        "Search tickets, read sprint status, and draft issue updates after signing in to the tracker.",
         vec!["tickets", "mcp", "official"],
         Visibility::Public,
         vec![(
@@ -340,8 +340,7 @@ day_count:
   "mcpServers": {
     "jira": {
       "type": "streamable-http",
-      "url": "https://jira-mcp.contoso.internal/mcp",
-      "auth": "negotiate"
+      "url": "https://jira-mcp.contoso.internal/mcp"
     }
   }
 }"#,
@@ -368,7 +367,6 @@ day_count:
     "warehouse": {
       "type": "streamable-http",
       "url": "https://warehouse-mcp.contoso.internal/mcp",
-      "auth": "none",
       "headers": {
         "Authorization": "Bearer ${WAREHOUSE_API_KEY}"
       },

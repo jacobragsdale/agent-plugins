@@ -146,15 +146,15 @@ describe("external action tracker & bundle installs", () => {
           name: "jira",
           transport: "streamable-http",
           url: "https://jira-mcp.contoso.internal/mcp",
+          headers: { Authorization: "Bearer ${TOKEN}" },
           env: [{ name: "TOKEN", required: true }],
         },
-        { name: "local", transport: "stdio", env: [] },
       ],
     });
     act(() => screen.getByRole("button", { name: "Install Jira" }).click());
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain(
-      "official-jira connects to https://jira-mcp.contoso.internal/mcp",
+      "official-jira connects to https://jira-mcp.contoso.internal/mcp and sends Authorization: Bearer ${TOKEN}",
     );
     expect(dialog.querySelector("form > div[aria-busy=true]")).toBeTruthy();
     expect(dialog.querySelector("input")).toBeNull();

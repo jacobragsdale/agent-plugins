@@ -15,7 +15,6 @@ import {
   Input,
   Label,
   Num,
-  Pct,
   SearchIcon,
   Skeleton,
   StatCard,
@@ -191,19 +190,20 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">{server.name}</span>
                     <Badge variant="secondary">{server.transport}</Badge>
-                    {server.auth && <Badge variant="outline">auth: {server.auth}</Badge>}
-                    {server.runtime && <Badge variant="ghost">{server.runtime}</Badge>}
                   </div>
                   {server.url && (
                     <p className="mt-1.5 font-mono text-muted-foreground wrap-anywhere">
                       {server.url}
                     </p>
                   )}
-                  {server.command && (
-                    <p className="mt-1.5 font-mono text-muted-foreground wrap-anywhere">
-                      {server.command} {(server.args ?? []).join(" ")}
+                  {Object.entries(server.headers ?? {}).map(([header, value]) => (
+                    <p
+                      key={header}
+                      className="mt-1.5 font-mono text-muted-foreground wrap-anywhere"
+                    >
+                      {header}: {value}
                     </p>
-                  )}
+                  ))}
                   {server.env.length > 0 && (
                     <p className="mt-1.5 text-muted-foreground">
                       Env vars: {server.env.map((e) => e.name).join(", ")}
@@ -707,58 +707,6 @@ export function AdminPage(): ReactElement {
                               </TableCell>
                               <TableCell className="text-right">
                                 <Num value={item.installs} />
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Top MCP servers (30d)</CardTitle>
-                  <CardDescription>Tool calls, error rates, and p95 latency.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {overview.isLoading ? (
-                    <Skeleton className="h-40" />
-                  ) : (overview.data?.topMcpServers.length ?? 0) === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      No MCP server calls recorded in the last 30 days.
-                    </p>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Server</TableHead>
-                          <TableHead className="text-right">Calls (30d)</TableHead>
-                          <TableHead className="text-right">Errors (30d)</TableHead>
-                          <TableHead className="text-right">Error rate</TableHead>
-                          <TableHead className="text-right">p95 latency</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {overview.data?.topMcpServers.map((row) => {
-                          const errorRate = row.calls30d > 0 ? row.errors30d / row.calls30d : 0;
-                          return (
-                            <TableRow key={row.server}>
-                              <TableCell className="font-mono text-xs font-medium">
-                                {row.server}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <Num value={row.calls30d} />
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <Num value={row.errors30d} />
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <Pct value={errorRate} decimals={1} />
-                              </TableCell>
-                              <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                                {row.p95Ms != null ? `${String(Math.round(row.p95Ms))} ms` : "—"}
                               </TableCell>
                             </TableRow>
                           );

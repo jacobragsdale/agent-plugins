@@ -608,26 +608,9 @@ fn validate_passes_the_example_and_fails_a_secret_with_exit_8() {
 }
 
 #[test]
-fn export_writes_a_cowork_plugin_and_a_portable_folder() {
+fn export_writes_a_portable_folder() {
     let sandbox = Sandbox::new();
     let hello = examples().join("hello");
-    let out = sandbox.path().join("out");
-    let cowork = run(&mut sandbox.command(&[
-        "export",
-        "--local",
-        hello.to_str().expect("path"),
-        "--format",
-        "cowork",
-        "--out",
-        out.to_str().expect("path"),
-        "--json",
-    ]));
-    assert_eq!(cowork.code, 0, "{cowork:?}");
-    let zip = cowork.json()["data"]["path"]
-        .as_str()
-        .expect("path")
-        .to_string();
-    assert!(Path::new(&zip).is_file(), "{zip}");
     let portable = sandbox.path().join("portable");
     let folder = run(&mut sandbox.command(&[
         "export",
@@ -922,13 +905,16 @@ fn mcp_env_set_refuses_a_value_on_the_command_line_without_echoing_it() {
     let envelope = assert_error(&prompt, "usage", 2);
     assert!(envelope["error"]["hint"]
         .as_str()
-        .is_some_and(|hint| hint.contains("--from-stdin")));
+        .is_some_and(|hint| hint.contains(if cfg!(windows) {
+            "--from-stdin"
+        } else {
+            "export WAREHOUSE_TOKEN="
+        })));
 }
 
-/// Installs the MCP document, saves its variable from stdin, and checks
-/// that `mcp env` says it is set without printing it. Linux only: the
-/// variable goes to the user env file under the temporary home, where on
-/// Windows and macOS it would go to the real user environment.
+/// `mcp env` says whether a variable is set without printing it, and where
+/// nothing can be saved, `mcp env set` says what to export. Linux only: on
+/// Windows it would save to the real user environment.
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
@@ -949,6 +935,8 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
     let before = run(&mut sandbox.command(&["mcp", "env", "local/warehouse", "--json"]));
     assert_eq!(before.code, 0, "{before:?}");
     assert_eq!(before.json()["data"]["missing"][0], "WAREHOUSE_TOKEN");
+    let how = before.json()["data"]["howToSet"][0].to_string();
+    assert!(how.contains("export WAREHOUSE_TOKEN="), "{how}");
 
     let saved = run_with_stdin(
         &mut sandbox.command(&[
@@ -961,7 +949,10 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
         ]),
         "tok-7f3a9c-secret\n",
     );
-    assert_eq!(saved.code, 0, "{saved:?}");
+    let refused = assert_error(&saved, "usage", 2);
+    assert!(refused["error"]["hint"]
+        .as_str()
+        .is_some_and(|hint| hint.contains("export WAREHOUSE_TOKEN=")));
     assert!(!saved.all().contains("tok-7f3a9c"), "{saved:?}");
 
     for args in [
@@ -969,11 +960,15 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
         vec!["mcp", "env", "local/warehouse"],
         vec!["list", "--json"],
     ] {
-        let run = run(&mut sandbox.command(&args));
+        let run = run(sandbox
+            .command(&args)
+            .env("WAREHOUSE_TOKEN", "tok-7f3a9c-secret"));
         assert_eq!(run.code, 0, "{run:?}");
         assert!(!run.all().contains("tok-7f3a9c"), "{run:?}");
     }
-    let after = run(&mut sandbox.command(&["mcp", "env", "local/warehouse", "--json"]));
+    let after = run(sandbox
+        .command(&["mcp", "env", "local/warehouse", "--json"])
+        .env("WAREHOUSE_TOKEN", "tok-7f3a9c-secret"));
     let variable = &after.json()["data"]["servers"][0]["variables"][0];
     assert_eq!(variable["name"], "WAREHOUSE_TOKEN");
     assert_eq!(variable["isSet"], true);
@@ -986,28 +981,12 @@ fn mcp_env_says_whether_a_variable_is_set_and_never_its_value() {
 }
 
 #[test]
-fn setup_non_interactive_strips_legacy_mcp_and_preserves_unrelated_settings() {
+fn setup_non_interactive_installs_the_bundled_skills_and_leaves_settings_alone() {
     let sandbox = Sandbox::new();
-    let claude_json = sandbox.path().join("qa").join("home").join(".claude.json");
+    let claude_json = sandbox.path().join("qa/home/.claude.json");
     std::fs::create_dir_all(claude_json.parent().expect("qa home")).expect("create qa home");
-    std::fs::write(
-        &claude_json,
-        r#"{
-  "model": "keep",
-  "mcpServers": {
-    "agent-plugins-marketplace": {
-      "command": "/usr/local/bin/agent-plugins",
-      "args": ["mcp-marketplace"],
-      "type": "stdio"
-    },
-    "custom-server": {
-      "command": "node",
-      "args": ["custom.js"]
-    }
-  }
-}"#,
-    )
-    .expect("seed claude.json");
+    let before = r#"{"model":"keep","mcpServers":{"custom-server":{"command":"node"}}}"#;
+    std::fs::write(&claude_json, before).expect("seed claude.json");
     let result = run(&mut sandbox.command(&[
         "setup",
         "--non-interactive",
@@ -1016,16 +995,10 @@ fn setup_non_interactive_strips_legacy_mcp_and_preserves_unrelated_settings() {
         "--json",
     ]));
     assert_eq!(result.code, 0, "{result:?}");
-    let contents = std::fs::read_to_string(&claude_json).expect("read claude.json");
-    let settings: serde_json::Value = serde_json::from_str(&contents).expect("valid settings");
-    assert_eq!(settings["model"], "keep");
-    assert!(
-        settings["mcpServers"]["agent-plugins-marketplace"].is_null(),
-        "legacy mcp-marketplace entry should be stripped: {contents}"
+    assert_eq!(
+        std::fs::read_to_string(&claude_json).expect("read claude.json"),
+        before
     );
-    assert_eq!(settings["mcpServers"]["custom-server"]["command"], "node");
-
-    // Both bundled skills are installed for Claude Code under ~/.claude/skills/.
     let claude_skills = sandbox.path().join("qa/home/.claude/skills");
     assert!(claude_skills.join("agent-plugins/SKILL.md").is_file());
     assert!(claude_skills.join("publish/SKILL.md").is_file());

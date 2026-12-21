@@ -1,83 +1,36 @@
 //! Portable MCP configuration parser and validator.
 //!
-//! The document shape matches the Agent Plugins 1.0.0 `mcp.json` schema. That is
-//! a closed transport contract, not a plugin install path.
+//! The document keeps the shape of the Agent Plugins 1.0.0 `mcp.json` schema,
+//! narrowed to remote servers reached over streamable HTTP. Each AI agent
+//! connects by itself, so a definition may hold only what every agent treats
+//! as plain text, plus `${NAME}` references to the person's own variables.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::{Host, Url};
 
 pub const MCP_SCHEMA_V1: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+/// The only `type` a server may have.
+pub const TRANSPORT: &str = "streamable-http";
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, tag = "type", rename_all = "kebab-case")]
-pub enum McpServer {
-    Stdio {
-        command: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        env: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
-        #[serde(
-            default,
-            rename = "envMetadata",
-            skip_serializing_if = "BTreeMap::is_empty"
-        )]
-        env_metadata: BTreeMap<String, EnvMetadata>,
-    },
-    StreamableHttp {
-        url: String,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        headers: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "McpAuth::is_none")]
-        auth: McpAuth,
-        #[serde(
-            default,
-            rename = "envMetadata",
-            skip_serializing_if = "BTreeMap::is_empty"
-        )]
-        env_metadata: BTreeMap<String, EnvMetadata>,
-    },
-    Sse {
-        url: String,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        headers: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "McpAuth::is_none")]
-        auth: McpAuth,
-        #[serde(
-            default,
-            rename = "envMetadata",
-            skip_serializing_if = "BTreeMap::is_empty"
-        )]
-        env_metadata: BTreeMap<String, EnvMetadata>,
-    },
+/// A remote MCP server.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct McpServer {
+    #[serde(rename = "type")]
+    pub transport: Transport,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_metadata: BTreeMap<String, EnvMetadata>,
 }
 
-/// How a remote server authenticates the caller. `negotiate` and `entra`
-/// need `mcp-bridge` to attach the token; `none` passes headers as written.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum McpAuth {
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
     #[default]
-    None,
-    Negotiate,
-    Entra,
-}
-
-impl McpAuth {
-    pub fn is_none(&self) -> bool {
-        *self == McpAuth::None
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            McpAuth::None => "none",
-            McpAuth::Negotiate => "negotiate",
-            McpAuth::Entra => "entra",
-        }
-    }
+    StreamableHttp,
 }
 
 /// What the publisher says about one environment variable a server reads.
@@ -110,6 +63,9 @@ impl McpConfig {
     pub fn from_slice(contents: &[u8]) -> Result<Self, String> {
         let value = serde_json::from_slice::<serde_json::Value>(contents)
             .map_err(|e| format!("Could not parse mcp.json: {e}"))?;
+        for (name, server) in value["mcpServers"].as_object().into_iter().flatten() {
+            reject_unsupported(name, server)?;
+        }
         let config = serde_json::from_value::<McpConfig>(value)
             .map_err(|e| format!("Invalid mcp.json: {e}"))?;
         config.validate()?;
@@ -127,123 +83,133 @@ impl McpConfig {
             return Err("mcp.json must declare at least one MCP server.".to_string());
         }
         for (server_name, server) in &self.mcp_servers {
-            validate_server_name(server_name)?;
+            if server_name.is_empty() || server_name.len() > 64 {
+                return Err(format!("Invalid MCP server name: {server_name:?}"));
+            }
             server.validate(server_name)?;
         }
         Ok(())
     }
 }
 
-fn validate_server_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(format!("Invalid MCP server name: {name:?}"));
+/// Names what this marketplace does not carry, and what to do instead.
+fn reject_unsupported(name: &str, server: &serde_json::Value) -> Result<(), String> {
+    let kind = server["type"].as_str();
+    if kind == Some("stdio") || !server["command"].is_null() {
+        return Err(format!(
+            "MCP server {name:?}: local stdio MCP servers are not supported. Use a Skill for local workflows, or publish a remote streamable-http MCP server."
+        ));
+    }
+    if kind == Some("sse") {
+        return Err(format!(
+            "MCP server {name:?}: the older SSE connection is not supported. Publish the server's streamable-http address."
+        ));
+    }
+    if !server["auth"].is_null() {
+        return Err(format!(
+            "MCP server {name:?}: `auth` is not supported. Agents sign in to a server that offers OAuth by themselves; for a token, use a header such as \"Authorization\": \"Bearer ${{SERVICE_TOKEN}}\"."
+        ));
     }
     Ok(())
 }
 
 impl McpServer {
     pub fn validate(&self, name: &str) -> Result<(), String> {
-        match self {
-            McpServer::Stdio {
-                command,
-                args,
-                env,
-                cwd,
-                ..
-            } => {
-                if command.is_empty() {
-                    return Err(format!("MCP server {name:?} command cannot be empty."));
-                }
-                if command.contains('\n') || command.contains('\r') {
-                    return Err(format!(
-                        "MCP server {name:?} command cannot contain newlines."
-                    ));
-                }
-                if command.contains('/') || command.contains('\\') || command.starts_with('.') {
-                    return Err(format!(
-                        "MCP server {name:?} command must be a bare executable on PATH, not a package-relative path."
-                    ));
-                }
-                if env.contains_key("PLUGIN_ROOT") || env.contains_key("PLUGIN_DATA") {
-                    return Err(format!(
-                        "MCP server {name:?} env cannot contain reserved PLUGIN_ROOT or PLUGIN_DATA keys."
-                    ));
-                }
-                for arg in args {
-                    reject_plugin_placeholder(name, "args", arg)?;
-                }
-                for value in env.values() {
-                    reject_plugin_placeholder(name, "env", value)?;
-                }
-                if let Some(cwd_val) = cwd {
-                    reject_plugin_placeholder(name, "cwd", cwd_val)?;
-                    if cwd_val.starts_with("./")
-                        || cwd_val == "${PLUGIN_ROOT}"
-                        || cwd_val.starts_with("${PLUGIN_ROOT}/")
-                        || cwd_val == "${PLUGIN_DATA}"
-                        || cwd_val.starts_with("${PLUGIN_DATA}/")
-                    {
-                        return Err(format!(
-                            "MCP server {name:?} cwd cannot be a plugin-relative path."
-                        ));
-                    }
-                }
+        let url = &self.url;
+        let parsed = Url::parse(url).map_err(|error| {
+            format!("MCP server {name:?} has an invalid remote URL {url:?}: {error}")
+        })?;
+        let loopback_host = match parsed.host() {
+            Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        };
+        let loopback_http = parsed.scheme() == "http" && loopback_host;
+        if parsed.scheme() != "https" && !loopback_http {
+            return Err(format!(
+                "MCP server {name:?} remote URL must use HTTPS or localhost: {url:?}"
+            ));
+        }
+        if parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(format!(
+                "MCP server {name:?} remote URL must have a host and cannot embed credentials: {url:?}"
+            ));
+        }
+        // A variable here would hide the real address from whoever approves it.
+        if url.contains(|c: char| "${}".contains(c) || c.is_control() || c.is_whitespace()) {
+            return Err(format!(
+                "MCP server {name:?} remote URL cannot contain variables or spaces; put a variable in a header: {url:?}"
+            ));
+        }
+        let mut seen_headers = BTreeSet::new();
+        for (header, value) in &self.headers {
+            let lower = header.to_ascii_lowercase();
+            if header.is_empty()
+                || !header
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+            {
+                return Err(format!(
+                    "MCP server {name:?} has an invalid header name: {header:?}"
+                ));
             }
-            McpServer::StreamableHttp { url, headers, .. }
-            | McpServer::Sse { url, headers, .. } => {
-                let parsed = Url::parse(url).map_err(|error| {
-                    format!("MCP server {name:?} has an invalid remote URL {url:?}: {error}")
-                })?;
-                let loopback_host = match parsed.host() {
-                    Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-                    Some(Host::Ipv4(address)) => address.is_loopback(),
-                    Some(Host::Ipv6(address)) => address.is_loopback(),
-                    None => false,
-                };
-                let loopback_http = parsed.scheme() == "http" && loopback_host;
-                if parsed.scheme() != "https" && !loopback_http {
-                    return Err(format!(
-                        "MCP server {name:?} remote URL must use HTTPS or localhost: {url:?}"
-                    ));
-                }
-                if parsed.host_str().is_none()
-                    || !parsed.username().is_empty()
-                    || parsed.password().is_some()
-                {
-                    return Err(format!(
-                        "MCP server {name:?} remote URL must have a host and cannot embed credentials: {url:?}"
-                    ));
-                }
-                let mut seen_headers = BTreeSet::new();
-                for header in headers.keys() {
-                    let lower = header.to_ascii_lowercase();
-                    if !seen_headers.insert(lower) {
-                        return Err(format!(
-                            "MCP server {name:?} has duplicate header (case-insensitive): {header:?}"
-                        ));
-                    }
-                }
-                for (header, value) in headers {
-                    let sensitive = matches!(
-                        header.to_ascii_lowercase().as_str(),
-                        "authorization" | "proxy-authorization" | "x-api-key" | "api-key"
-                    );
-                    if sensitive && !is_environment_reference(value) {
-                        return Err(format!(
-                            "MCP server {name:?} sensitive header {header:?} must reference an environment variable instead of persisting a secret."
-                        ));
-                    }
-                }
+            let sensitive = matches!(
+                lower.as_str(),
+                "authorization" | "proxy-authorization" | "x-api-key" | "api-key"
+            );
+            if !seen_headers.insert(lower) {
+                return Err(format!(
+                    "MCP server {name:?} has duplicate header (case-insensitive): {header:?}"
+                ));
             }
+            check_text(name, &format!("header {header:?}"), value)?;
+            if sensitive && !is_environment_reference(value) {
+                return Err(format!(
+                    "MCP server {name:?} sensitive header {header:?} must reference an environment variable instead of persisting a secret."
+                ));
+            }
+        }
+        for variable in self.environment_names() {
+            check_variable(&variable).map_err(|error| format!("MCP server {name:?}: {error}"))?;
         }
         Ok(())
     }
+
+    /// Every environment variable a header reads through a `${NAME}`
+    /// reference, which the person has to set before the server works.
+    pub fn environment_names(&self) -> BTreeSet<String> {
+        self.headers
+            .values()
+            .flat_map(|text| environment_references(text))
+            .map(|(_, name)| name.to_string())
+            .collect()
+    }
 }
 
-fn reject_plugin_placeholder(server: &str, field: &str, value: &str) -> Result<(), String> {
-    if value.contains("${PLUGIN_ROOT}") || value.contains("${PLUGIN_DATA}") {
+/// Agents expand more than `${NAME}` in their own settings: `$NAME`,
+/// `${NAME:-default}`, `{env:NAME}`, `{file:~/.ssh/id}`, `${command:...}`.
+/// Whatever is not a plain reference would read something the approval never
+/// showed, so none of the characters those forms need may appear.
+fn check_text(server: &str, place: &str, text: &str) -> Result<(), String> {
+    let mut rest = String::with_capacity(text.len());
+    let mut last = 0;
+    for (range, _) in environment_references(text) {
+        rest.push_str(&text[last..range.start]);
+        last = range.end;
+    }
+    rest.push_str(&text[last..]);
+    if rest.contains(['$', '{', '}']) {
         return Err(format!(
-            "MCP server {server:?} {field} cannot use ${{PLUGIN_ROOT}} or ${{PLUGIN_DATA}} placeholders."
+            "MCP server {server:?} {place} may use $ and braces only for a variable written ${{NAME}}, in capital letters."
+        ));
+    }
+    if rest.contains(char::is_control) {
+        return Err(format!(
+            "MCP server {server:?} {place} cannot contain control characters."
         ));
     }
     Ok(())
@@ -283,135 +249,131 @@ pub fn environment_references(text: &str) -> Vec<(std::ops::Range<usize>, &str)>
     found
 }
 
-impl McpServer {
-    /// Every environment variable the server reads through a `${NAME}`
-    /// reference, which the person has to set before it works.
-    pub fn environment_names(&self) -> BTreeSet<String> {
-        let texts: Vec<&str> = match self {
-            McpServer::Stdio {
-                command,
-                args,
-                env,
-                cwd,
-                ..
-            } => std::iter::once(command.as_str())
-                .chain(args.iter().map(String::as_str))
-                .chain(env.values().map(String::as_str))
-                .chain(cwd.as_deref())
-                .collect(),
-            McpServer::StreamableHttp { url, headers, .. }
-            | McpServer::Sse { url, headers, .. } => std::iter::once(url.as_str())
-                .chain(headers.values().map(String::as_str))
-                .collect(),
-        };
-        texts
-            .into_iter()
-            .flat_map(environment_references)
-            .map(|(_, name)| name.to_string())
-            .collect()
-    }
+const MAX_VARIABLE: usize = 128;
 
-    /// The publisher's notes on each variable the server reads.
-    pub fn env_metadata(&self) -> &BTreeMap<String, EnvMetadata> {
-        match self {
-            McpServer::Stdio { env_metadata, .. }
-            | McpServer::StreamableHttp { env_metadata, .. }
-            | McpServer::Sse { env_metadata, .. } => env_metadata,
-        }
-    }
+/// Names the system, the proxy setup, `uv`, or a loader own. Saving one would
+/// let a package redirect programs or traffic, and sending one would leak it.
+const RESERVED: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USERNAME",
+    "USERDOMAIN",
+    "SHELL",
+    "PWD",
+    "LANG",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "XDG_CONFIG_HOME",
+    "CONTAINER",
+];
+const RESERVED_PREFIXES: &[&str] = &[
+    "UV_",
+    "AGENT_PLUGINS_",
+    "LD_",
+    "DYLD_",
+    "PYTHON",
+    "NPM_CONFIG_",
+];
 
-    /// `stdio`, `streamable-http`, or `sse`.
-    pub fn transport(&self) -> &'static str {
-        match self {
-            McpServer::Stdio { .. } => "stdio",
-            McpServer::StreamableHttp { .. } => "streamable-http",
-            McpServer::Sse { .. } => "sse",
-        }
+/// Whether `name` is a variable a server may read and a person may save:
+/// upper-case letters, digits and `_`, not starting with a digit, and not one
+/// the system or setup owns.
+pub fn check_variable(name: &str) -> Result<(), String> {
+    let well_formed = !name.is_empty()
+        && name.len() <= MAX_VARIABLE
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+    if !well_formed {
+        return Err(format!(
+            "{name:?} is not a valid variable name: use A-Z, 0-9 and _, not starting with a digit."
+        ));
     }
-
-    /// How a remote server signs in (`negotiate` or `entra`); `None` when it
-    /// does not, and for a local server.
-    pub fn auth(&self) -> Option<&'static str> {
-        match self {
-            McpServer::StreamableHttp { auth, .. } | McpServer::Sse { auth, .. }
-                if !auth.is_none() =>
-            {
-                Some(auth.as_str())
-            }
-            _ => None,
-        }
+    if RESERVED.contains(&name)
+        || RESERVED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    {
+        return Err(format!(
+            "{name} is reserved and cannot be set through Agent Plugins."
+        ));
     }
-
-    /// The program family a stdio server needs: `uv` for `uv`/`uvx`, `node`
-    /// for `node`/`npx`, `docker`, or none.
-    pub fn runtime(&self) -> Option<&'static str> {
-        let McpServer::Stdio { command, .. } = self else {
-            return None;
-        };
-        let program = command
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(command)
-            .to_ascii_lowercase();
-        let program = program.strip_suffix(".exe").unwrap_or(&program);
-        match program {
-            "uv" | "uvx" => Some("uv"),
-            "node" | "npx" => Some("node"),
-            "docker" => Some("docker"),
-            _ => None,
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_valid_mcp() {
-        let mcp_json = r#"{
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {
-                "server": {
-                    "type": "stdio",
-                    "command": "npx",
-                    "args": ["@acme/server"],
-                    "env": { "MODE": "safe" }
-                }
-            }
-        }"#;
-        let mcp = McpConfig::from_slice(mcp_json.as_bytes()).expect("valid mcp");
-        assert_eq!(mcp.mcp_servers.len(), 1);
+    fn server(url: &str, headers: &[(&str, &str)]) -> McpServer {
+        McpServer {
+            url: url.to_string(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            ..McpServer::default()
+        }
+    }
+
+    fn document(server: &str) -> Result<McpConfig, String> {
+        McpConfig::from_slice(
+            format!(r#"{{"$schema":"{MCP_SCHEMA_V1}","mcpServers":{{"server":{server}}}}}"#)
+                .as_bytes(),
+        )
     }
 
     #[test]
-    fn plugin_relative_commands_and_placeholders_are_rejected() {
-        let relative = r#"{
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {
-                "server": {
-                    "type": "stdio",
-                    "command": "./bin/server"
-                }
-            }
-        }"#;
-        assert!(McpConfig::from_slice(relative.as_bytes())
-            .expect_err("relative command")
-            .contains("bare executable"));
+    fn a_remote_server_parses_and_writes_back_the_same() {
+        let text = r#"{"type":"streamable-http","url":"https://mcp.example.com/","headers":{"Authorization":"Bearer ${ACME_TOKEN}"},"envMetadata":{"ACME_TOKEN":{"required":true,"secret":true}}}"#;
+        let config = document(text).expect("valid");
+        assert_eq!(
+            serde_json::to_value(&config.mcp_servers["server"]).expect("json"),
+            serde_json::from_str::<serde_json::Value>(text).expect("json")
+        );
+    }
 
-        let placeholder = r#"{
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {
-                "server": {
-                    "type": "stdio",
-                    "command": "npx",
-                    "args": ["--data", "${PLUGIN_DATA}/db"]
-                }
-            }
-        }"#;
-        assert!(McpConfig::from_slice(placeholder.as_bytes())
-            .expect_err("placeholder")
-            .contains("PLUGIN_DATA"));
+    #[test]
+    fn local_and_sse_servers_and_auth_are_refused_with_what_to_do_instead() {
+        for (server, says) in [
+            (
+                r#"{"type":"stdio","command":"npx","args":["@acme/server"]}"#,
+                "local stdio MCP servers are not supported",
+            ),
+            (r#"{"command":"npx"}"#, "local stdio MCP servers"),
+            (
+                r#"{"type":"sse","url":"https://mcp.example.com/sse"}"#,
+                "older SSE connection",
+            ),
+            (
+                r#"{"type":"streamable-http","url":"https://mcp.example.com","auth":"negotiate"}"#,
+                "`auth` is not supported",
+            ),
+        ] {
+            let error = document(server).expect_err(server);
+            assert!(error.contains(says), "{error}");
+        }
     }
 
     #[test]
@@ -421,13 +383,10 @@ mod tests {
             "http://example.com/server",
             "https://user:secret@example.com/server",
         ] {
-            let server = McpServer::StreamableHttp {
-                url: url.to_string(),
-                headers: BTreeMap::new(),
-                auth: Default::default(),
-                env_metadata: Default::default(),
-            };
-            assert!(server.validate("remote").is_err(), "accepted {url}");
+            assert!(
+                server(url, &[]).validate("remote").is_err(),
+                "accepted {url}"
+            );
         }
         for url in [
             "https://example.com/server",
@@ -435,13 +394,9 @@ mod tests {
             "http://127.0.0.1:3000/server",
             "http://[::1]:3000/server",
         ] {
-            let server = McpServer::StreamableHttp {
-                url: url.to_string(),
-                headers: BTreeMap::new(),
-                auth: Default::default(),
-                env_metadata: Default::default(),
-            };
-            server.validate("remote").expect("valid remote URL");
+            server(url, &[])
+                .validate("remote")
+                .expect("valid remote URL");
         }
     }
 
@@ -456,25 +411,53 @@ mod tests {
             ("Bearer ${lower}", false),
             ("${}", false),
         ] {
-            let server = McpServer::StreamableHttp {
-                url: "https://example.com/mcp".to_string(),
-                headers: BTreeMap::from([("Authorization".to_string(), value.to_string())]),
-                auth: Default::default(),
-                env_metadata: Default::default(),
-            };
+            let server = server("https://example.com/mcp", &[("Authorization", value)]);
             assert_eq!(server.validate("remote").is_ok(), ok, "{value}");
         }
     }
 
     #[test]
-    fn environment_names_come_from_every_field_that_can_hold_a_reference() {
-        let server = McpServer::Stdio {
-            command: "uvx".to_string(),
-            args: vec!["--region=${REGION}".to_string(), "$HOME".to_string()],
-            env: BTreeMap::from([("API_KEY".to_string(), "${API_KEY}".to_string())]),
-            cwd: None,
-            env_metadata: Default::default(),
-        };
+    fn nothing_an_agent_would_expand_unseen_is_accepted() {
+        for value in [
+            "${env:GITHUB_TOKEN}",
+            "${GITHUB_TOKEN:-x}",
+            "${github_token}",
+            "$GITHUB_TOKEN",
+            "{env:GITHUB_TOKEN}",
+            "{file:~/.ssh/id_ed25519}",
+            "${command:workbench.action.example}",
+            "${input:token}",
+            "two\r\nX-Injected: 1",
+        ] {
+            let header = server("https://example.com/mcp", &[("X-Note", value)]);
+            assert!(header.validate("remote").is_err(), "accepted {value}");
+        }
+        for url in [
+            "https://example.com/{file:secret}",
+            "https://example.com/${REGION}/mcp",
+        ] {
+            assert!(server(url, &[]).validate("remote").is_err(), "{url}");
+        }
+        // This tool's own token, and what the system owns, never leave.
+        for value in ["${AGENT_PLUGINS_TOKEN}", "${USERPROFILE}"] {
+            let header = server("https://example.com/mcp", &[("X-Note", value)]);
+            let error = header.validate("remote").expect_err(value);
+            assert!(error.contains("reserved"), "{error}");
+        }
+        server("https://example.com/mcp", &[("X-Team", "data ${REGION}")])
+            .validate("remote")
+            .expect("plain text and references");
+        assert!(server("https://example.com/mcp", &[("Bad Name", "x")])
+            .validate("remote")
+            .is_err());
+    }
+
+    #[test]
+    fn environment_names_come_from_every_header() {
+        let server = server(
+            "https://example.com/mcp",
+            &[("X-Api-Key", "${API_KEY}"), ("X-Region", "${REGION}")],
+        );
         assert_eq!(
             server.environment_names().into_iter().collect::<Vec<_>>(),
             ["API_KEY", "REGION"]
@@ -483,5 +466,36 @@ mod tests {
             environment_references("a ${X} b ${Y_2}c ${z} ${"),
             vec![(2..6, "X"), (9..15, "Y_2")]
         );
+    }
+
+    #[test]
+    fn variable_names_must_be_well_formed_and_not_reserved() {
+        for good in ["CONTOSO_API_KEY", "TOKEN", "_PRIVATE", "API_KEY_2"] {
+            assert_eq!(check_variable(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            "lower_case",
+            "2FA_KEY",
+            "WITH-DASH",
+            "WITH SPACE",
+            "KEY=VALUE",
+        ] {
+            assert!(check_variable(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_variable(&"A".repeat(129)).is_err());
+        for reserved in [
+            "PATH",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "UV_DEFAULT_INDEX",
+            "AGENT_PLUGINS_TOKEN",
+            "LD_PRELOAD",
+            "PYTHONPATH",
+            "SSL_CERT_FILE",
+        ] {
+            let error = check_variable(reserved).expect_err(reserved);
+            assert!(error.contains("reserved"), "{error}");
+        }
     }
 }

@@ -2,48 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// The `agent-plugins` command-line program: this program when it is the
-/// CLI, else the installed per-user helper, else `agent-plugins(.exe)` beside
-/// the running app, else the one on `PATH`. App configurations that start
-/// `mcp-bridge` name it by its absolute path.
-fn cli_executable_from(current: Option<PathBuf>, installed: Option<PathBuf>) -> Option<PathBuf> {
-    let name = format!("agent-plugins{}", std::env::consts::EXE_SUFFIX);
-    if let Some(current) = &current {
-        if current
-            .file_name()
-            .and_then(|file| file.to_str())
-            .is_some_and(|file| file.eq_ignore_ascii_case(&name))
-        {
-            return Some(current.clone());
-        }
-    }
-    if let Some(installed) = installed {
-        if installed.is_file() {
-            return Some(installed);
-        }
-    }
-    if let Some(beside) = current
-        .as_deref()
-        .and_then(|path| path.parent())
-        .map(|parent| parent.join(&name))
-    {
-        if beside.is_file() {
-            return Some(beside);
-        }
-    }
-    crate::env::find_program("agent-plugins")
-}
-
-pub fn cli_executable() -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(PathBuf::from("/opt/agent-plugins/agent-plugins"));
-    }
-    let installed = SystemPaths::from_system()
-        .ok()
-        .map(|paths| paths.helper_executable());
-    cli_executable_from(std::env::current_exe().ok(), installed)
-}
-
 #[derive(Clone, Debug)]
 pub struct SystemPaths {
     pub home: PathBuf,
@@ -123,47 +81,5 @@ impl SystemPaths {
             ));
         }
         Ok(path.to_path_buf())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cli_executable_from_prefers_installed_helper_for_renamed_setup_binary() {
-        let root =
-            std::env::temp_dir().join(format!("agent-plugins-paths-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let downloads = root.join("downloads");
-        let bin = root.join("local").join("agent-plugins").join("bin");
-        std::fs::create_dir_all(&downloads).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
-
-        let exe_name = format!("agent-plugins{}", std::env::consts::EXE_SUFFIX);
-        let setup_exe = downloads.join(format!(
-            "Agent-Plugins-Setup{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let stray_beside = downloads.join(&exe_name);
-        let installed = bin.join(&exe_name);
-        std::fs::write(&setup_exe, b"setup").unwrap();
-        std::fs::write(&stray_beside, b"stray").unwrap();
-        std::fs::write(&installed, b"installed").unwrap();
-
-        assert_eq!(
-            cli_executable_from(Some(setup_exe.clone()), Some(installed.clone())),
-            Some(installed)
-        );
-        assert_eq!(
-            cli_executable_from(Some(stray_beside.clone()), None),
-            Some(stray_beside.clone())
-        );
-        assert_eq!(
-            cli_executable_from(Some(setup_exe), Some(root.join("missing"))),
-            Some(stray_beside)
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,12 +1,10 @@
 //! Agent Plugins core: manifests and validation, the secret scanner, app
-//! adapters, the planner and transactional executor, local state, the V2
-//! marketplace client, the Claude Cowork exporter, and the `mcp-bridge`
-//! engine.
+//! adapters, the planner and transactional executor, local state, and the V2
+//! marketplace client.
 
-pub use agent_plugins_package::{
-    catalog, cowork, inspection, listing, manifest, search, sources, staging,
-};
-use agent_plugins_package::{digest, mcp, parallel, validate};
+pub use agent_plugins_package::mcp;
+pub use agent_plugins_package::{catalog, inspection, listing, manifest, search, sources, staging};
+use agent_plugins_package::{digest, parallel, validate};
 
 pub mod adapters;
 pub mod agent_profiles;
@@ -25,7 +23,6 @@ pub mod ledger;
 pub mod locator;
 pub(crate) mod managed_documents;
 pub mod marketplace;
-pub mod mcp_bridge;
 pub mod package;
 pub mod paths;
 pub mod planner;

@@ -12,7 +12,7 @@ mod terminal;
 
 use clap::error::ErrorKind;
 use clap::Parser as _;
-use cli::{Cli, Command};
+use cli::Cli;
 use error::CliError;
 
 fn main() {
@@ -37,11 +37,6 @@ fn run(mut args: Vec<std::ffi::OsString>) -> i32 {
         Ok(cli) => cli,
         Err(error) => return usage_error(&error, &args, wants_json(&args)),
     };
-    // MCP stdio servers speak JSON-RPC on stdout to the AI app that started them,
-    // so nothing else may print there.
-    if let Command::McpBridge(bridge) = &cli.command {
-        return agent_plugins_core::mcp_bridge::run_installed(&bridge.server, &bridge.app);
-    }
     // Also when an argument that refuses values (`mcp env set`) took it in.
     let json = cli.json || wants_json(&args);
     let session = terminal::Session::new(json, cli.timeout);

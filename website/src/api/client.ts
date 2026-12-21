@@ -113,12 +113,7 @@ export interface McpServerFact {
   readonly name: string;
   readonly transport: string;
   readonly url?: string | null;
-  readonly command?: string | null;
-  readonly args?: readonly string[];
-  readonly remote: boolean;
-  readonly auth?: string | null;
-  readonly runtime?: string | null;
-  readonly headerNames: readonly string[];
+  readonly headers?: Readonly<Record<string, string>>;
   readonly env: readonly EnvFact[];
 }
 
@@ -260,12 +255,6 @@ export interface AdminOverview {
     readonly qualityTier: string;
     readonly activeUsers: number;
     readonly installs: number;
-  }[];
-  readonly topMcpServers: readonly {
-    readonly server: string;
-    readonly calls30d: number;
-    readonly errors30d: number;
-    readonly p95Ms?: number | null;
   }[];
 }
 

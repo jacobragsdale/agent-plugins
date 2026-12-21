@@ -65,18 +65,6 @@ struct TopPackageStat {
     installs: u64,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-#[serde(rename_all = "camelCase")]
-struct TopMcpServerStat {
-    server: String,
-    #[serde(rename = "calls30d")]
-    calls_30d: i64,
-    #[serde(rename = "errors30d")]
-    errors_30d: i64,
-    #[serde(rename = "p95Ms")]
-    p95_ms: Option<i32>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Overview {
@@ -92,7 +80,6 @@ struct Overview {
     agent_mix: BTreeMap<String, i64>,
     departments: Vec<DepartmentStat>,
     top_packages: Vec<TopPackageStat>,
-    top_mcp_servers: Vec<TopMcpServerStat>,
 }
 
 /// `GET /api/v2/admin/overview`
@@ -207,24 +194,6 @@ async fn overview(
     });
     top_packages.truncate(20);
 
-    let top_mcp_servers: Vec<TopMcpServerStat> = sqlx::query_as(
-        r#"SELECT m."Server" AS server,
-                  COALESCE(SUM(m."Calls"), 0)::bigint AS calls_30d,
-                  COALESCE(SUM((
-                      SELECT COALESCE(SUM(v::bigint), 0)
-                      FROM jsonb_each_text(m."ErrorsJson") AS e(k, v)
-                      WHERE v ~ '^[0-9]+$'
-                  )), 0)::bigint AS errors_30d,
-                  MAX(m."P95Ms") AS p95_ms
-           FROM "McpUsage" m
-           WHERE m."Day" >= CURRENT_DATE - interval '30 days'
-           GROUP BY m."Server"
-           ORDER BY calls_30d DESC, m."Server" ASC
-           LIMIT 20"#,
-    )
-    .fetch_all(&state.db)
-    .await?;
-
     Ok(Json(Overview {
         active_users_7d,
         active_users_30d,
@@ -236,7 +205,6 @@ async fn overview(
         agent_mix,
         departments,
         top_packages,
-        top_mcp_servers,
     }))
 }
 

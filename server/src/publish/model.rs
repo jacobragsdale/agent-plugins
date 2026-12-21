@@ -1,9 +1,11 @@
 pub(crate) use crate::facts::{ordinal_cmp, McpServerFacts, SkillFacts};
 use crate::{Error, Identity, Result};
+use agent_plugins_package::wire;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::OnceLock;
@@ -401,16 +403,19 @@ pub fn approval_text(db_value: &str) -> &'static str {
     }
 }
 
-pub fn trust_tier(servers: &[McpServerFacts], allowed_remote_domains: &[String]) -> Option<String> {
+pub fn trust_tier<S: Borrow<wire::McpServerFacts>>(
+    servers: &[S],
+    allowed_remote_domains: &[String],
+) -> Option<String> {
     if servers.is_empty() {
         return None;
     }
-    if servers.iter().any(|s| !s.is_remote()) {
+    if servers.iter().any(|s| !s.borrow().is_remote()) {
         return Some(TRUST_LOCAL.to_string());
     }
     if servers
         .iter()
-        .all(|s| is_internal_url(s.url.as_deref(), allowed_remote_domains))
+        .all(|s| is_internal_url(s.borrow().url.as_deref(), allowed_remote_domains))
     {
         Some(TRUST_INTERNAL_REMOTE.to_string())
     } else {

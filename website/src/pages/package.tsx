@@ -61,11 +61,6 @@ import {
 } from "#components/setup-banner.tsx";
 import { SkillFileExplorer } from "#components/skill-file-explorer.tsx";
 
-const AUTH_LABELS: Readonly<Record<string, string>> = {
-  entra: "your Microsoft work account",
-  negotiate: "your Windows sign-in",
-};
-
 function buildGitBrowseUrl(
   provenance: Provenance | null | undefined,
   refKind: "commit" | "branch",
@@ -195,9 +190,6 @@ export function PackagePage({
   const readmeBody = detail.readme ? splitFrontmatter(detail.readme).body.trim() : "";
 
   const requirements = detail.mcpServers.flatMap((server) => server.env);
-  const signIns = [
-    ...new Set(detail.mcpServers.map((server) => AUTH_LABELS[server.auth ?? ""]).filter(Boolean)),
-  ];
   const mcpPreviewJson = showSettings
     ? JSON.stringify(
         {
@@ -205,9 +197,9 @@ export function PackagePage({
             detail.mcpServers.map((s) => [
               s.name,
               {
-                auth: s.auth ?? undefined,
                 type: s.transport,
                 url: s.url ?? undefined,
+                headers: s.headers && Object.keys(s.headers).length > 0 ? s.headers : undefined,
               },
             ]),
           ),
@@ -573,16 +565,10 @@ export function PackagePage({
             </section>
           )}
 
-          {(signIns.length > 0 || requirements.length > 0) && (
+          {requirements.length > 0 && (
             <section className="space-y-3 rounded-[16px] border border-edge bg-card p-6 text-sm">
               <h2 className="text-base font-semibold">What you’ll need</h2>
               <ul className="space-y-2 text-muted-foreground">
-                {signIns.map((signIn) => (
-                  <li key={signIn} className="flex items-start gap-2">
-                    <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-                    <span>Sign-in with {signIn}</span>
-                  </li>
-                ))}
                 {requirements.map((field, index) => (
                   <li key={index} className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
                     <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />

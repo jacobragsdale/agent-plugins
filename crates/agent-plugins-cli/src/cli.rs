@@ -70,10 +70,8 @@ pub enum Command {
     Sync,
     /// Local settings: skill invocation, agent targets, and declined packages.
     Config(ConfigArgs),
-    /// MCP server variables and connection tests.
+    /// The variables MCP servers read.
     Mcp(McpArgs),
-    /// Run an installed MCP server for an AI agent over stdio (agents start this).
-    McpBridge(BridgeArgs),
 
     /// Authoring helpers: scaffold starter files, read the offline schema, and inspect taxonomy.
     Author(AuthorArgs),
@@ -193,14 +191,6 @@ pub struct InstallArgs {
     pub exclude_apps: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum ExportFormat {
-    /// skills/<name>/ folders and an mcp.json, for custom agent runtimes.
-    Portable,
-    /// A Claude Cowork plugin zip.
-    Cowork,
-}
-
 #[derive(Debug, Args)]
 pub struct ExportArgs {
     /// <ns>/<package>[@<version>] or <ns>/<bundle>.
@@ -209,11 +199,9 @@ pub struct ExportArgs {
     /// Export a package folder on this computer instead.
     #[arg(long, value_name = "PATH")]
     pub local: Option<PathBuf>,
-    /// The folder to write into (or, for cowork, a .zip file path).
+    /// The folder to write skills/<name>/ and mcp.json into.
     #[arg(long, value_name = "DIR")]
     pub out: PathBuf,
-    #[arg(long, value_enum, default_value_t = ExportFormat::Portable)]
-    pub format: ExportFormat,
 }
 
 #[derive(Debug, Args)]
@@ -299,15 +287,6 @@ pub enum McpCommand {
     /// Which variables a package's MCP servers read and whether each is set (never values).
     #[command(after_help = cli_meta::HELP_MCP_ENV)]
     Env(EnvArgs),
-    /// Start an installed MCP server, list its tools, and stop it.
-    #[command(after_help = cli_meta::HELP_MCP_TEST)]
-    Test {
-        /// <ns>/<package>[/<server>]
-        target: String,
-        /// The AI agent to test as.
-        #[arg(long, default_value = "cursor")]
-        app: String,
-    },
 }
 
 #[derive(Debug, Args)]
@@ -341,16 +320,6 @@ pub enum EnvCommand {
         #[arg(long = "value", hide = true, num_args = 0..=1, allow_hyphen_values = true)]
         rejected_flag: Option<Option<String>>,
     },
-}
-
-#[derive(Debug, Args)]
-pub struct BridgeArgs {
-    /// <ns>/<package>[/<server>]
-    #[arg(long)]
-    pub server: String,
-    /// The AI agent that started it, for usage counts.
-    #[arg(long, default_value = "cursor")]
-    pub app: String,
 }
 
 #[derive(Debug, Args)]

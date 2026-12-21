@@ -1,22 +1,14 @@
-//! Telemetry waiting to be posted (`events_outbox`) and per-day MCP usage
-//! rollups (`mcp_usage`), both in `state.db`.
-//!
-//! Only counts leave the machine: package and server ids, tool names, the
-//! calling app, the environment kind, call and error counts, and latency
-//! percentiles. Never prompts, tool arguments, results, or file paths.
+//! Telemetry waiting to be posted (`events_outbox` in `state.db`): which
+//! packages and agents are here. Never prompts, results, or file paths.
 
 use crate::paths::SystemPaths;
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use rusqlite::Connection;
 use std::sync::Mutex;
 
 /// The server accepts at most this many events in one request.
 const EVENTS_PER_BATCH: usize = 500;
 const OUTBOX_MAX_EVENTS: i64 = 1000;
 const OUTBOX_MAX_AGE_SECONDS: u64 = 7 * 86_400;
-/// Latency samples kept per server, tool, app and day; enough for p95.
-const MAX_LATENCY_SAMPLES: usize = 1000;
 
 fn sql_error(error: rusqlite::Error) -> String {
     format!("The state database refused a telemetry change: {error}")
@@ -87,8 +79,8 @@ fn trim(connection: &Connection, now: u64) -> Result<(), String> {
 /// by two reporters at once.
 static DELIVERING: Mutex<()> = Mutex::new(());
 
-/// Rolls finished days of MCP usage into the outbox, then posts the outbox
-/// oldest first in batches the server accepts. What is not delivered stays.
+/// Posts the outbox oldest first in batches the server accepts. What is not
+/// delivered stays.
 pub(crate) fn deliver(
     paths: &SystemPaths,
     post: impl Fn(&[serde_json::Value]) -> Result<(), String>,
@@ -96,7 +88,6 @@ pub(crate) fn deliver(
     let _guard = DELIVERING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    roll_up(paths, &today())?;
     let pending = {
         let connection = crate::state::connect(paths)?;
         let mut statement = connection
@@ -136,194 +127,6 @@ pub(crate) fn deliver(
         })?;
     }
     result
-}
-
-/// One MCP tool call, or several already counted together, as `mcp-bridge`
-/// reports them.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct McpCall {
-    /// The installed package, `ns/pkg`.
-    server: String,
-    tool: String,
-    /// The AI app that made the call, such as `cursor`.
-    app: String,
-    /// `YYYY-MM-DD` in UTC; today when absent.
-    #[serde(default)]
-    day: Option<String>,
-    #[serde(default = "one")]
-    calls: u64,
-    /// An error kind such as `auth_401`, for a call that failed.
-    #[serde(default)]
-    error: Option<String>,
-    /// Error kinds with their counts, for several calls at once.
-    #[serde(default)]
-    errors: BTreeMap<String, u64>,
-    #[serde(default)]
-    latency_ms: Option<u64>,
-    #[serde(default)]
-    latencies_ms: Vec<u64>,
-}
-
-fn one() -> u64 {
-    1
-}
-
-/// Records MCP tool calls for the daily `mcp_usage` rollups. Each event is
-/// `{ "server": "ns/pkg", "tool": "query", "app": "cursor",
-/// "latencyMs": 120, "error": "auth_401" }` (`error` only for a failed call;
-/// `calls`, `errors` and `latenciesMs` may carry several calls at once, and
-/// `day` defaults to today in UTC). Finished days are appended to the outbox
-/// as `mcp_usage` events and posted with the next report. Events that do not
-/// parse are skipped.
-pub fn record_mcp_usage(events: Vec<serde_json::Value>) -> Result<(), String> {
-    let paths = SystemPaths::from_system()?;
-    record_mcp_usage_at(&paths, events)
-}
-
-pub fn record_mcp_usage_at(
-    paths: &SystemPaths,
-    events: Vec<serde_json::Value>,
-) -> Result<(), String> {
-    let today = today();
-    let calls = events
-        .into_iter()
-        .filter_map(|event| serde_json::from_value::<McpCall>(event).ok())
-        .collect::<Vec<_>>();
-    crate::state::quietly(paths, |transaction| {
-        for call in &calls {
-            add_call(transaction, call, call.day.as_deref().unwrap_or(&today))?;
-        }
-        Ok(())
-    })?;
-    roll_up(paths, &today)
-}
-
-fn add_call(connection: &Connection, call: &McpCall, day: &str) -> Result<(), String> {
-    let key = params![call.server, call.tool, call.app, day];
-    let existing = connection
-        .query_row(
-            "SELECT calls, errors, latencies FROM mcp_usage
-             WHERE server = ?1 AND tool = ?2 AND app = ?3 AND day = ?4",
-            key,
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(sql_error)?;
-    let (mut calls, mut errors, mut latencies) = match existing {
-        Some((calls, errors, latencies)) => (
-            calls as u64,
-            serde_json::from_str::<BTreeMap<String, u64>>(&errors).unwrap_or_default(),
-            serde_json::from_str::<Vec<u64>>(&latencies).unwrap_or_default(),
-        ),
-        None => (0, BTreeMap::new(), Vec::new()),
-    };
-    calls += call.calls;
-    if let Some(error) = &call.error {
-        *errors.entry(error.clone()).or_default() += 1;
-    }
-    for (error, count) in &call.errors {
-        *errors.entry(error.clone()).or_default() += count;
-    }
-    for latency in call.latency_ms.iter().chain(&call.latencies_ms) {
-        if latencies.len() < MAX_LATENCY_SAMPLES {
-            latencies.push(*latency);
-        }
-    }
-    connection
-        .execute(
-            "INSERT INTO mcp_usage (server, tool, app, day, calls, errors, latencies)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(server, tool, app, day) DO UPDATE SET
-               calls = excluded.calls, errors = excluded.errors, latencies = excluded.latencies",
-            params![
-                call.server,
-                call.tool,
-                call.app,
-                day,
-                calls as i64,
-                serde_json::to_string(&errors).unwrap_or_default(),
-                serde_json::to_string(&latencies).unwrap_or_default()
-            ],
-        )
-        .map(|_| ())
-        .map_err(sql_error)
-}
-
-/// Moves every day before `today` from `mcp_usage` into the outbox as one
-/// `mcp_usage` event per server, tool and app.
-fn roll_up(paths: &SystemPaths, today: &str) -> Result<(), String> {
-    crate::state::quietly(paths, |transaction| {
-        let rows = {
-            let mut statement = transaction
-                .prepare(
-                    "SELECT server, tool, app, day, calls, errors, latencies FROM mcp_usage
-                     WHERE day < ?1",
-                )
-                .map_err(sql_error)?;
-            let rows = statement
-                .query_map([today], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })
-                .map_err(sql_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_error)?;
-            rows
-        };
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let now = crate::marketplace::epoch_seconds_now();
-        let environment = crate::env::environment_kind();
-        for (server, tool, app, day, calls, errors, latencies) in rows {
-            let latencies = serde_json::from_str::<Vec<u64>>(&latencies).unwrap_or_default();
-            let pct = |p: f64| {
-                (!latencies.is_empty()).then(|| crate::mcp_bridge::percentile(&latencies, p))
-            };
-            let event = serde_json::json!({
-                "kind": "mcp_usage",
-                "server": server,
-                "tool": tool,
-                "app": app,
-                "environment": environment,
-                "calls": calls,
-                "errors": serde_json::from_str::<serde_json::Value>(&errors)
-                    .unwrap_or_else(|_| serde_json::json!({})),
-                "p50Ms": pct(50.0),
-                "p95Ms": pct(95.0),
-                "day": day,
-                "occurredAt": crate::marketplace::rfc3339_now(),
-                "clientVersion": crate::marketplace::CLIENT_VERSION,
-            });
-            queue_in(transaction, now, &event)?;
-        }
-        transaction
-            .execute("DELETE FROM mcp_usage WHERE day < ?1", [today])
-            .map_err(sql_error)?;
-        trim(transaction, now)
-    })
-}
-
-fn today() -> String {
-    crate::marketplace::rfc3339_now()
-        .split('T')
-        .next()
-        .unwrap_or_default()
-        .to_string()
 }
 
 #[cfg(test)]
@@ -370,59 +173,6 @@ mod tests {
             ["uninstall", "heartbeat"]
         );
         assert_eq!(sent[1]["n"], 2);
-        assert_eq!(queued_count(&paths), 0);
-    }
-
-    #[test]
-    fn finished_days_of_mcp_usage_become_one_rollup_without_arguments() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = crate::state::tests::test_paths(root.path());
-        let call = |latency: u64, error: Option<&str>| {
-            json!({
-                "server": "acme/warehouse", "tool": "query", "app": "cursor",
-                "day": "2026-01-02", "latencyMs": latency, "error": error,
-                "arguments": {"sql": "select secret"}
-            })
-        };
-        record_mcp_usage_at(
-            &paths,
-            vec![
-                call(100, None),
-                call(200, None),
-                call(900, Some("auth_401")),
-                json!({"not": "a call"}),
-            ],
-        )
-        .expect("record");
-        let sent = std::cell::RefCell::new(Vec::new());
-        deliver(&paths, |events| {
-            sent.borrow_mut().extend(events.iter().cloned());
-            Ok(())
-        })
-        .expect("delivered");
-        let sent = sent.into_inner();
-        assert_eq!(sent.len(), 1);
-        let rollup = &sent[0];
-        assert_eq!(rollup["kind"], "mcp_usage");
-        assert_eq!(rollup["server"], "acme/warehouse");
-        assert_eq!(rollup["calls"], 3);
-        assert_eq!(rollup["errors"]["auth_401"], 1);
-        assert_eq!(rollup["p50Ms"], 200);
-        assert_eq!(rollup["p95Ms"], 900);
-        assert_eq!(rollup["day"], "2026-01-02");
-        assert!(rollup["environment"].is_string());
-        assert!(!rollup.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn today_stays_open_until_it_is_over() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = crate::state::tests::test_paths(root.path());
-        record_mcp_usage_at(
-            &paths,
-            vec![json!({"server": "acme/w", "tool": "q", "app": "cursor"})],
-        )
-        .expect("record");
         assert_eq!(queued_count(&paths), 0);
     }
 }

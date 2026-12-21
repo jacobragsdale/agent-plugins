@@ -5,7 +5,7 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 ## Parts
 
 - **Web portal (`website/`)** — Browse and search plugins, manage connected devices and installed plugins (**My setup**), publish packages, manage teams and access rules, and review external MCP servers.
-- **Local helper & CLI (`agent-plugins`)** — Single signed Rust binary. Runs one-time setup, handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, proxies remote MCP servers with corporate auth (`mcp-bridge`), and provides a JSON CLI for people, agents, CI, and containers.
+- **Local helper & CLI (`agent-plugins`)** — Single signed Rust binary. Runs one-time setup, handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, adds approved remote MCP servers to each agent's own settings, and provides a JSON CLI for people, agents, CI, and containers.
 - **Marketplace server (`server/`)** — Single Rust container serving the V2 API, static portal, JSON schemas, and client downloads, backed by PostgreSQL 16 and an archive store: Azure Blob Storage, Artifact Keeper, or local disk for development.
 
 ## How it works
@@ -18,7 +18,7 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 
 ### Supported AI agents
 
-| Tier | Agent | Skills | MCP servers (`mcp-bridge`) |
+| Tier | Agent | Skills | Remote MCP servers |
 | --- | --- | --- | --- |
 | 1 | Cursor | `~/.agents/skills` | `~/.cursor/mcp.json` |
 | 1 | Grok Build | `~/.agents/skills` | `~/.grok/config.toml` |
@@ -37,8 +37,8 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 ## Guardrails
 
 - **Identity & RBAC**: Windows Kerberos/Entra SSO for people; OIDC or hashed scoped team tokens (`ap_pub_*`, `ap_read_*`) for CI and containers. Teams (`Owner`, `Publisher`, `Member`) and AD/Entra group bindings control visibility and publishing.
-- **Shared validation**: CLI and server run the same Rust validator (`agent-plugins-package`), refusing secrets, compiled binaries, and local `stdio` MCP servers.
-- **MCP review & auth**: Remote `streamable-http` servers on `Mcp__AllowedRemoteDomains` are `internal-remote`; others require admin approval per launch spec. `mcp-bridge` sends Negotiate/Entra tokens only to HTTPS hosts in `HKLM\Software\Policies\AgentPlugins\AllowedAuthDomains` and never writes secrets into agent config files.
+- **Shared validation**: CLI and server run the same Rust validator (`agent-plugins-package`), refusing secrets, compiled binaries, and any MCP server that is not remote `streamable-http`.
+- **MCP review & auth**: Servers on `Mcp__AllowedRemoteDomains` are `internal-remote`; others require admin approval. Each agent connects and signs in to a server by itself (OAuth, or a header such as `Bearer ${SERVICE_TOKEN}`), so secrets stay in the person's environment and never go into agent config files. `${NAME}` is the only expansion a definition may use.
 - **Lifecycle controls**: Revoke removes a package from every machine on next sync; yank withdraws a version; Git-managed packages refuse direct portal edits until detached.
 
 ## Run locally

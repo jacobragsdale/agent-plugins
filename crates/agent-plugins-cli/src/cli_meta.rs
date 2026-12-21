@@ -14,7 +14,6 @@ Tasks:
     agent-plugins show <ns>/<id> --json
     agent-plugins list --json
     agent-plugins doctor --json
-    agent-plugins mcp test <ns>/<id> --json
   Check locally (offline):
     agent-plugins validate <path> --audience shared --json
     agent-plugins discovery test <path> --json
@@ -34,8 +33,7 @@ Tasks:
 
 Command groups:
   Setup & discovery: setup, whoami, search, show, list, agents, doctor, discovery
-  Install & runtime: install, update, uninstall, sync, export, config, mcp, mcp-bridge,
-    handle-link
+  Install & runtime: install, update, uninstall, sync, export, config, mcp, handle-link
   Authoring & CI: author, validate, publish, publish-repo, publish-status
 
 --json prints one envelope on stdout: {\"ok\":true,\"data\":...} or
@@ -92,7 +90,7 @@ Example:
 
 pub const HELP_EXPORT: &str = "\
 Effect: local-write (reads marketplace unless --local; writes files to --out).
-Returns: format, path, skills[], mcpServers[], packages[].
+Returns: path, name, skills[], mcpServers[], packages[].
 Example:
   agent-plugins export official/sql-migration-review --out ./exported --json";
 
@@ -134,21 +132,15 @@ Example:
 
 pub const HELP_MCP_ENV: &str = "\
 Effect: local-only (lists env var names and whether set; never prints secret values).
-Returns: id, servers[].{name,component,variables[].{name,isSet,required,secret,description,helpUrl}}, missing[].
+Returns: id, servers[].{name,component,variables[].{name,isSet,required,secret,description,helpUrl}}, missing[], howToSet[].
 Example:
   agent-plugins mcp env official/warehouse --json";
 
 pub const HELP_MCP_ENV_SET: &str = "\
-Effect: local-write (stores secret in user profile via --prompt or --from-stdin).
+Effect: local-write on Windows (stores the secret in the user environment via --prompt or --from-stdin). Elsewhere it saves nothing and says what to export.
 Returns: name, isSet.
 Example:
   agent-plugins mcp env set WAREHOUSE_TOKEN --prompt";
-
-pub const HELP_MCP_TEST: &str = "\
-Effect: local-only (starts installed MCP server, lists tools, and stops it).
-Returns: ok, transport, httpStatus, errorKind, missingEnv[], serverName, toolCount, message.
-Example:
-  agent-plugins mcp test official/warehouse --json";
 
 pub const HELP_VALIDATE: &str = "\
 Effect: local-only — never uploads files or contacts the marketplace.
@@ -199,7 +191,7 @@ Example:
   agent-plugins publish-status 00000000-0000-0000-0000-000000000000 --json";
 
 pub const HELP_SETUP: &str = "\
-Effect: local-write (connects detected AI agents, cleans legacy marketplace MCP entries, and installs the bundled agent-plugins and publish skills).
+Effect: local-write (connects detected AI agents and installs the bundled agent-plugins and publish skills).
 Returns: portalUrl, pendingInstall, synced, connected[], upgraded, kept, warnings[].
 Example:
   agent-plugins setup --non-interactive --apps cursor --json";
@@ -230,7 +222,6 @@ pub const ALL_HELP_EXAMPLES: &[&str] = &[
     "agent-plugins config decline data-team/overnight-triage --undo --json",
     "agent-plugins mcp env official/warehouse --json",
     "agent-plugins mcp env set WAREHOUSE_TOKEN --prompt",
-    "agent-plugins mcp test official/warehouse --json",
     "agent-plugins validate examples/hello --namespace contoso --audience shared --json",
     "agent-plugins validate --repo examples/hello --namespace contoso --audience shared --output report.json --json",
     "agent-plugins author init --kind skill skills/overnight --json",

@@ -4,9 +4,9 @@
 
 | Path | Role |
 | --- | --- |
-| `crates/agent-plugins-package` | Shared manifests, MCP definitions, listing metadata, validation, staging, ranked search, wire types, and Cowork export. Linked by both CLI and server. |
-| `crates/agent-plugins-core` | Target adapters, planner, transactional executor, SQLite ledger, marketplace client, proxy/env helpers, and `mcp-bridge`. |
-| `crates/agent-plugins-cli` | `agent-plugins` binary (CLI, setup wizard, `agent-plugins://` link handler, `mcp-bridge`) and `generate-schema`. |
+| `crates/agent-plugins-package` | Shared manifests, MCP definitions, listing metadata, validation, staging, ranked search, and wire types. Linked by both CLI and server. |
+| `crates/agent-plugins-core` | Target adapters, planner, transactional executor, SQLite ledger, marketplace client, and proxy/env helpers. |
+| `crates/agent-plugins-cli` | `agent-plugins` binary (CLI, setup wizard, `agent-plugins://` link handler) and `generate-schema`. |
 | `server/` | Axum V2 API, Kerberos/LDAP/OIDC/token auth, PostgreSQL migrations (`server/migrations/`), archive storage (`storage.rs`: Azure Blob, Artifact Keeper, disk; `copy-archives` migration), and integration tests. |
 | `website/` | `@basis/ui` + React 19 + TanStack Router/Query web portal (Node 26, pnpm 12, Vite+), embedded into `/app/wwwroot` by `server/Dockerfile`. |
 | `schemas/v2/` | JSON Schemas generated from Rust types (`source-manifest.schema.json`, `discovery.schema.json`). |

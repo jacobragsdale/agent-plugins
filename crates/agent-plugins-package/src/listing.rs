@@ -854,7 +854,6 @@ pub fn normalize_and_validate_mcp_server(
     sidecar: Option<&ServerListingEntry>,
     transport: &str,
     url: Option<&str>,
-    auth: Option<&str>,
     env_vars: &[String],
     audience: AudienceFloor,
     taxonomy: Option<&TaxonomySnapshot>,
@@ -974,18 +973,13 @@ pub fn normalize_and_validate_mcp_server(
     {
         observed_signals.push(format!("host:{host}"));
     }
-    if let Some(a) = auth {
-        observed_signals.push(format!("auth:{a}"));
-    }
     if !env_vars.is_empty() {
         observed_signals.push(format!("env:{}", env_vars.join(",")));
     }
 
     let mut contradictions = Vec::new();
     // Remind reviewers that a read-only declaration cannot constrain a remote MCP endpoint.
-    if norm.declared_side_effects == [SideEffect::Read]
-        && matches!(transport, "streamable-http" | "sse")
-    {
+    if norm.declared_side_effects == [SideEffect::Read] {
         observed_signals.push("remote-endpoint-unconstrained-by-declaration".to_string());
     }
     if norm.declared_side_effects.is_empty() && sidecar.is_some() {
@@ -2241,7 +2235,6 @@ behavior:
             parsed.get("warehouse"),
             "streamable-http",
             Some("https://mcp.contoso.internal/wh"),
-            Some("negotiate"),
             &[],
             AudienceFloor::Personal,
             None,

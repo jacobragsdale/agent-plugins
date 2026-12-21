@@ -708,33 +708,12 @@ pub(crate) fn parse_skills(json: Option<&serde_json::Value>) -> Vec<SkillFacts> 
 }
 
 pub(crate) fn parse_mcp_servers(json: Option<&serde_json::Value>) -> Vec<wire::McpServerFacts> {
-    let Some(value) = json else {
-        return Vec::new();
-    };
-    let mut servers: Vec<wire::McpServerFacts> =
-        serde_json::from_value(value.clone()).unwrap_or_default();
-    for server in &mut servers {
-        server.remote = matches!(server.transport.as_str(), "streamable-http" | "sse");
-    }
-    servers
+    json.and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
 }
 
 pub(crate) fn trust_tier(servers: &[wire::McpServerFacts], config: &Config) -> Option<String> {
-    if servers.is_empty() {
-        return None;
-    }
-    if servers.iter().any(|s| !s.remote) {
-        return Some(crate::publish::model::TRUST_LOCAL.to_string());
-    }
-    let allowed = config.list("Mcp__AllowedRemoteDomains");
-    if servers
-        .iter()
-        .all(|s| crate::publish::model::is_internal_url(s.url.as_deref(), &allowed))
-    {
-        Some(crate::publish::model::TRUST_INTERNAL_REMOTE.to_string())
-    } else {
-        Some(crate::publish::model::TRUST_EXTERNAL_REMOTE.to_string())
-    }
+    crate::publish::model::trust_tier(servers, &config.list("Mcp__AllowedRemoteDomains"))
 }
 
 pub(crate) fn lane(ns: &str, publisher: Option<&PublisherInfo>) -> &'static str {

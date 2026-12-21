@@ -73,17 +73,17 @@ pub struct ConnectorState {
     pub component_id: String,
     /// The name the AI apps list it under.
     pub name: String,
-    /// `stdio`, `streamable-http` or `sse`.
+    /// Always `streamable-http`.
     pub transport: String,
     /// The address of a remote server.
     pub url: Option<String>,
-    /// The program a local server starts.
-    pub command: Option<String>,
     /// Short plain-language summary of what this connector reaches.
     pub summary: String,
+    /// The whole definition in one line, as an approval shows it.
+    pub detail: String,
     /// Environment variables it reads. Only whether each is set, never its value.
     pub environment: Vec<EnvVarState>,
-    /// `local`, `internal-remote` or `external-remote`.
+    /// `internal-remote` or `external-remote`.
     pub trust_tier: String,
 }
 

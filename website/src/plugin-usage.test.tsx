@@ -43,8 +43,6 @@ describe("skillCommands", () => {
           {
             name: "jira",
             transport: "streamable-http",
-            remote: true,
-            headerNames: [],
             env: [],
           },
         ],
@@ -64,8 +62,6 @@ describe("skillCommands", () => {
           {
             name: "ops",
             transport: "streamable-http",
-            remote: true,
-            headerNames: [],
             env: [],
           },
         ],
@@ -124,8 +120,6 @@ describe("PluginUsage", () => {
       {
         name: "jira",
         transport: "streamable-http",
-        remote: true,
-        headerNames: [],
         env: [],
       },
     ],

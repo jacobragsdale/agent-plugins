@@ -16,8 +16,6 @@
 //!   profiles, package choices, invocation overrides, sync health, skipped
 //!   agents).
 //! - `events_outbox(id, body JSON)`: telemetry waiting to be posted.
-//! - `mcp_usage(server, tool, app, day, calls, errors, latencies)`: per-day
-//!   MCP call rollups that have not been queued yet.
 //!
 //! Every write is one transaction. Mutations of installations and settings
 //! bump `meta.revision`, which the desktop app polls to know when to reload.
@@ -61,16 +59,6 @@ CREATE TABLE IF NOT EXISTS resources (
 );
 CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events_outbox (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS mcp_usage (
-    server TEXT NOT NULL,
-    tool TEXT NOT NULL,
-    app TEXT NOT NULL,
-    day TEXT NOT NULL,
-    calls INTEGER NOT NULL,
-    errors TEXT NOT NULL,
-    latencies TEXT NOT NULL,
-    PRIMARY KEY (server, tool, app, day)
-);
 ";
 
 /// Where the database lives: `%LOCALAPPDATA%\agent-plugins\state.db` on

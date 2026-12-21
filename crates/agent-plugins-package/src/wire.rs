@@ -1,5 +1,6 @@
 use crate::manifest::Deprecation;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Catalog {
@@ -126,24 +127,27 @@ pub struct ComponentFacts {
     pub dependencies: Vec<String>,
 }
 
-/// What the server read from a package's MCP server, without its values.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// What a package's MCP server definition says, header templates included.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpServerFacts {
     pub name: String,
     pub transport: String,
     pub url: Option<String>,
     pub path: Option<String>,
-    pub remote: bool,
-    pub command: Option<String>,
-    pub args: Vec<String>,
-    pub auth: Option<String>,
-    pub runtime: Option<String>,
-    pub header_names: Vec<String>,
+    pub headers: BTreeMap<String, String>,
     pub env: Vec<EnvFact>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+impl McpServerFacts {
+    /// Versions published before remote-only servers may still list a program
+    /// or an SSE address. No helper installs those.
+    pub fn is_remote(&self) -> bool {
+        self.transport == crate::mcp::TRANSPORT
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EnvFact {
     pub name: String,

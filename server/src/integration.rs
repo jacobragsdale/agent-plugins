@@ -629,7 +629,7 @@ async fn search_counts_by_kind_pre_limit_and_private_exclusion() {
                 "McpServersJson", "ManagedByGit", "McpApproval")
            VALUES ($1, '1.0.0', 'official/warehouse-status-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
                    ARRAY['mcpServer'], 'TEST\search-admin', now(), false, ARRAY['warehouse','mcp'],
-                   '[{"name":"status","transport":"streamable-http","url":"https://status.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   '[{"name":"status","transport":"streamable-http","url":"https://status.contoso.internal/mcp","env":[]}]'::jsonb,
                    false, 'Approved')"#,
     )
     .bind(pub_mcp_id)
@@ -655,7 +655,7 @@ async fn search_counts_by_kind_pre_limit_and_private_exclusion() {
                 "McpServersJson", "ManagedByGit", "McpApproval")
            VALUES ($1, '1.0.0', 'data-eng/analytics-warehouse-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
                    ARRAY['mcpServer'], 'TEST\search-member', now(), false, ARRAY['warehouse','analytics'],
-                   '[{"name":"analytics","transport":"streamable-http","url":"https://analytics.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   '[{"name":"analytics","transport":"streamable-http","url":"https://analytics.contoso.internal/mcp","env":[]}]'::jsonb,
                    false, 'Approved')"#,
     )
     .bind(priv_mcp_id)
@@ -900,7 +900,7 @@ async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
                 "McpServersJson", "ManagedByGit", "McpApproval")
            VALUES ($1, '1.0.0', 'mallory-team/secret-mcp/1.0.0.zip', $2, 100, '{}'::jsonb,
                    ARRAY['mcpServer'], 'TEST\mallory', now(), false, ARRAY['mcp'],
-                   '[{"name":"warehouse","transport":"streamable-http","url":"https://wh.contoso.internal/mcp","auth":"none","headerNames":[],"env":[]}]'::jsonb,
+                   '[{"name":"warehouse","transport":"streamable-http","url":"https://wh.contoso.internal/mcp","env":[]}]'::jsonb,
                    false, 'Pending')"#,
     )
     .bind(pending_pkg_id)
@@ -1710,8 +1710,7 @@ async fn findings_regression_rbac_atomic_groups_declines_mixed_and_bindings() {
                 "mcpServers": {
                     "ops-api": {
                         "type": "streamable-http",
-                        "url": "https://ops.contoso.internal/mcp",
-                        "auth": "negotiate"
+                        "url": "https://ops.contoso.internal/mcp"
                     }
                 }
             }"#,

@@ -5,8 +5,9 @@ use super::setup::WizardInput;
 use crate::cli::{HandleLinkArgs, SetupArgs};
 use crate::error::CliError;
 use crate::output::Report;
-use agent_plugins_core::app_state::BulkAction;
+use agent_plugins_core::app_state::{BulkAction, CatalogItemState};
 use agent_plugins_core::application::{self, RuntimeState, Shown};
+use agent_plugins_core::env::user_env;
 use agent_plugins_core::{
     app_state::{BulkFailure, BulkResult},
     ledger::InstallationLedger,
@@ -149,6 +150,32 @@ pub fn run(args: &HandleLinkArgs) -> Result<Report, CliError> {
     super::setup::wizard(0, approval(action, id, None), None)
 }
 
+/// The required variables `item` still needs: those the page asks for and
+/// saves, or, where nothing can be saved, what to export for each.
+fn missing_settings(
+    item: &CatalogItemState,
+) -> (
+    std::collections::BTreeMap<String, Option<String>>,
+    Vec<String>,
+) {
+    let missing = item
+        .connectors
+        .iter()
+        .flat_map(|server| &server.environment)
+        .filter(|var| var.required && !var.is_set);
+    if user_env::CAN_SAVE {
+        let ask = missing
+            .map(|var| (var.name.clone(), var.description.clone()))
+            .collect();
+        (ask, Vec::new())
+    } else {
+        let export = missing
+            .map(|var| user_env::export_hint(&var.name))
+            .collect();
+        (Default::default(), export)
+    }
+}
+
 pub(super) fn approval(
     action: &'static str,
     id: String,
@@ -184,13 +211,8 @@ pub(super) fn approval(
                 if action == "configure" && item.installed_version.is_none() {
                     return Err("Install the plugin on this computer first.".into());
                 }
-                required = item
-                    .connectors
-                    .iter()
-                    .flat_map(|server| &server.environment)
-                    .filter(|var| var.required && !var.is_set)
-                    .map(|var| (var.name.clone(), var.description.clone()))
-                    .collect();
+                let (ask, notes) = missing_settings(item);
+                required = ask;
                 shown.insert(id.clone(), item.digest.clone());
                 reviewed = true;
                 return Ok(json!({
@@ -199,6 +221,7 @@ pub(super) fn approval(
                     "name": item.name,
                     "hasSkills": item.components.iter().any(|c| c.kind == "skill"),
                     "risks": item.risk_details,
+                    "notes": notes,
                     "required": required,
                 }));
             }
@@ -226,6 +249,7 @@ pub(super) fn approval(
                             .collect::<Vec<_>>()
                             .join(", ")
                     )];
+                    let mut notes = Vec::new();
                     for item in &members {
                         if item.requires_approval && item.risk_details.is_empty() {
                             return Err(
@@ -233,14 +257,9 @@ pub(super) fn approval(
                             );
                         }
                         risks.extend(item.risk_details.iter().cloned());
-                        for var in item
-                            .connectors
-                            .iter()
-                            .flat_map(|server| &server.environment)
-                            .filter(|var| var.required && !var.is_set)
-                        {
-                            required.insert(var.name.clone(), var.description.clone());
-                        }
+                        let (ask, export) = missing_settings(item);
+                        required.extend(ask);
+                        notes.extend(export);
                         shown.insert(item.id.clone(), item.digest.clone());
                     }
                     reviewed = true;
@@ -251,6 +270,7 @@ pub(super) fn approval(
                         "name": bundle.name,
                         "hasSkills": members.iter().any(|item| item.components.iter().any(|c| c.kind == "skill")),
                         "risks": risks,
+                        "notes": notes,
                         "required": required,
                     }));
                 }

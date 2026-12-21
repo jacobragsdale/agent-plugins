@@ -576,15 +576,12 @@ fn inspect_archive_sync(
         )));
     }
 
-    let mut package = packages.remove(0);
+    let package = packages.remove(0);
     if package.package_id != package_id {
         return Err(CheckFailure::Error(Error::invalid(format!(
             "agent-plugins.json declares package {}; the request names {package_id}.",
             package.package_id
         ))));
-    }
-    for server in &mut package.mcp_servers {
-        server.normalize();
     }
     let has_sidecar = package
         .skills
