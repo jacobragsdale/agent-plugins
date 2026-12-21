@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the eight-slide Agent Plugins overview PDF.
+"""Generate the ten-slide Agent Plugins overview PDF.
 
 Usage:
     uv run --with reportlab python3 scripts/generate_overview_pdf.py
@@ -74,12 +74,13 @@ SLIDE_TABS = [
     ("01", "Overview"),
     ("02", "How It Works"),
     ("03", "The CLI"),
-    ("04", "Architecture"),
-    ("05", "Identity"),
-    ("06", "Visibility"),
-    ("07", "MCP & Trust"),
-    ("08", "Publishing"),
-    ("09", "Governance"),
+    ("04", "Discovery"),
+    ("05", "Architecture"),
+    ("06", "Identity"),
+    ("07", "Visibility"),
+    ("08", "MCP & Trust"),
+    ("09", "Publishing"),
+    ("10", "Governance"),
 ]
 
 
@@ -500,12 +501,12 @@ def draw_chrome(
     # Footer nav
     line(c, LEFT, 56.0, RIGHT, 56.0, color=RULE, lw=1.0)
 
-    # Compute evenly spaced tab positions across LEFT .. 966
-    tab_font_size = 11.6
+    # Compute evenly spaced tab positions across LEFT .. 964
+    tab_font_size = 10.9
     tab_labels = [f"{num}  {name}" for num, name in SLIDE_TABS]
     tab_widths = [pdfmetrics.stringWidth(lbl, "SansBold", tab_font_size) for lbl in tab_labels]
     total_w = sum(tab_widths)
-    avail = 966.0 - LEFT
+    avail = 964.0 - LEFT
     gap = (avail - total_w) / (len(tab_labels) - 1)
 
     cx = LEFT
@@ -518,9 +519,9 @@ def draw_chrome(
             line(c, cx, 56.0, cx + tw, 56.0, color=BRAND_DARK, lw=3.0)
         cx += tw + gap
 
-    c.setFont("Mono", 11.8)
+    c.setFont("Mono", 11.4)
     c.setFillColor(MUTED)
-    c.drawRightString(RIGHT, 25.0, f"{slide_idx}  /  {len(SLIDE_TABS)}")
+    c.drawRightString(RIGHT, 25.0, f"{slide_idx} / {len(SLIDE_TABS)}")
 
 
 def draw_takeaway(c: Canvas, text: str, sub: str | None = None, accent: Color = BRAND_DARK) -> None:
@@ -646,7 +647,7 @@ def slide_01_overview(c: Canvas) -> None:
     th = 86.0
     tiles = [
         (0, 0, BLUE_BG, BLUE_TEXT, "Curated Catalog",
-         "Ranked search, team recommendations, starter bundles, and version history."),
+         "Structured discovery metadata, ranked search, starter bundles, and version history."),
         (1, 0, GREEN_BG, GREEN_TEXT, "Access Control",
          "Live AD/Entra security groups, cloud OIDC, and bundle-scoped tokens."),
         (0, 1, AMBER_BG, AMBER_TEXT, "Validation & MCP Trust",
@@ -676,7 +677,7 @@ def slide_01_overview(c: Canvas) -> None:
     c.drawString(rx + 14, c1y + c1h - 24, "Local Workstations & VDI")
     draw_wrapped(
         c,
-        "One-time setup (no admin), verified web portal installs, 15-min background sync & Cowork .zip export.",
+        "Set up once without admin rights. Install plugins in local agents through the web portal. Sync runs every 15 minutes.",
         rx + 14,
         c1y + c1h - 43,
         rw - 28,
@@ -691,7 +692,7 @@ def slide_01_overview(c: Canvas) -> None:
         c1y + 18,
         [
             ("Agents: ", "SansBold", 9.6, BLUE_TEXT),
-            ("Cursor, Copilot, Claude, Grok, Codex, OpenCode", "Sans", 9.6, MUTED),
+            ("Cursor, GitHub Copilot, Codex, Claude Code", "Sans", 9.6, MUTED),
         ],
     )
 
@@ -780,7 +781,7 @@ def slide_02_how_it_works(c: Canvas) -> None:
         347.5,
         [
             ("Built-in safety: ", "SansBold", 10.2, BLUE_TEXT),
-            ("Zero admin rights  ·  Local edits backed up before restore  ·  Auto-update pauses if an MCP server changes  ·  Cowork .zip included", "Sans", 10.2, MUTED),
+            ("Zero admin rights  ·  Local edits backed up before restore  ·  Auto-update pauses if an MCP server changes", "Sans", 10.2, MUTED),
         ],
     )
 
@@ -831,10 +832,10 @@ def slide_02_how_it_works(c: Canvas) -> None:
     # Mini table inside blue card
     rrect(c, rx + 14, 122, rw - 28, 162, r=6, fill=WHITE, stroke=BLUE_BORDER, lw=0.7)
     rows = [
-        ("Desktop IDEs & CLIs", "Cursor, Copilot (CLI & VS Code), Grok, Codex, OpenCode, Claude Code",
+        ("Local agents", "Cursor, GitHub Copilot (CLI & VS Code), Grok Build, Codex, OpenCode",
          "~/.agents/skills/ + managed MCP config"),
-        ("Claude Desktop / Cowork", "Desktop app + Cowork plugin upload",
-         "claude_desktop_config.json + Cowork .zip"),
+        ("Claude Code", "Local agent with its own skills directory",
+         "~/.claude/skills/ + managed MCP config"),
         ("Cloud agents (AKS / Docker)", "Autonomous pods & batch containers",
          "agent-plugins CLI (Linux) → portable export"),
         ("WSL & headless Linux", "WSL distros & remote dev boxes",
@@ -962,10 +963,10 @@ def slide_03_the_cli(c: Canvas) -> None:
             "Scaffold skills, MCPs & repos, run offline validation matching server rules, score discovery prompts & publish via /publish or CI.",
         ),
         (
-            WHITE, TEAL_TEXT, "Export to cloud & Cowork",
+            WHITE, TEAL_TEXT, "Export for cloud agents",
             [("Cloud / AKS", TEAL_BG, TEAL_TEXT, TEAL_BORDER), ("Agent", GREEN_BG, GREEN_TEXT, GREEN_BORDER), ("Git CI", AMBER_BG, AMBER_TEXT, AMBER_BORDER)],
-            "export <pkg|bundle>\n--format portable | cowork",
-            "Write verified skills/, mcp.json & digest manifests for AKS pods, containers & WSL, or build upload-ready Claude Cowork .zip files.",
+            "export <pkg|bundle>\n--format portable --out ./out",
+            "Write verified skills, MCP server definitions and a digest manifest for cloud agents in AKS pods or other containers.",
         ),
     ]
 
@@ -1025,12 +1026,169 @@ def slide_03_the_cli(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 04: Architecture (Planar zero-crossing 3-column system map)
+# Slide 04: Discovery — Structured Metadata, Agent Self-Discovery & Anti-Duplication
 # ---------------------------------------------------------------------------
-def slide_04_architecture(c: Canvas) -> None:
+def slide_04_discovery(c: Canvas) -> None:
     draw_chrome(
         c,
         4,
+        "discovery.yaml  /  search --json  /  discovery test",
+        "Structured discovery for agents and authors",
+        "Rich sidecar metadata helps AI agents find the right skill for a task — and catches duplicate skills before publish.",
+    )
+
+    # --- LEFT COLUMN: discovery.yaml Sidecar Card + Quality Floors ---
+    lx, lw = LEFT, 422.0
+    draw_section_label(c, lx, 508, "discovery.yaml  /  Enforced when shared beyond personal", BRAND_DARK)
+
+    # Dark YAML code card (Trellis Slide 2 homage)
+    rrect(c, lx, 190, lw, 308, r=8, fill=DARK_BOX)
+    c.setFont("Mono", 8.6)
+    c.setFillColor(CODE_MUTED)
+    c.drawRightString(lx + lw - 14, 481, "skills/sql-review/discovery.yaml")
+
+    yaml_lines = [
+        [("version: ", "Mono", 9.2, CODE_BLUE), ("1", "MonoBold", 9.2, CODE_AMBER)],
+        [("summary: ", "Mono", 9.2, CODE_BLUE), ("Review SQL migrations for lock & index risks", "Mono", 9.0, CODE_TEXT)],
+        [("category: ", "Mono", 9.2, CODE_BLUE), ("data-engineering", "Mono", 9.2, CODE_TEXT)],
+        [("systems: ", "Mono", 9.2, CODE_BLUE), ("[postgres, sql-server]", "MonoBold", 9.1, CODE_GREEN), ("  # taxonomy", "Mono", 8.5, CODE_MUTED)],
+        [("capabilities: ", "Mono", 9.2, CODE_BLUE), ("[sql-review, migration-safety]", "Mono", 9.0, CODE_TEXT)],
+        [("audience:", "Mono", 9.2, CODE_BLUE)],
+        [("  roles: ", "Mono", 9.2, CODE_BLUE), ("[backend-engineer, dba]", "Mono", 9.1, CODE_TEXT)],
+        [("behavior:", "Mono", 9.2, CODE_BLUE)],
+        [("  sideEffects: ", "Mono", 9.2, CODE_BLUE), ("[read]", "MonoBold", 9.2, CODE_AMBER), ("  # read|write|delete|execute", "Mono", 8.4, CODE_MUTED)],
+        [("  invocation: ", "Mono", 9.2, CODE_BLUE), ("manual", "Mono", 9.2, CODE_TEXT), ("  # default safe mode", "Mono", 8.5, CODE_MUTED)],
+        [("discovery:", "Mono", 9.2, CODE_BLUE)],
+        [("  aliases: ", "Mono", 9.2, CODE_BLUE), ("[ddl-check, schema-lint]", "MonoBold", 9.1, CODE_GREEN)],
+        [("  examples:", "Mono", 9.2, CODE_BLUE), ("  # ≥ 3 prompts that should match", "Mono", 8.5, CODE_MUTED)],
+        [("    - ", "Mono", 9.2, CODE_MUTED), ("\"Check this Postgres migration for locks\"", "Mono", 8.9, CODE_TEXT)],
+        [("  negativeExamples:", "Mono", 9.2, CODE_BLUE), ("  # ≥ 2 non-matches", "Mono", 8.5, CODE_MUTED)],
+        [("    - ", "Mono", 9.2, CODE_MUTED), ("\"Build a quarterly revenue dashboard\"", "Mono", 8.9, CODE_TEXT)],
+    ]
+    yy = 478.0
+    for yruns in yaml_lines:
+        draw_runs(c, lx + 14, yy, yruns)
+        yy -= 17.6
+
+    # Progressive Quality Floors box beneath YAML
+    rrect(c, lx, 108, lw, 70, r=7, fill=AMBER_BG, stroke=AMBER_BORDER, lw=0.9)
+    draw_section_label(c, lx + 14, 161, "Progressive metadata floors", AMBER_TEXT)
+    draw_wrapped(
+        c,
+        "Personal drafts stay lightweight. Widening to a team or AD group enforces the Shared floor (≥ 3 positive & ≥ 2 negative examples, curated systems & summary); Official forbids unknown side effects.",
+        lx + 14,
+        144,
+        lw - 28,
+        font="Sans",
+        size=9.7,
+        leading=12.8,
+        color=INK,
+    )
+
+    # --- RIGHT COLUMN: Top (Agent Self-Discovery) + Bottom (Anti-Duplication & Live Test) ---
+    rx = lx + lw + 22.0  # 498
+    rw = RIGHT - rx      # 568
+
+    # Top Right: How Agents Self-Discover Skills
+    draw_section_label(c, rx, 508, "1  How agents self-discover the right skill", BLUE_TEXT)
+    rrect(c, rx, 316, rw, 182, r=8, fill=BLUE_BG, stroke=BLUE_BORDER, lw=0.9)
+
+    # Mini 3-step horizontal flow inside top of card
+    fy, fh = 442.0, 44.0
+    rrect(c, rx + 14, fy, 152, fh, r=5, fill=WHITE, stroke=BLUE_BORDER, lw=0.8)
+    c.setFont("SansBold", 9.8)
+    c.setFillColor(BLUE_TEXT)
+    c.drawString(rx + 23, fy + 27, "User task in chat")
+    c.setFont("Sans", 8.8)
+    c.setFillColor(MUTED)
+    c.drawString(rx + 23, fy + 12, "“Review this SQL DDL”")
+
+    arrow(c, rx + 166, fy + fh / 2, rx + 190, fy + fh / 2, color=BRAND_DARK, lw=1.5, head=5.5)
+
+    rrect(c, rx + 190, fy, 174, fh, r=5, fill=DARK_BOX)
+    c.setFont("MonoBold", 9.6)
+    c.setFillColor(CODE_GREEN)
+    c.drawString(rx + 200, fy + 27, "search --json")
+    c.setFont("Sans", 8.8)
+    c.setFillColor(CODE_TEXT)
+    c.drawString(rx + 200, fy + 12, "Shared ranker (authorized)")
+
+    arrow(c, rx + 364, fy + fh / 2, rx + 388, fy + fh / 2, color=GREEN_TEXT, lw=1.5, head=5.5)
+
+    rrect(c, rx + 388, fy, 166, fh, r=5, fill=GREEN_BG, stroke=GREEN_BORDER, lw=0.9)
+    c.setFont("SansBold", 9.8)
+    c.setFillColor(GREEN_TEXT)
+    c.drawString(rx + 398, fy + 27, "Verified match")
+    c.setFont("Sans", 8.8)
+    c.setFillColor(INK)
+    c.drawString(rx + 398, fy + 12, "Reason + web portal link")
+
+    # 3 crisp bullets with bold blue lead-in titles
+    disc_bullets = [
+        ("One shared ranker everywhere", "Web portal, agent-plugins CLI, and local tests score identical fields (summary, systems, capabilities, aliases, tags) strictly over authorized packages."),
+        ("Explainable & abstains safely", "Returns matchedTerms, quality tier (preferring Official & verified teams), and closestAlternative score gap — abstaining on weak fits; proactive nudges cap at ≤ 2 hits."),
+        ("Inspect before installing", "Agents read SKILL.md via show --json and hand the user a clickable web portal link so humans review and approve installs."),
+    ]
+    by = 423.0
+    for bhead, bbody in disc_bullets:
+        c.setFont("SansBold", 10.0)
+        c.setFillColor(BLUE_TEXT)
+        c.drawString(rx + 14, by, "·")
+        c.drawString(rx + 24, by, bhead + ":")
+        head_w = pdfmetrics.stringWidth(bhead + ": ", "SansBold", 10.0)
+        # Draw first line remainder next to bold head, then wrap remaining words cleanly
+        words = bbody.split()
+        first_line = []
+        avail_first = (rw - 38) - head_w
+        idx_w = 0
+        while idx_w < len(words):
+            cand = " ".join(first_line + [words[idx_w]])
+            if pdfmetrics.stringWidth(cand, "Sans", 9.6) <= avail_first:
+                first_line.append(words[idx_w])
+                idx_w += 1
+            else:
+                break
+        c.setFont("Sans", 9.6)
+        c.setFillColor(INK)
+        c.drawString(rx + 24 + head_w, by, " ".join(first_line))
+        rest = " ".join(words[idx_w:])
+        if rest:
+            by = draw_wrapped(c, rest, rx + 24, by - 12.6, rw - 38, font="Sans", size=9.6, leading=12.6, color=INK) - 5.0
+        else:
+            by -= 17.6
+
+    # Bottom Right: Preventing Duplicates & Testing Before Publish
+    draw_section_label(c, rx, 294, "2  Stopping duplicate skills & testing before publish", GREEN_TEXT)
+    rrect(c, rx, 108, rw, 176, r=8, fill=GREEN_BG, stroke=GREEN_BORDER, lw=0.9)
+
+    pub_steps = [
+        ("1", "Duplicate check before drafting (/publish)",
+         "Before creating a new skill, the agent searches the live catalog and inspects close matches — guiding authors to update or collaborate with an existing owner instead of creating duplicates."),
+        ("2", "Honest live evaluation (discovery test --live)",
+         "Scores the draft’s positive & negative prompts in memory against the live catalog (never publishing or logging draft prompts). Example prompts are never indexed, so tests only pass if real metadata genuinely wins."),
+        ("3", "Zero-churn discovery tuning",
+         "Separate listing metadata hashing lets teams refine aliases, systems, and descriptions to improve agent matching anytime — without bumping versions or triggering fleet reinstalls."),
+    ]
+    py = 266.0
+    for idx, (num, phead, pbody) in enumerate(pub_steps):
+        if idx > 0:
+            line(c, rx + 14, py + 12, rx + rw - 14, py + 12, color=GREEN_BORDER, lw=0.7)
+        badge_circle(c, rx + 24, py - 5, 9.0, num, fill=DARK_BOX, fg=WHITE, font_size=9.2)
+        c.setFont("SansBold", 10.6)
+        c.setFillColor(GREEN_TEXT)
+        c.drawString(rx + 40, py - 2, phead)
+        py = draw_wrapped(c, pbody, rx + 40, py - 16.5, rw - 54, font="Sans", size=9.6, leading=12.7, color=INK) - 9.0
+
+    draw_takeaway(c, "Agents find vetted skills when a task calls for them, abstain when nothing fits, and check for overlap before creating new ones.")
+
+
+# ---------------------------------------------------------------------------
+# Slide 05: Architecture (Planar zero-crossing 3-column system map)
+# ---------------------------------------------------------------------------
+def slide_05_architecture(c: Canvas) -> None:
+    draw_chrome(
+        c,
+        5,
         "Rust server  /  agent-plugins CLI  /  PG + Artifact Keeper",
         "System architecture",
         "One Rust server container governs catalog, RBAC, and storage; VDI and cloud clients verify every artifact.",
@@ -1080,7 +1238,7 @@ def slide_04_architecture(c: Canvas) -> None:
     c.setFont("SansBold", 10.8)
     c.setFillColor(INK)
     c.drawString(vx + 187, vy + 84, "AI Agents")
-    draw_wrapped(c, "Cursor, Copilot, Claude, Grok, Codex, OpenCode", vx + 187, vy + 71, 134, font="Sans", size=9.2, leading=11.8, color=MUTED)
+    draw_wrapped(c, "Cursor, GitHub Copilot, Codex, Claude Code", vx + 187, vy + 71, 134, font="Sans", size=9.2, leading=11.8, color=MUTED)
     arrow(c, vx + 177, vy + 77, vx + 155, vy + 77, color=INK, lw=1.2, head=4.8, both=True)
 
     # HKLM Policy strip at bottom of VDI
@@ -1270,12 +1428,12 @@ def slide_04_architecture(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 05: Access Control Part 1 — Identity, Namespaces & Team RBAC
+# Slide 06: Access Control Part 1 — Identity, Namespaces & Team RBAC
 # ---------------------------------------------------------------------------
-def slide_05_identity_rbac(c: Canvas) -> None:
+def slide_06_identity_rbac(c: Canvas) -> None:
     draw_chrome(
         c,
-        5,
+        6,
         "Kerberos  /  Entra OIDC  /  Scoped tokens",
         "Access control: identity, namespaces, and roles",
         "Reuses existing Windows Kerberos, AD security groups, Entra ID, and cloud OIDC — no separate user directory or passwords.",
@@ -1394,12 +1552,12 @@ def slide_05_identity_rbac(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 06: Access Control Part 2 — Visibility Rules & Enforcement
+# Slide 07: Access Control Part 2 — Visibility Rules & Enforcement
 # ---------------------------------------------------------------------------
-def slide_06_visibility(c: Canvas) -> None:
+def slide_07_visibility(c: Canvas) -> None:
     draw_chrome(
         c,
-        6,
+        7,
         "public  /  private  /  inherit",
         "Access control: visibility rules and enforcement",
         "Namespaces set the default posture; packages inherit or override, and one engine filters every read path.",
@@ -1546,12 +1704,12 @@ def slide_06_visibility(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 07: MCP Security & Verified Installs
+# Slide 08: MCP Security & Verified Installs
 # ---------------------------------------------------------------------------
-def slide_07_mcp_trust(c: Canvas) -> None:
+def slide_08_mcp_trust(c: Canvas) -> None:
     draw_chrome(
         c,
-        7,
+        8,
         "mcp-bridge  /  AllowedAuthDomains  /  AES-256-GCM",
         "Zero-secret MCP auth and verified local installs",
         "Credentials stay out of agent configs, tokens only reach IT-approved hosts, and browser installs are E2E verified.",
@@ -1691,12 +1849,12 @@ def slide_07_mcp_trust(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 08: Publishing & Validation
+# Slide 09: Publishing & Validation
 # ---------------------------------------------------------------------------
-def slide_08_publishing(c: Canvas) -> None:
+def slide_09_publishing(c: Canvas) -> None:
     draw_chrome(
         c,
-        8,
+        9,
         "/publish  /  publish-repo  /  --if-plan",
         "Publish safely from a desktop or Git CI",
         "Both AI-assisted desktop authoring and Git CI pass through one shared validator and bound two-step plans.",
@@ -1845,12 +2003,12 @@ def slide_08_publishing(c: Canvas) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Slide 09: Governance, Lifecycle & Adoption
+# Slide 10: Governance, Lifecycle & Adoption
 # ---------------------------------------------------------------------------
-def slide_09_governance(c: Canvas) -> None:
+def slide_10_governance(c: Canvas) -> None:
     draw_chrome(
         c,
-        9,
+        10,
         "Yank  /  Revoke  /  Admin console",
         "Lifecycle controls, governance, and adoption",
         "Manage package lifecycles across local VDIs and cloud agents with full auditability and privacy-safe metrics.",
@@ -1978,19 +2136,20 @@ def build_pdf(out_path: Path) -> None:
     c.setAuthor("Agent Plugins")
     c.setCreator("Agent Plugins")
     c.setSubject(
-        "Platform overview, VDI and cloud-agent delivery, the Rust CLI, architecture, access control, MCP trust, publishing, and governance"
+        "Platform overview, VDI and cloud-agent delivery, the agent-plugins CLI, discovery, architecture, access control, MCP trust, publishing, and governance"
     )
 
     slides = [
         slide_01_overview,
         slide_02_how_it_works,
         slide_03_the_cli,
-        slide_04_architecture,
-        slide_05_identity_rbac,
-        slide_06_visibility,
-        slide_07_mcp_trust,
-        slide_08_publishing,
-        slide_09_governance,
+        slide_04_discovery,
+        slide_05_architecture,
+        slide_06_identity_rbac,
+        slide_07_visibility,
+        slide_08_mcp_trust,
+        slide_09_publishing,
+        slide_10_governance,
     ]
     for fn in slides:
         fn(c)
