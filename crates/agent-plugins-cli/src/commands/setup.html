@@ -79,7 +79,6 @@ function updateSelection(){
     : "Other agents that read the shared skills folder can also use these skills.";
 }
 let state;
-let pending;
 let busy = false;
 let doneSent = false;
 
@@ -92,15 +91,6 @@ window.addEventListener("pagehide", event => {
   }).catch(()=>{});
 });
 
-function portalLink(base, target) {
-  if (!base) return null;
-  const portal = new URL(base);
-  if (!["https:", "http:"].includes(portal.protocol)) return null;
-  const path = target ? (target.kind === "bundle" ? "bundles/" : "p/") +
-    target.id.split("/").map(encodeURIComponent).join("/") : "installed";
-  const next = new URL(portal.href.replace(/\/+$/, "") + "/" + path);
-  return next.origin === portal.origin ? next.href : null;
-}
 async function request(path,body) {
   const response = await fetch("/api/setup/"+path,{
     method:body?"POST":"GET", headers:{"X-Setup-Token":token}, body:JSON.stringify(body)
@@ -138,10 +128,10 @@ async function load(rescan=false){
   choices.replaceChildren();
   el("message").textContent="";
   try {
-    state=await request(pending?"pending-review":"state");
+    state=await request("state");
     if (doneSent) return;
     if (state.finished) {
-      showResult({...state.finished,portalUrl:state.portalUrl});
+      showResult(state.finished);
       return;
     }
     if(state.action==="setup"){
@@ -165,7 +155,6 @@ async function load(rescan=false){
         el("intro").textContent="We’ll keep your installed skills and replace the desktop app. Quit Agent Plugins from its tray icon before continuing. Confirm removal if Windows asks.";
         if(single)el("intro").textContent+=" We’ll connect "+agents[0].name+".";
       }
-      if(state.pendingInstall) el("intro").textContent+=" Then review and install "+state.pendingInstall.name+".";
       if(!single)for(const agent of agents){
         if(previous) agent.selected=previous.has(agent.id);
         addApp(agent);
@@ -181,8 +170,7 @@ async function load(rescan=false){
       el("scan").hidden=false;
       updateSelection();
     } else {
-      const action={install:"Install",uninstall:"Uninstall",configure:"Set up"}[state.action];
-      el("title").textContent=action+" "+state.name+"?";
+      el("title").textContent="Set up "+state.name+"?";
       el("intro").textContent=state.id;
       for(const risk of [...(state.risks||[]),...(state.notes||[])]){
         const item=document.createElement("p");
@@ -194,7 +182,7 @@ async function load(rescan=false){
         const note=document.createElement("p");
         note.textContent="These settings are saved on this computer for the server above. They aren’t sent to the marketplace.";
         choices.append(note);
-      }else if(state.action==="configure" && !(state.notes||[]).length){
+      }else if(!(state.notes||[]).length){
         el("message").textContent="All required settings are already saved.";
       }
       for(const [name,description] of fields){
@@ -207,17 +195,16 @@ async function load(rescan=false){
         label.append(description?description+" ("+name+")":name,input);
         choices.append(label);
       }
-      confirmButton.textContent=state.action==="configure"?(fields.length?"Save settings":"Done"):action+" "+state.name;
+      confirmButton.textContent=fields.length?"Save settings":"Done";
       confirmButton.disabled=false;
     }
     confirmButton.onclick=apply;
   }catch(error){
     el("title").textContent="Couldn’t load details";
     message(error);
-    const url = pending && portalLink(pending.portalUrl,pending.pendingInstall);
-    confirmButton.textContent=url?"Return to "+pending.pendingInstall.name+" and select Install":"Try again";
+    confirmButton.textContent="Try again";
     confirmButton.disabled=false;
-    confirmButton.onclick=url?()=>finish(url):()=>load();
+    confirmButton.onclick=()=>load();
   }
 }
 async function apply(){
@@ -232,11 +219,11 @@ async function apply(){
   confirmButton.disabled=el("cancel").disabled=true;
   confirmButton.textContent=state.action==="setup"
     ? (state.desktop?"Updating Agent Plugins…":"Connecting "+selectionLabel()+"…")
-    : ({install:"Installing ",uninstall:"Removing ",configure:"Saving settings for "})[state.action]+state.name+"…";
+    : "Saving settings for "+state.name+"…";
   for(const checkbox of choices.querySelectorAll('input[type="checkbox"]'))checkbox.disabled=true;
   el("message").textContent="";
   try{
-    const data=await request(pending?"pending-apply":"apply",{apps:checked(),settings,replace:state.desktop===true});
+    const data=await request("apply",{apps:checked(),settings,replace:state.desktop===true});
     showResult(data);
   }catch(error){
     message(error);
@@ -254,54 +241,30 @@ function showResult(data){
   const apps=list(data.apps||[],"disjunction");
   const warnings=[...(data.warnings||[])];
   const name=state.name || data.target || "Plugin";
-  let title=({install:name+" installed",uninstall:name+" uninstalled",configure:"Settings saved for "+name})[data.action];
-  let intro=data.action==="uninstall"
-    ?"Removed from this computer."
-    :"Try "+name+" in a new chat"+(apps?" in "+apps:"")+".";
+  let title="Settings saved for "+name;
+  let intro="Try "+name+" in a new chat"+(apps?" in "+apps+". If a tool is missing, check the MCP settings in "+apps:"")+".";
   if(names){
     const subject=data.connected.length===1?names+" is":data.connected.length+" agents are";
     const askAgent=data.connected.length===1?names:"a connected agent";
     title=data.synced?(data.upgraded?"Agent Plugins updated":subject+" connected"):subject+" configured locally";
     intro=data.synced
-      ? (data.pendingInstall?"Review "+data.pendingInstall.name+" before installing it.":"Return to the marketplace to choose a plugin, or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues.")
+      ? "Return to the marketplace to choose a plugin, or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues."
       : "Your settings were saved on this computer.";
-    if(data.kept && !data.pendingInstall)intro=data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. Return to the marketplace or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues.";
+    if(data.kept)intro=data.kept+" installed "+(data.kept===1?"plugin is":"plugins are")+" still in place. Return to the marketplace or ask "+askAgent+" directly to find plugins, check setup, or troubleshoot issues.";
     if(data.connected.length>1 || data.upgraded)intro=(data.synced?"Connected to ":"Configured ")+names+". "+intro;
-  }else if(data.isBundle){
-    const count=data.completed.length;
-    title=data.failed.length?(count?name+" partially installed":name+" installation failed"):name+" installed";
-    intro=count+" of "+(count+data.failed.length)+" plugins ready on this computer.";
-    for(const failure of data.failed) warnings.push(failure.id+" — "+failure.message);
   }
   el("title").textContent=title;
   el("title").focus();
   choices.replaceChildren();
   el("message").textContent=warnings.join("\n");
   confirmButton.disabled=false;
-  if(data.pendingInstall){
-    el("cancel").textContent="Finish";
-    confirmButton.textContent="Review & install "+data.pendingInstall.name;
-    confirmButton.onclick=()=>{
-      pending=data;
-      el("cancel").textContent="Cancel";
-      el("title").textContent="Loading review…";
-      el("intro").textContent="";
-      load();
-    };
-  }else{
-    if(data.action==="configure" && apps) intro+=" If a tool is missing, check the MCP settings in "+apps+".";
-    el("cancel").hidden=true;
-    confirmButton.textContent="Done";
-    confirmButton.onclick=()=>finish();
-    // Keep warnings and setup results visible. The portal reports clean installs.
-    if (!warnings.length && ["install","uninstall"].includes(data.action)) {
-      setTimeout(()=>{ if(!doneSent) window.close(); },2500);
-    }
-  }
+  el("cancel").hidden=true;
+  confirmButton.textContent="Done";
+  confirmButton.onclick=()=>finish();
   el("intro").textContent=intro;
 }
 
-async function finish(url){
+async function finish(){
   if (doneSent) return;
   doneSent=true;
   confirmButton.disabled=el("cancel").disabled=true;
@@ -311,8 +274,7 @@ async function finish(url){
   el("message").textContent="";
   choices.replaceChildren();
   await request("done",{}).catch(()=>{});
-  if(url)location.replace(url);
-  else window.close();
+  window.close();
 }
 el("cancel").onclick=()=>finish();
 load();

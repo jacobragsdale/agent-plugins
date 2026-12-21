@@ -130,76 +130,25 @@ fn trust_tier_classification() {
 }
 
 #[test]
-fn semver_ordering_and_version_selection() {
-    assert!(parse_semver("1.10.0") > parse_semver("1.2.0"));
-    assert!(parse_semver("2.0.0") > parse_semver("1.99.99"));
-    assert_eq!(parse_semver("1.2.3"), (1, 2, 3));
-
-    let mk_ver = |v: &str, yanked: bool, approval: &str| VersionRow {
-        id: 1,
+fn the_newest_version_and_the_newest_reviewed_one() {
+    let version = |v: &str, yanked: bool, approval: &str| VersionRow {
         version: v.to_string(),
-        storage_path: format!("ns/pkg/{v}.zip"),
-        archive_digest: "aa".repeat(32),
-        size_bytes: 100,
-        component_kinds: vec!["skill".to_string()],
-        published_by: "TEST\\owner".to_string(),
-        published_at: Utc::now(),
-        changelog: None,
         yanked,
-        mcp_servers_json: None,
-        skills_json: None,
         mcp_approval: approval.to_string(),
-        mcp_review_note: None,
-        purged_at: None,
-        readme: None,
-        source_repo_url: None,
-        source_branch: None,
-        source_path: None,
-        source_commit: None,
-        source_root: None,
-        run_url: None,
-        provenance_mode: "direct".to_string(),
-        managed_by_git: false,
-        content_digest: None,
-        listing_digest: None,
-        listing_json: None,
-        listing_revision: 1,
+        ..Default::default()
     };
-
-    let pkg = PackageRow {
-        id: 1,
-        namespace: "ns".to_string(),
-        package_id: "pkg".to_string(),
-        name: "Pkg".to_string(),
-        description: "Desc".to_string(),
-        tags: vec![],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        revoked_at: None,
-        revoked_by_admin: false,
-        managed_by_git: false,
-        official_override: false,
-        deprecated_at: None,
-        deprecated_replaced_by: None,
-        deprecation_message: None,
-        listing_revision: 1,
-        listing_digest: None,
-        listing_json: None,
-        content_digest: None,
+    let mut package = PackageRow {
         versions: vec![
-            mk_ver("1.0.0", false, "Approved"),
-            mk_ver("1.2.0", false, "Pending"),
-            mk_ver("1.10.0", true, "Approved"),
+            version("1.2.0", false, "Approved"),
+            version("1.10.0", false, "Pending"),
+            version("1.11.0", true, "Approved"),
         ],
+        ..Default::default()
     };
-    assert_eq!(
-        latest_version(&pkg).map(|v| v.version.as_str()),
-        Some("1.2.0")
-    );
-    assert_eq!(
-        reviewed_version(&pkg).map(|v| v.version.as_str()),
-        Some("1.0.0")
-    );
+    assert_eq!(package.latest_version().unwrap().version, "1.10.0");
+    assert_eq!(package.reviewed_version().unwrap().version, "1.2.0");
+    package.revoked_at = Some(Utc::now());
+    assert!(package.latest_version().is_none() && package.reviewed_version().is_none());
 }
 
 #[test]

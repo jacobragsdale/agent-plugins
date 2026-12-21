@@ -3,7 +3,7 @@
 //! marketplace matches the account and device. Only an explicit decision
 //! for the exact local preview can reach the existing approval handler.
 use super::{
-    handle_link::{approval, PendingInstallKind},
+    handle_link::approval,
     setup::{self, WizardInput},
     Target,
 };
@@ -77,16 +77,17 @@ fn review(
     let package = Target::parse(id)
         .and_then(|t| t.plain("plugin"))
         .map_err(|_| "Invalid plugin ID.")?;
-    let (action, kind) = match (target["action"].as_str(), target["kind"].as_str()) {
-        (Some("install"), Some("package")) => ("install", PendingInstallKind::Package),
-        (Some("install"), Some("bundle")) => ("install", PendingInstallKind::Bundle),
-        (Some("uninstall"), Some("package")) => ("uninstall", PendingInstallKind::Package),
+    let kind = target["kind"].as_str().unwrap_or_default();
+    let (action, bundle) = match (target["action"].as_str(), kind) {
+        (Some("install"), "package") => ("install", false),
+        (Some("install"), "bundle") => ("install", true),
+        (Some("uninstall"), "package") => ("uninstall", false),
         _ => return Err("Unsupported plugin action.".into()),
     };
     if apps.is_empty() {
         return Err("Connect your AI agents in My setup first.".into());
     }
-    let mut handler = approval(action, package.package_id(), Some(kind));
+    let mut handler = approval(action, package.package_id(), bundle);
     let mut preview = handler(None)?;
 
     preview["apps"] = json!(apps.iter().map(|a| a.display_name()).collect::<Vec<_>>());

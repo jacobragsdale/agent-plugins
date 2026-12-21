@@ -3,7 +3,7 @@
 /// Marketplace server base URL when no fleet policy names one. The catalog
 /// lives at `/api/v2/catalog`. Empty disables the marketplace.
 // PORT: set to the company marketplace URL when building for work.
-pub const MARKETPLACE_URL: &str = "https://marketplace.ragsdale.dev";
+pub const MARKETPLACE_URL: &str = "https://marketplace.contoso.internal";
 
 /// A fleet setting IT sets under `Software\Policies\AgentPlugins`, the
 /// machine's value first, then the user's, so one build serves any company.

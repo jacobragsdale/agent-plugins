@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::access::{
-    self, effective, is_team_verified, lane, latest_version, load_catalog_packages,
-    load_directory_linked_teams, load_publishers, load_rules, load_verified_teams,
-    parse_mcp_servers, parse_semver, parse_skills, quality_tier, PackageRow, Visibility,
+    self, effective, is_team_verified, lane, load_directory_linked_teams, load_publishers,
+    load_rules, load_verified_teams, parse_mcp_servers, quality_tier, Visibility,
 };
+use crate::facts::SkillFacts;
+use crate::packages::{load_catalog_packages, PackageRow};
 use crate::{db, AppState, Error, Identity, Result};
 
 pub fn routes() -> Router<AppState> {
@@ -154,7 +155,7 @@ async fn overview(
     .fetch_all(&state.db)
     .await?;
 
-    let packages = load_catalog_packages(&state.db).await?;
+    let packages = load_catalog_packages(&state.db, None).await?;
     let publishers = load_publishers(&state.db, None).await?;
     let counts = access::counts(&state.db).await?;
 
@@ -231,16 +232,13 @@ struct AdminPackageView {
 }
 
 fn package_kind(package: &PackageRow) -> &'static str {
-    let ver = latest_version(package).or_else(|| {
-        package
-            .versions
-            .iter()
-            .max_by_key(|v| parse_semver(&v.version))
-    });
+    let ver = package
+        .latest_version()
+        .or_else(|| package.versions.iter().max_by_key(|v| v.semver()));
     let Some(ver) = ver else {
         return "skill";
     };
-    let skills = parse_skills(ver.skills_json.as_ref());
+    let skills = SkillFacts::from_json(ver.skills_json.as_ref());
     let servers = parse_mcp_servers(ver.mcp_servers_json.as_ref());
     let has_skills = !skills.is_empty()
         || (servers.is_empty() && ver.component_kinds.iter().any(|k| k == "skill"));
@@ -260,7 +258,7 @@ async fn list_packages(
 ) -> Result<Json<Vec<AdminPackageView>>> {
     require_admin(&user)?;
 
-    let packages = load_catalog_packages(&state.db).await?;
+    let packages = load_catalog_packages(&state.db, None).await?;
     let publishers = load_publishers(&state.db, None).await?;
     let rules = load_rules(&state.db).await?;
     let counts = access::counts(&state.db).await?;
@@ -294,7 +292,7 @@ async fn list_packages(
             let verified = is_team_verified(q_tier, &p.namespace, &verified_teams);
             let directory_linked = directory_linked_teams.contains(&p.namespace);
             let is_private = effective(&rules, &p.namespace, Some(&p.package_id)).0;
-            let live_version = latest_version(&p).map(|v| v.version.clone());
+            let live_version = p.latest_version().map(|v| v.version.clone());
             let (installs, active_users) = counts.get(&id).copied().unwrap_or((0, 0));
             let kind = package_kind(&p);
             AdminPackageView {

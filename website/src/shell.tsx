@@ -7,14 +7,13 @@ import {
   UserMenu,
 } from "@basis/ui";
 import type { PaletteCommand } from "@basis/ui";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import type { ReactElement } from "react";
 
-import { useCatalog, useMe, usePreferences } from "#api/client.ts";
-import { matchingPackages } from "#catalog.ts";
+import { searchQuery, useMe } from "#api/client.ts";
 import { DeviceReviewProvider } from "#components/device-review.tsx";
-import { ActionTrackerObserver } from "#components/setup-banner.tsx";
 
 const basePlaces = [
   { label: "Discover", to: "/" },
@@ -24,11 +23,9 @@ const basePlaces = [
 ] as const;
 
 const adminPlace = { label: "Admin", to: "/admin" } as const;
-const EMPTY_INSTALLED: ReadonlySet<string> = new Set();
 
 export function openPalette(): void {
-  const isApple =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.userAgent);
+  const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/u.test(navigator.userAgent);
   document.dispatchEvent(
     new KeyboardEvent("keydown", {
       bubbles: true,
@@ -41,13 +38,7 @@ export function openPalette(): void {
 
 export function Shell(): ReactElement {
   const { data: me } = useMe();
-  const { data: catalog } = useCatalog();
-  const exclusions = usePreferences().data?.exclusions;
-  const catalogPackages = catalog?.packages;
-  const hidden = new Set(exclusions ?? []);
-  const visiblePackages = (catalogPackages ?? []).filter(
-    (pkg) => !pkg.deprecated && !hidden.has(pkg.id),
-  );
+  const qc = useQueryClient();
 
   const path = useLocation({ select: (l) => l.pathname });
   const navigate = useNavigate();
@@ -114,20 +105,11 @@ export function Shell(): ReactElement {
   async function searchEntities(query: string): Promise<readonly PaletteCommand[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    const matches = matchingPackages(visiblePackages, { q: trimmed }, EMPTY_INSTALLED);
-    return matches.slice(0, 50).map((pkg) => ({
+    const { results } = await qc.fetchQuery(searchQuery({ q: trimmed }));
+    return results.slice(0, 50).map(({ package: pkg }) => ({
       id: pkg.id,
-      keywords: [
-        trimmed,
-        pkg.id,
-        pkg.namespace,
-        pkg.teamName ?? "",
-        ...pkg.tags,
-        ...(pkg.aliases ?? []),
-        ...(pkg.capabilities ?? []),
-        ...(pkg.systems ?? []),
-        pkg.description,
-      ],
+      // The palette filters by keyword too, and the marketplace already matched.
+      keywords: [trimmed],
       label: pkg.name,
       run: () =>
         void navigate({ params: { ns: pkg.namespace, pkg: pkg.packageId }, to: "/p/$ns/$pkg" }),
@@ -138,7 +120,6 @@ export function Shell(): ReactElement {
     <ShortcutProvider>
       <TooltipProvider>
         {!ownsDetailTitle && <title>{shellTitle}</title>}
-        <ActionTrackerObserver />
         <div className="min-h-dvh bg-[#f8f9fc] text-[#172641] dark:bg-background dark:text-foreground">
           <a
             href="#content"

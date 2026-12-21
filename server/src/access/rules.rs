@@ -590,9 +590,7 @@ pub(crate) fn validate_stored_listing_for_shared(
     };
 
     let mut errors = Vec::new();
-    let skills: Vec<crate::facts::SkillFacts> = skills_json
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let skills = crate::facts::SkillFacts::from_json(skills_json);
     for skill in &skills {
         let listing_path = skill
             .listing

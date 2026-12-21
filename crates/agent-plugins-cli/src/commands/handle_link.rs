@@ -1,8 +1,8 @@
-//! A browser link names a proposed change. Only approval in the helper
-//! applies it, using the digest the user reviewed.
+//! A browser link names a proposed change. Only approval in the helper or in
+//! the portal's review applies it, using the digest the user reviewed.
 
 use super::setup::WizardInput;
-use crate::cli::{HandleLinkArgs, SetupArgs};
+use crate::cli::HandleLinkArgs;
 use crate::error::CliError;
 use crate::output::Report;
 use agent_plugins_core::app_state::{BulkAction, CatalogItemState};
@@ -14,83 +14,6 @@ use agent_plugins_core::{
     marketplace,
 };
 use serde_json::{json, Value};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum PendingInstallKind {
-    Package,
-    Bundle,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingInstall {
-    pub id: String,
-    pub kind: Option<PendingInstallKind>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ParsedLink {
-    Setup {
-        pending_install: Option<PendingInstall>,
-    },
-    Action {
-        action: &'static str,
-        id: String,
-    },
-}
-
-fn parse_link(raw_url: &str) -> Result<ParsedLink, CliError> {
-    let link = raw_url
-        .strip_prefix("agent-plugins://")
-        .ok_or_else(|| CliError::usage("Unsupported Agent Plugins link."))?;
-    let (path_part, query_part) = match link.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (link, None),
-    };
-    let path_part = path_part.trim_end_matches('/');
-    if path_part == "setup" {
-        let pending_install = match query_part {
-            Some(query) => parse_setup_install_query(query)?,
-            None => None,
-        };
-        return Ok(ParsedLink::Setup { pending_install });
-    }
-    if query_part.is_some() {
-        return Err(CliError::usage("Unsupported Agent Plugins link."));
-    }
-    let (action, raw_id) = match path_part.split_once('/') {
-        Some(("install", id)) => ("install", id),
-        Some(("uninstall", id)) => ("uninstall", id),
-        Some(("configure", id)) => ("configure", id),
-        _ => return Err(CliError::usage("Unsupported Agent Plugins link.")),
-    };
-    let id = super::Target::parse(raw_id)?.plain("plugin")?.package_id();
-    Ok(ParsedLink::Action { action, id })
-}
-
-fn parse_setup_install_query(query: &str) -> Result<Option<PendingInstall>, CliError> {
-    let (mut id, mut kind) = (None, None);
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        match key.as_ref() {
-            "install" if !value.trim().is_empty() => {
-                id = Some(
-                    super::Target::parse(value.trim())?
-                        .plain("plugin")?
-                        .package_id(),
-                );
-            }
-            "kind" => {
-                kind = Some(match value.as_ref() {
-                    "package" => PendingInstallKind::Package,
-                    "bundle" => PendingInstallKind::Bundle,
-                    _ => return Err(CliError::usage("Expected kind=package or kind=bundle.")),
-                })
-            }
-            _ => {}
-        }
-    }
-    Ok(id.map(|id| PendingInstall { id, kind }))
-}
 
 fn uninstall_name<'a>(ledger: &'a InstallationLedger, id: &'a str) -> &'a str {
     ledger
@@ -132,22 +55,17 @@ pub fn run(args: &HandleLinkArgs) -> Result<Report, CliError> {
     if let Some(pair) = args.url.strip_prefix("agent-plugins://review/") {
         return super::review::run(pair);
     }
-    let parsed = parse_link(&args.url)?;
-    let (action, id) = match parsed {
-        ParsedLink::Setup { pending_install } => {
-            return super::setup::run_with_pending_install(
-                &SetupArgs {
-                    non_interactive: false,
-                    apps: Vec::new(),
-                    port: 0,
-                },
-                pending_install,
-            );
-        }
-        ParsedLink::Action { action, id } => (action, id),
-    };
+    super::setup::wizard(0, approval("configure", configure_id(&args.url)?, false))
+}
 
-    super::setup::wizard(0, approval(action, id, None), None)
+/// The plugin whose local settings the portal asks to fill in.
+fn configure_id(url: &str) -> Result<String, CliError> {
+    let id = url
+        .strip_prefix("agent-plugins://configure/")
+        .ok_or_else(|| CliError::usage("Unsupported Agent Plugins link."))?;
+    Ok(super::Target::parse(id.trim_end_matches('/'))?
+        .plain("plugin")?
+        .package_id())
 }
 
 /// The required variables `item` still needs: those the page asks for and
@@ -179,7 +97,7 @@ fn missing_settings(
 pub(super) fn approval(
     action: &'static str,
     id: String,
-    kind: Option<PendingInstallKind>,
+    bundle: bool,
 ) -> impl FnMut(Option<WizardInput>) -> Result<Value, String> {
     let runtime = RuntimeState::new();
     let mut shown = Shown::new();
@@ -200,11 +118,7 @@ pub(super) fn approval(
             }
             let state = super::block_on(application::sync_app_state(&runtime))
                 .map_err(|_| "Couldn’t load this plugin. Check your connection and try again.")?;
-            if let Some(item) = state
-                .items
-                .iter()
-                .find(|item| item.id == id && kind != Some(PendingInstallKind::Bundle))
-            {
+            if let Some(item) = state.items.iter().find(|item| item.id == id && !bundle) {
                 if item.requires_approval && item.risk_details.is_empty() {
                     return Err("Can’t verify this server’s details. Contact its publisher.".into());
                 }
@@ -225,7 +139,7 @@ pub(super) fn approval(
                     "required": required,
                 }));
             }
-            if action == "install" && kind != Some(PendingInstallKind::Package) {
+            if bundle {
                 if let Some(bundle) = state.bundles.iter().find(|bundle| bundle.id == id) {
                     let members: Vec<_> = bundle
                         .members
@@ -374,65 +288,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_setup_and_optional_install_intent() {
-        assert_eq!(
-            parse_link("agent-plugins://setup").expect("setup"),
-            ParsedLink::Setup {
-                pending_install: None
-            }
-        );
-        assert_eq!(
-            parse_link("agent-plugins://setup?install=official/sql-migration-review")
-                .expect("setup with install"),
-            ParsedLink::Setup {
-                pending_install: Some(PendingInstall {
-                    id: "official/sql-migration-review".into(),
-                    kind: None
-                })
-            }
-        );
-        assert_eq!(
-            parse_link("agent-plugins://setup?install=official%2Fsql-migration-review")
-                .expect("encoded install"),
-            ParsedLink::Setup {
-                pending_install: Some(PendingInstall {
-                    id: "official/sql-migration-review".into(),
-                    kind: None
-                })
-            }
-        );
-        assert!(parse_link("agent-plugins://setup?install=../bad/path").is_err());
-        assert!(parse_link("agent-plugins://setup?install=official/pkg@1.0.0").is_err());
-    }
-
-    #[test]
-    fn parses_setup_kinds() {
-        for (key, kind) in [
-            ("bundle", PendingInstallKind::Bundle),
-            ("package", PendingInstallKind::Package),
-        ] {
-            assert_eq!(
-                parse_link(&format!(
-                    "agent-plugins://setup?install=contoso%2Ftool&kind={key}"
-                ))
-                .unwrap(),
-                ParsedLink::Setup {
-                    pending_install: Some(PendingInstall {
-                        id: "contoso/tool".into(),
-                        kind: Some(kind)
-                    })
-                }
-            );
-        }
-        assert_eq!(
-            parse_link("agent-plugins://setup?install=contoso/tool&kind=other")
-                .unwrap_err()
-                .code(),
-            "usage"
-        );
-    }
-
-    #[test]
     fn bundle_reports_present_new_and_failed_members() {
         let members = ["a".into(), "b".into()];
         for failed in [false, true] {
@@ -484,16 +339,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_install_action_and_rejects_malformed_links() {
-        assert_eq!(
-            parse_link("agent-plugins://install/official/onboarding").expect("bundle link"),
-            ParsedLink::Action {
-                action: "install",
-                id: "official/onboarding".to_string(),
-            }
-        );
-        assert!(parse_link("agent-plugins://install/official/onboarding?extra=1").is_err());
-        assert!(parse_link("agent-plugins://unknown/official/onboarding").is_err());
-        assert!(parse_link("https://marketplace.contoso.internal/setup").is_err());
+    fn only_a_plain_plugin_can_be_configured() {
+        for link in [
+            "agent-plugins://configure/contoso/tool",
+            "agent-plugins://configure/contoso/tool/",
+        ] {
+            assert_eq!(configure_id(link).unwrap(), "contoso/tool");
+        }
+        for link in [
+            "agent-plugins://configure/contoso/tool?extra=1",
+            "agent-plugins://configure/contoso/tool@1.0.0",
+            "agent-plugins://configure/../bad",
+            "agent-plugins://install/contoso/tool",
+            "agent-plugins://setup",
+            "https://marketplace.contoso.internal/setup",
+        ] {
+            assert!(configure_id(link).is_err(), "{link}");
+        }
     }
 }

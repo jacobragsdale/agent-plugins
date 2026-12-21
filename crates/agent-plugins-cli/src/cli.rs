@@ -106,7 +106,7 @@ pub struct SetupArgs {
 
 #[derive(Debug, Args)]
 pub struct HandleLinkArgs {
-    /// An agent-plugins:// URL (e.g. agent-plugins://install/official/sql-migration-review).
+    /// An agent-plugins:// URL (e.g. agent-plugins://configure/official/sql-migration-review).
     pub url: String,
 }
 

@@ -8,6 +8,7 @@ mod error;
 mod events;
 mod facts;
 mod host;
+mod packages;
 mod policy;
 mod publish;
 mod review;

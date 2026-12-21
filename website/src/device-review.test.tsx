@@ -54,7 +54,7 @@ describe("setup agents", () => {
         device: "test",
         agents: ["opencode", "cursor"],
         setup: {
-          detected: ["github-copilot", "cursor", "pi", "cursor", "grok-build", "unknown"],
+          detected: ["github-copilot", "cursor", "pi", "cursor", "unknown"],
           repair: [],
           packages: {},
         },
@@ -71,16 +71,6 @@ describe("setup agents", () => {
   });
   it("never pretends an unreported agent was detected", () => {
     expect(setupApps({ device: "test", agents: ["cursor"] })).toEqual([]);
-  });
-  it("keeps the configured adapter when both names are detected", () => {
-    const device = {
-      device: "PC",
-      agents: ["grok-build"],
-      setup: { detected: ["cursor", "grok-build"], repair: [], packages: {} },
-    };
-    expect(setupApps(device)).toEqual(["grok-build"]);
-    expect(connectedAgents(device)).toEqual(["grok-build"]);
-    expect(connectedAgents({ ...device, agents: ["opencode"] })).toEqual([]);
   });
   it("shares skills across compatible agents without sharing connector access", () => {
     expect(installedFor(["cursor"], true, "github-copilot")).toBe(true);
@@ -197,21 +187,6 @@ describe("background device review", () => {
       expect(screens.at(-1)).toMatchObject({ phase: "review", changed: true, preview: changes });
       await controller.confirm(review, draft);
       expect(operations).not.toContain("approve");
-    } finally {
-      controller.dispose();
-    }
-  });
-
-  it("rejects a retired agent in a live review instead of hiding a change", async () => {
-    const { controller, operations, screens, ready, review } = startReview({
-      apps: ["Cursor", "Claude Desktop"],
-    });
-    try {
-      void controller.confirm(review, draft);
-      await ready;
-      expect(operations).not.toContain("approve");
-      expect(operations).toContain("cancel");
-      expect(screens.at(-1)?.result?.error).toContain("Update Agent Plugins");
     } finally {
       controller.dispose();
     }

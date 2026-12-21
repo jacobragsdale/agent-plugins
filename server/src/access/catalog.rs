@@ -17,11 +17,13 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use super::{
-    approval_text, effective, format_dt, is_team_verified, lane, load_catalog_packages,
-    load_directory_linked_teams, load_publishers, load_verified_teams, min_utc, parse_mcp_servers,
-    parse_semver, parse_skills, peer_counts_for_department, publisher_of, quality_tier, team_name,
-    trust_tier, PackageRow, PublisherInfo, PublisherView, VersionRow, View, Visibility,
+    approval_text, effective, format_dt, is_team_verified, lane, load_directory_linked_teams,
+    load_publishers, load_verified_teams, min_utc, parse_mcp_servers, peer_counts_for_department,
+    publisher_of, quality_tier, team_name, trust_tier, PublisherInfo, PublisherView, View,
+    Visibility,
 };
+use crate::facts::{McpServerFacts, SkillFacts};
+use crate::packages::{load_catalog_packages, PackageRow, VersionRow};
 use crate::{AppState, Error, Identity, Result};
 
 const MAX_README: usize = 64 * 1024;
@@ -550,7 +552,7 @@ async fn load_live_catalog_data(
     Vec<wire::CatalogPackage>,
     HashSet<String>,
 )> {
-    let packages = load_catalog_packages(&view.state.db).await?;
+    let packages = load_catalog_packages(&view.state.db, None).await?;
     let publishers = load_publishers(&view.state.db, None).await?;
     let counts = super::counts(&view.state.db).await?;
     let verified_teams = load_verified_teams(&view.state.db).await?;
@@ -786,10 +788,10 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
             .versions
             .iter()
             .filter(|v| v.purged_at.is_none())
-            .max_by_key(|v| parse_semver(&v.version))
+            .max_by_key(|v| v.semver())
     });
 
-    let live_ver = live.as_ref().map(|v| parse_semver(&v.version));
+    let live_ver = live.as_ref().map(VersionRow::semver);
 
     let mut visible_versions: Vec<&VersionRow> = package
         .versions
@@ -798,11 +800,11 @@ pub(super) async fn build_detail(view: &View, ns: &str, id: &str) -> Result<serd
             insider
                 || (!v.yanked
                     && v.purged_at.is_none()
-                    && live_ver.is_some_and(|lv| parse_semver(&v.version) <= lv)
+                    && live_ver.is_some_and(|live| v.semver() <= live)
                     && v.reviewed())
         })
         .collect();
-    visible_versions.sort_by_key(|a| std::cmp::Reverse(parse_semver(&a.version)));
+    visible_versions.sort_by_key(|a| std::cmp::Reverse(a.semver()));
 
     let versions: Vec<VersionView> = visible_versions
         .into_iter()
@@ -1039,7 +1041,7 @@ async fn load_readme(view: &View, version: &VersionRow) -> Result<Option<String>
     if version.readme.is_some() || version.purged_at.is_some() {
         return Ok(version.readme.clone());
     }
-    let skills = parse_skills(version.skills_json.as_ref());
+    let skills = SkillFacts::from_json(version.skills_json.as_ref());
     let Some(path) = skills
         .first()
         .and_then(|s| s.path.as_deref())
@@ -1109,9 +1111,9 @@ fn build_entry(
     directory_linked_teams: &HashSet<String>,
     peer_count: Option<u64>,
 ) -> wire::CatalogPackage {
-    let skills = parse_skills(live.skills_json.as_ref());
+    let skills = SkillFacts::from_json(live.skills_json.as_ref());
     let servers = parse_mcp_servers(live.mcp_servers_json.as_ref());
-    let raw_mcp_facts = crate::facts::McpServerFacts::from_json(live.mcp_servers_json.as_ref());
+    let raw_mcp_facts = McpServerFacts::from_json(live.mcp_servers_json.as_ref());
     let has_skills = !skills.is_empty()
         || (servers.is_empty() && live.component_kinds.iter().any(|k| k == "skill"));
     let has_servers = !servers.is_empty();
@@ -1124,7 +1126,7 @@ fn build_entry(
     let canonical = package.canonical_id();
     let mut components = Vec::with_capacity(skills.len() + servers.len());
     for skill in &skills {
-        let comp_name = skill.name.clone().unwrap_or_default();
+        let comp_name = skill.name.clone();
         let listing = skill.listing.as_ref();
         components.push(wire::ComponentFacts {
             id: Some(format!("{canonical}/{comp_name}")),
@@ -1186,7 +1188,7 @@ fn build_entry(
     }
 
     let pub_view = publisher_of(&package.namespace, publisher);
-    let has_scripts = skills.iter().any(|s| s.has_scripts.unwrap_or(false));
+    let has_scripts = skills.iter().any(|s| s.has_scripts);
     let pkg_trust_tier = trust_tier(&servers, &view.state.config);
     let q_tier = quality_tier(&package.namespace, package.official_override, publisher);
     let verified = is_team_verified(q_tier, &package.namespace, verified_teams);

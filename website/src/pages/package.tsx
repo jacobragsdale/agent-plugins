@@ -150,7 +150,7 @@ export function PackagePage({
 
   const installedAnywhere = allInstalledIds(me).has(detail.id);
   const primary = primaryDevice(me);
-  const multiDevice = (me?.devices?.length ?? 0) > 1;
+  const multiDevice = (me?.devices.length ?? 0) > 1;
   const installedHere = primary ? (primary.installed ?? []).includes(detail.id) : installedAnywhere;
   const installedDevices = devicesWithPackage(me, detail.id);
   const otherDevices = primary ? installedDevices.filter((d) => d.device !== primary.device) : [];
@@ -165,10 +165,7 @@ export function PackagePage({
       ? detail.peerUsersInDepartment
       : null;
   const activeVersion =
-    selectedVersion ??
-    detail.version ??
-    detail.versions.find((v) => !v.purged)?.version ??
-    null;
+    selectedVersion ?? detail.version ?? detail.versions.find((v) => !v.purged)?.version ?? null;
   const canPublish = detail.owned || Boolean(me?.admin);
   const canManage = detail.canManage ?? canManageNamespace(me, ns);
   const gitCommitUrl = detail.managedByGit ? buildGitBrowseUrl(detail.provenance, "commit") : null;
@@ -388,7 +385,8 @@ export function PackagePage({
             <Alert>
               <AlertTitle>Deprecated</AlertTitle>
               <AlertDescription>
-                {detail.deprecated.message || "This plugin is deprecated and hidden from discovery."}
+                {detail.deprecated.message ||
+                  "This plugin is deprecated and hidden from discovery."}
                 {detail.deprecated.replacedBy &&
                   (() => {
                     const [repNs, repPkg] = detail.deprecated.replacedBy.split("/");
@@ -419,6 +417,8 @@ export function PackagePage({
                 headingStart="h3"
                 leadingTitle="hide"
                 width="full"
+                // A readme brings its own HTML and styles. Keep them inside this box.
+                className="contain-paint"
               />
             ) : (
               <div className="space-y-3 text-sm leading-relaxed text-muted-foreground">
@@ -587,7 +587,10 @@ export function PackagePage({
               <h2 className="text-base font-semibold">What you’ll need</h2>
               <ul className="space-y-2 text-muted-foreground">
                 {requirements.map((field, index) => (
-                  <li key={index} className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
+                  <li
+                    key={index}
+                    className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere"
+                  >
                     <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
                     <span>
                       {field.description || field.name}

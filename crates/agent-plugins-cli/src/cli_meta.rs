@@ -192,15 +192,15 @@ Example:
 
 pub const HELP_SETUP: &str = "\
 Effect: local-write (connects detected AI agents and installs the bundled agent-plugins and publish skills).
-Returns: portalUrl, pendingInstall, synced, connected[], upgraded, kept, warnings[].
+Returns: portalUrl, synced, connected[], upgraded, kept, warnings[].
 Example:
   agent-plugins setup --non-interactive --apps cursor --json";
 
 pub const HELP_HANDLE_LINK: &str = "\
-Effect: local-write (opens interactive approval for an agent-plugins:// link).
-Returns: action, id, installed.
+Effect: local-write (opens an interactive review for a link from the marketplace).
+Returns: action, target, apps[].
 Example:
-  agent-plugins handle-link agent-plugins://install/official/sql-migration-review";
+  agent-plugins handle-link agent-plugins://configure/official/sql-migration-review";
 
 /// Every copyable example emitted by `--help`, verified by parser tests.
 #[cfg(test)]
@@ -238,5 +238,5 @@ pub const ALL_HELP_EXAMPLES: &[&str] = &[
     "agent-plugins publish-repo examples/hello --namespace contoso --if-plan 00000000-0000-0000-0000-000000000000 --json",
     "agent-plugins publish-status 00000000-0000-0000-0000-000000000000 --json",
     "agent-plugins setup --non-interactive --apps cursor --json",
-    "agent-plugins handle-link agent-plugins://install/official/sql-migration-review",
+    "agent-plugins handle-link agent-plugins://configure/official/sql-migration-review",
 ];

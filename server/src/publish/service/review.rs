@@ -1,4 +1,5 @@
-use super::{find_version, package_cols, reviewed_version, version_cols, PackageRow, VersionRow};
+use super::find_version;
+use crate::packages::load_catalog_packages;
 use crate::publish::model::{
     blank, format_commas, trust_tier, McpServerFacts, PublicReview, ReviewRequest,
     APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, APPROVAL_PENDING, APPROVAL_REJECTED, MAX_REVIEW_NOTE,
@@ -13,41 +14,7 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
     if !user.is_admin {
         return Err(Error::forbidden("Admin access required."));
     }
-    let packages: Vec<PackageRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        package_cols!(),
-        r#" FROM "Packages"
-           WHERE "RevokedAt" IS NULL
-             AND EXISTS (
-                 SELECT 1 FROM "PackageVersions" v
-                 WHERE v."PackageId" = "Packages"."Id"
-                   AND NOT v."Yanked"
-                   AND v."McpApproval" = 'Pending'
-             )"#
-    ))
-    .fetch_all(&state.db)
-    .await?;
-
-    if packages.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let pkg_ids: Vec<i32> = packages.iter().map(|p| p.id).collect();
-    let versions: Vec<VersionRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        version_cols!(),
-        r#" FROM "PackageVersions"
-           WHERE "PackageId" = ANY($1) AND NOT "Yanked""#
-    ))
-    .bind(&pkg_ids)
-    .fetch_all(&state.db)
-    .await?;
-
-    let mut versions_by_pkg: HashMap<i32, Vec<VersionRow>> = HashMap::new();
-    for ver in versions {
-        versions_by_pkg.entry(ver.package_id).or_default().push(ver);
-    }
-
+    let packages = load_catalog_packages(&state.db, None).await?;
     let rules = crate::access::load_rules(&state.db).await?;
     let active_counts: HashMap<_, _> = crate::access::active_counts(&state.db)
         .await?
@@ -56,28 +23,25 @@ pub async fn list_public_reviews(state: &AppState, user: &Identity) -> Result<Ve
     let allowed_domains = state.config.list("Mcp__AllowedRemoteDomains");
 
     let mut reviews = Vec::new();
-    for pkg in &packages {
-        let pkg_versions = versions_by_pkg
-            .get(&pkg.id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let live_ver = reviewed_version(pkg, pkg_versions).map(|v| v.version.clone());
-        let canonical = format!("{}/{}", pkg.namespace, pkg.package_id);
+    for pkg in packages.iter().filter(|pkg| pkg.revoked_at.is_none()) {
+        let mut pending = pkg
+            .versions
+            .iter()
+            .filter(|v| v.mcp_approval == APPROVAL_PENDING)
+            .peekable();
+        if pending.peek().is_none() {
+            continue;
+        }
+        let live_ver = pkg.reviewed_version().map(|v| v.version.clone());
+        let canonical = pkg.canonical_id();
         let audience = format_audience(&rules, &pkg.namespace, &pkg.package_id);
         let installed_base = i32::try_from(*active_counts.get(&canonical).unwrap_or(&0))
             .map_err(|_| Error::internal("Active user count exceeds the review contract."))?;
 
-        for ver in pkg_versions
-            .iter()
-            .filter(|v| v.mcp_approval == APPROVAL_PENDING)
-        {
-            let servers = McpServerFacts::from_json(ver.mcp_servers_json.as_ref().map(|j| &j.0));
+        for ver in pending {
+            let servers = McpServerFacts::from_json(ver.mcp_servers_json.as_ref());
             let tier = trust_tier(&servers, &allowed_domains);
-            let listing_val = ver
-                .listing_json
-                .as_ref()
-                .or(pkg.listing_json.as_ref())
-                .map(|j| &j.0);
+            let listing_val = ver.listing_json.as_ref().or(pkg.listing_json.as_ref());
             let side_effects = listing_val
                 .and_then(|v| v.get("sideEffects"))
                 .and_then(serde_json::Value::as_array)
@@ -160,8 +124,8 @@ pub async fn decide_review(
 
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, versions, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
-    let ver = &versions[target_idx];
+    let (pkg, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
+    let ver = &pkg.versions[target_idx];
     if ver.mcp_approval == APPROVAL_NOT_REQUIRED {
         return Err(Error::not_found(&format!(
             "An MCP server in {ns}/{package_id} {version_text}"

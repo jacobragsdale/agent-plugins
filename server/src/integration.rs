@@ -136,9 +136,7 @@ async fn portal_identity_permissions_and_policies() {
     let bearer = [("authorization", authorization.as_str())];
     let me = doc(call(&app, "GET", "/api/v2/me", &bearer, Value::Null).await).await;
     assert_eq!(me["namespace"], "jane");
-    for field in ["app", "token"] {
-        assert_eq!(me.get(field), Some(&Value::Null), "{field}");
-    }
+    assert_eq!(me.get("token"), Some(&Value::Null));
     let invalid = call(
         &app,
         "GET",
@@ -322,7 +320,6 @@ async fn multi_device_me_and_profile_headers() {
     assert_eq!(devices[0]["environment"], "wsl");
     assert_eq!(devices[1]["device"], "WORKSTATION-01:windows");
     assert_eq!(devices[1]["environment"], "windows-vdi");
-    assert_eq!(me["app"]["device"], "WORKSTATION-01:wsl");
     assert_eq!(
         devices[1]["setup"]["detected"],
         json!(["cursor", "opencode"])
@@ -340,7 +337,7 @@ async fn multi_device_me_and_profile_headers() {
     );
     let remaining = doc(call(&app, "GET", "/api/v2/me", &bearer, Value::Null).await).await;
     assert_eq!(remaining["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(remaining["app"]["device"], "WORKSTATION-01:wsl");
+    assert_eq!(remaining["devices"][0]["device"], "WORKSTATION-01:wsl");
 
     h.cleanup().await;
 }
@@ -1099,7 +1096,7 @@ async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
 }
 
 #[tokio::test]
-async fn old_helper_reports_do_not_reintroduce_retired_agents() {
+async fn desktop_app_reports_do_not_reintroduce_retired_agents() {
     let Some(h) = TestHarness::setup().await else {
         return;
     };
@@ -1107,11 +1104,8 @@ async fn old_helper_reports_do_not_reintroduce_retired_agents() {
     let admin = [("x-dev-user", r"TEST\admin")];
     let agents = json!(["claude-desktop", "cursor", "claude-code"]);
     let body = json!({"events": [{
-        "kind": "heartbeat", "device": "OLD", "clientVersion": "2.3.6",
-        "occurredAt": chrono::Utc::now(), "agents": agents, "installed": ["team/tool"],
-        "setup": {"detected": agents, "repair": agents, "packages": {
-            "team/tool": {"apps": agents, "connectors": agents}
-        }}
+        "kind": "heartbeat", "device": "OLD", "clientVersion": "2.0.0",
+        "occurredAt": chrono::Utc::now(), "agents": agents, "installed": ["team/tool"]
     }]});
     assert_eq!(
         call(&app, "POST", "/api/v2/events", &admin, body)
@@ -1120,7 +1114,7 @@ async fn old_helper_reports_do_not_reintroduce_retired_agents() {
         202
     );
     let me = doc(call(&app, "GET", "/api/v2/me", &admin, Value::Null).await).await;
-    assert_eq!(me["app"]["agents"], json!(["cursor", "claude-code"]));
+    assert_eq!(me["devices"][0]["agents"], json!(["cursor", "claude-code"]));
     assert!(!me.to_string().contains("claude-desktop"));
     let overview =
         doc(call(&app, "GET", "/api/v2/admin/overview", &admin, Value::Null).await).await;

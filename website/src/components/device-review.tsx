@@ -19,7 +19,13 @@ import type { ReactElement, ReactNode } from "react";
 import { deviceReview, keys } from "#api/client.ts";
 import type { BundleDetail, Catalog, ConnectedDevice, PackageDetail } from "#api/client.ts";
 
-import { agentList, connectedAgents, formatAgentName, sharedSkills } from "#agent-choices.ts";
+import {
+  agentList,
+  connectedAgents,
+  formatAgentName,
+  isCurrentHelper,
+  sharedSkills,
+} from "#agent-choices.ts";
 import { SlashCommandPill, skillCommands } from "#components/plugin-usage.tsx";
 
 const actions = {
@@ -111,8 +117,7 @@ type RequestTarget = Omit<Target, "device" | "before"> & {
 export function useReview(device: ConnectedDevice | null) {
   const open = use(ReviewContext);
   const qc = useQueryClient();
-  const [major, minor] = (device?.version ?? "").split(".").map(Number);
-  if (!device || !open || !((major ?? 0) > 2 || (major === 2 && (minor ?? 0) >= 2))) return null;
+  if (!device || !open || !isCurrentHelper(device.version)) return null;
   return ({ memberIds, memberNames, ...request }: RequestTarget) => {
     const target = { ...request, device: device.device, before: device.setup?.detected };
     const agents = connectedAgents(device);
@@ -362,20 +367,6 @@ export function createReviewController(
         const preview: unknown = JSON.parse(reply.preview);
         if (!isPreview(preview, review.target)) throw new Error("Unexpected preview");
         window.clearTimeout(timer);
-        // Never edit a helper's live preview. An older helper could otherwise
-        // apply changes to an agent that the portal no longer shows.
-        if (
-          [...preview.apps, ...(preview.selected ?? [])].some((id) =>
-            /^claude[ -]desktop$/i.test(id),
-          )
-        ) {
-          cancel(review);
-          finish(review, {
-            error:
-              "Update Agent Plugins before continuing. This helper still targets an unsupported agent.",
-          });
-          return;
-        }
         review.verified = { text: reply.preview, preview };
         const changed = !sameReview(review.draft, preview);
         const direct =
@@ -554,9 +545,7 @@ export function DeviceReviewProvider({
     ...(result?.warnings ?? []),
     ...(result?.failed ?? []).map((f) => f.id + " · " + f.message),
   ];
-  const names = [...new Set(result?.apps ?? preview?.apps ?? [])].filter(
-    (appName, _, all) => appName !== "Grok Build" || !all.includes("Cursor"),
-  );
+  const names = [...new Set(result?.apps ?? preview?.apps ?? [])];
   const apps = agentList(names);
   const completed = phase === "done";
   const inSetup =

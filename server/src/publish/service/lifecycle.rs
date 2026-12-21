@@ -1,6 +1,5 @@
-use super::{
-    compute_listing, find_version, latest_version, load_package, load_package_with_versions,
-};
+use super::{compute_listing, find_version};
+use crate::packages::load_package;
 use crate::publish::bindings::{
     load_active_binding_by_id, normalize_ref, normalize_repo_url, normalize_source_root,
 };
@@ -24,19 +23,18 @@ pub async fn set_yanked(
     check_owner(user, ns)?;
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, mut versions, target_idx) =
-        find_version(&mut tx, ns, package_id, version_text).await?;
-    if !yanked && versions[target_idx].purged_at.is_some() {
+    let (mut pkg, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
+    if !yanked && pkg.versions[target_idx].purged_at.is_some() {
         return Err(Error::conflict(format!(
             "{ns}/{package_id} {} was purged, so it can't come back. Publish a new version.",
-            versions[target_idx].version
+            pkg.versions[target_idx].version
         )));
     }
-    if versions[target_idx].yanked != yanked {
+    if pkg.versions[target_idx].yanked != yanked {
         let now = Utc::now();
-        let target_id = versions[target_idx].id;
-        let target_ver = versions[target_idx].version.clone();
-        versions[target_idx].yanked = yanked;
+        let target_id = pkg.versions[target_idx].id;
+        let target_ver = pkg.versions[target_idx].version.clone();
+        pkg.versions[target_idx].yanked = yanked;
 
         sqlx::query(r#"UPDATE "PackageVersions" SET "Yanked" = $1 WHERE "Id" = $2"#)
             .bind(yanked)
@@ -44,7 +42,7 @@ pub async fn set_yanked(
             .execute(&mut *tx)
             .await?;
 
-        if let Some(live) = latest_version(&pkg, &versions) {
+        if let Some(live) = pkg.latest_version() {
             let (name, desc, tags) = compute_listing(&pkg, live);
             sqlx::query(
                 r#"UPDATE "Packages" SET "Name" = $1, "Description" = $2, "Tags" = $3, "UpdatedAt" = $4 WHERE "Id" = $5"#,
@@ -313,7 +311,7 @@ pub async fn adopt_git(
 
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, versions) = load_package_with_versions(&mut tx, ns, package_id)
+    let pkg = load_package(&mut tx, ns, package_id)
         .await?
         .ok_or_else(|| Error::not_found(&format!("The package {ns}/{package_id}")))?;
     let now = Utc::now();
@@ -333,7 +331,7 @@ pub async fn adopt_git(
     .await?;
 
     // Record the adopted source on the newest version so provenance collision checks match immediately.
-    if let Some(live) = latest_version(&pkg, &versions) {
+    if let Some(live) = pkg.latest_version() {
         sqlx::query(
             r#"UPDATE "PackageVersions"
                SET "SourceRepoUrl" = $1, "SourceBranch" = $2, "SourceRoot" = $3, "ManagedByGit" = true
@@ -371,12 +369,12 @@ pub async fn detach_git(
     check_manager(&state.db, user, ns).await?;
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, versions) = load_package_with_versions(&mut tx, ns, package_id)
+    let pkg = load_package(&mut tx, ns, package_id)
         .await?
         .ok_or_else(|| Error::not_found(&format!("The package {ns}/{package_id}")))?;
     if pkg.managed_by_git {
         let now = Utc::now();
-        let prev_repo = latest_version(&pkg, &versions).and_then(|v| v.source_repo_url.clone());
+        let prev_repo = pkg.latest_version().and_then(|v| v.source_repo_url.clone());
         sqlx::query(
             r#"UPDATE "Packages"
                SET "ManagedByGit" = false,
@@ -416,7 +414,7 @@ pub async fn delete_package(
     let target = format!("{ns}/{package_id}");
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, versions) = load_package_with_versions(&mut tx, ns, package_id)
+    let pkg = load_package(&mut tx, ns, package_id)
         .await?
         .ok_or_else(|| Error::not_found(&format!("The package {ns}/{package_id}")))?;
 
@@ -433,12 +431,13 @@ pub async fn delete_package(
         )));
     }
 
-    let paths: Vec<String> = versions
+    let paths: Vec<String> = pkg
+        .versions
         .iter()
         .filter(|v| v.purged_at.is_none())
         .map(|v| v.storage_path.clone())
         .collect();
-    let version_count = versions.len();
+    let version_count = pkg.versions.len();
 
     sqlx::query(r#"DELETE FROM "Packages" WHERE "Id" = $1"#)
         .bind(pkg.id)
@@ -533,17 +532,16 @@ pub async fn purge_version(
     }
     let mut tx = state.db.begin().await?;
     crate::db::lock(&mut tx, ns).await?;
-    let (pkg, mut versions, target_idx) =
-        find_version(&mut tx, ns, package_id, version_text).await?;
-    let storage_path = versions[target_idx].storage_path.clone();
-    let target_ver = versions[target_idx].version.clone();
+    let (mut pkg, target_idx) = find_version(&mut tx, ns, package_id, version_text).await?;
+    let storage_path = pkg.versions[target_idx].storage_path.clone();
+    let target_ver = pkg.versions[target_idx].version.clone();
     let canonical_id = format!("{ns}/{package_id}");
 
-    if versions[target_idx].purged_at.is_none() {
+    if pkg.versions[target_idx].purged_at.is_none() {
         let now = Utc::now();
-        let target_id = versions[target_idx].id;
-        versions[target_idx].yanked = true;
-        versions[target_idx].purged_at = Some(now);
+        let target_id = pkg.versions[target_idx].id;
+        pkg.versions[target_idx].yanked = true;
+        pkg.versions[target_idx].purged_at = Some(now);
 
         sqlx::query(
             r#"UPDATE "PackageVersions"
@@ -556,7 +554,7 @@ pub async fn purge_version(
         .execute(&mut *tx)
         .await?;
 
-        if let Some(live) = latest_version(&pkg, &versions) {
+        if let Some(live) = pkg.latest_version() {
             let (name, desc, tags) = compute_listing(&pkg, live);
             sqlx::query(
                 r#"UPDATE "Packages" SET "Name" = $1, "Description" = $2, "Tags" = $3, "UpdatedAt" = $4 WHERE "Id" = $5"#,

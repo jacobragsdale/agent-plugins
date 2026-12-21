@@ -9,12 +9,12 @@ pub(super) use lifecycle::{
 };
 pub(super) use review::{decide_review, list_public_reviews};
 
+use crate::packages::{load_catalog_packages, load_package, PackageRow, VersionRow};
 use crate::publish::archive::{diff_files, read_zip_files};
 use crate::publish::bindings::{normalize_repo_url, normalize_source_root};
 use crate::publish::model::{
     clip_str, CheckFailure, CheckedArchive, CommitResult, DryRunFile, DryRunView, Provenance,
-    PublishInput, PublishedVersion, SemVer, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED,
-    OFFICIAL_NAMESPACE,
+    PublishInput, PublishedVersion, SemVer, OFFICIAL_NAMESPACE,
 };
 use crate::publish::plans;
 use crate::{AppState, Error, Identity, Result};
@@ -23,81 +23,7 @@ use agent_plugins_package::listing::content_digest_files;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, HashMap};
-
-#[derive(Clone, Debug, sqlx::FromRow)]
-#[sqlx(rename_all = "PascalCase")]
-struct PackageRow {
-    id: i32,
-    namespace: String,
-    package_id: String,
-    name: String,
-    description: String,
-    tags: Vec<String>,
-    created_at: DateTime<Utc>,
-    revoked_at: Option<DateTime<Utc>>,
-    revoked_by_admin: bool,
-    managed_by_git: bool,
-    official_override: bool,
-    source_binding_id: Option<i32>,
-    detached_at: Option<DateTime<Utc>>,
-    listing_revision: i32,
-    listing_digest: Option<String>,
-    listing_json: Option<sqlx::types::Json<Value>>,
-    content_digest: Option<String>,
-}
-
-#[derive(Clone, Debug, sqlx::FromRow)]
-#[sqlx(rename_all = "PascalCase")]
-struct VersionRow {
-    id: i32,
-    package_id: i32,
-    version: String,
-    storage_path: String,
-    archive_digest: String,
-    size_bytes: i64,
-    manifest_json: sqlx::types::Json<Value>,
-    component_kinds: Vec<String>,
-    tags: Vec<String>,
-    published_by: String,
-    published_at: DateTime<Utc>,
-    changelog: Option<String>,
-    yanked: bool,
-    mcp_servers_json: Option<sqlx::types::Json<Value>>,
-    mcp_approval: String,
-    mcp_reviewed_by: Option<String>,
-    purged_at: Option<DateTime<Utc>>,
-    source_repo_url: Option<String>,
-    source_branch: Option<String>,
-    source_path: Option<String>,
-    source_commit: Option<String>,
-    source_root: Option<String>,
-    content_digest: Option<String>,
-    listing_digest: Option<String>,
-    listing_json: Option<sqlx::types::Json<Value>>,
-    listing_revision: i32,
-}
-
-macro_rules! package_cols {
-    () => {
-        r#""Id", "Namespace", "PackageId", "Name", "Description", "Tags",
-    "CreatedAt", "RevokedAt", "RevokedByAdmin", "ManagedByGit", "OfficialOverride",
-    "SourceBindingId", "DetachedAt",
-    "ListingRevision", "ListingDigest", "ListingJson", "ContentDigest""#
-    };
-}
-
-macro_rules! version_cols {
-    () => {
-        r#""Id", "PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes",
-    "ManifestJson", "ComponentKinds", "Tags", "PublishedBy", "PublishedAt",
-    "Changelog", "Yanked", "McpServersJson", "McpApproval", "McpReviewedBy",
-    "PurgedAt", "SourceRepoUrl", "SourceBranch", "SourcePath", "SourceCommit",
-    "SourceRoot", "ContentDigest", "ListingDigest", "ListingJson", "ListingRevision""#
-    };
-}
-
-pub(super) use {package_cols, version_cols};
+use std::collections::BTreeMap;
 
 async fn publisher_exists(conn: &mut PgConnection, ns: &str) -> Result<bool> {
     Ok(
@@ -158,19 +84,19 @@ pub async fn next_version(db: &PgPool, ns: &str, package_id: &str) -> Result<Str
 /// The newest non-yanked version of a non-revoked package, or `None`.
 pub async fn live_version(db: &PgPool, ns: &str, package_id: &str) -> Result<Option<String>> {
     let mut conn = db.acquire().await?;
-    let Some((pkg, versions)) = load_package_with_versions(&mut conn, ns, package_id).await? else {
+    let Some(pkg) = load_package(&mut conn, ns, package_id).await? else {
         return Ok(None);
     };
-    Ok(latest_version(&pkg, &versions).map(|v| v.version.clone()))
+    Ok(pkg.latest_version().map(|v| v.version.clone()))
 }
 
 /// Snapshot of a package's live version and listing revision for drift checks.
 pub async fn live_revision_snapshot(db: &PgPool, ns: &str, package_id: &str) -> Result<Value> {
     let mut conn = db.acquire().await?;
-    let Some((pkg, versions)) = load_package_with_versions(&mut conn, ns, package_id).await? else {
+    let Some(pkg) = load_package(&mut conn, ns, package_id).await? else {
         return Ok(json!({ "version": null, "listingRevision": 0, "managedByGit": false }));
     };
-    let live = latest_version(&pkg, &versions).map(|v| v.version.clone());
+    let live = pkg.latest_version().map(|v| v.version.clone());
     Ok(json!({
         "version": live,
         "listingRevision": pkg.listing_revision,
@@ -201,10 +127,10 @@ pub async fn compare_digests(
     checked: &CheckedArchive,
 ) -> Result<DigestComparison> {
     let mut conn = state.db.acquire().await?;
-    let Some((pkg, versions)) = load_package_with_versions(&mut conn, ns, package_id).await? else {
+    let Some(pkg) = load_package(&mut conn, ns, package_id).await? else {
         return Ok(DigestComparison::Changed);
     };
-    let Some(live) = latest_version(&pkg, &versions) else {
+    let Some(live) = pkg.latest_version() else {
         return Ok(DigestComparison::Changed);
     };
     let live_ver = live.version.clone();
@@ -461,37 +387,10 @@ pub async fn managed_packages_for_repo(
 ) -> Result<Vec<String>> {
     let norm_url = normalize_repo_url(repo_url);
     let norm_root = normalize_source_root(Some(source_root))?;
-    let packages: Vec<PackageRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        package_cols!(),
-        r#" FROM "Packages"
-           WHERE "Namespace" = $1 AND "ManagedByGit" = true AND "RevokedAt" IS NULL"#
-    ))
-    .bind(ns)
-    .fetch_all(db)
-    .await?;
-    if packages.is_empty() {
-        return Ok(Vec::new());
-    }
-    let ids: Vec<i32> = packages.iter().map(|p| p.id).collect();
-    let versions: Vec<VersionRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        version_cols!(),
-        r#" FROM "PackageVersions"
-           WHERE "PackageId" = ANY($1) AND NOT "Yanked""#
-    ))
-    .bind(&ids)
-    .fetch_all(db)
-    .await?;
-    let mut by_pkg: HashMap<i32, Vec<VersionRow>> = HashMap::new();
-    for v in versions {
-        by_pkg.entry(v.package_id).or_default().push(v);
-    }
-
+    let packages = load_catalog_packages(db, Some(ns)).await?;
     let mut out = Vec::new();
-    for pkg in &packages {
-        let pkg_versions = by_pkg.get(&pkg.id).map(Vec::as_slice).unwrap_or(&[]);
-        if let Some(live) = latest_version(pkg, pkg_versions) {
+    for pkg in packages.iter().filter(|pkg| pkg.managed_by_git) {
+        if let Some(live) = pkg.latest_version() {
             let ver_url = live.source_repo_url.as_deref().map(normalize_repo_url);
             let ver_root = normalize_source_root(live.source_root.as_deref())
                 .unwrap_or_else(|_| ".".to_string());
@@ -505,88 +404,27 @@ pub async fn managed_packages_for_repo(
     Ok(out)
 }
 
-async fn load_package(
-    conn: &mut PgConnection,
-    ns: &str,
-    package_id: &str,
-) -> Result<Option<PackageRow>> {
-    let row: Option<PackageRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        package_cols!(),
-        r#" FROM "Packages"
-           WHERE "Namespace" = $1 AND "PackageId" = $2"#
-    ))
-    .bind(ns)
-    .bind(package_id)
-    .fetch_optional(conn)
-    .await?;
-    Ok(row)
-}
-
-async fn load_package_with_versions(
-    conn: &mut PgConnection,
-    ns: &str,
-    package_id: &str,
-) -> Result<Option<(PackageRow, Vec<VersionRow>)>> {
-    let Some(pkg) = load_package(&mut *conn, ns, package_id).await? else {
-        return Ok(None);
-    };
-    let versions: Vec<VersionRow> = sqlx::query_as(concat!(
-        r#"SELECT "#,
-        version_cols!(),
-        r#" FROM "PackageVersions"
-           WHERE "PackageId" = $1"#
-    ))
-    .bind(pkg.id)
-    .fetch_all(conn)
-    .await?;
-    Ok(Some((pkg, versions)))
-}
-
 async fn find_version(
     conn: &mut PgConnection,
     ns: &str,
     package_id: &str,
     version_text: &str,
-) -> Result<(PackageRow, Vec<VersionRow>, usize)> {
-    let Some((pkg, versions)) = load_package_with_versions(conn, ns, package_id).await? else {
+) -> Result<(PackageRow, usize)> {
+    let Some(pkg) = load_package(conn, ns, package_id).await? else {
         return Err(Error::not_found(&format!(
             "{ns}/{package_id} {version_text}"
         )));
     };
-    let Some(idx) = versions.iter().position(|v| v.version == version_text) else {
+    let Some(idx) = pkg.versions.iter().position(|v| v.version == version_text) else {
         return Err(Error::not_found(&format!(
             "{ns}/{package_id} {version_text}"
         )));
     };
-    Ok((pkg, versions, idx))
-}
-
-fn latest_version<'a>(pkg: &PackageRow, versions: &'a [VersionRow]) -> Option<&'a VersionRow> {
-    if pkg.revoked_at.is_some() {
-        return None;
-    }
-    versions
-        .iter()
-        .filter(|v| !v.yanked)
-        .max_by_key(|v| SemVer::try_parse(&v.version))
-}
-
-fn reviewed_version<'a>(pkg: &PackageRow, versions: &'a [VersionRow]) -> Option<&'a VersionRow> {
-    if pkg.revoked_at.is_some() {
-        return None;
-    }
-    versions
-        .iter()
-        .filter(|v| {
-            !v.yanked
-                && (v.mcp_approval == APPROVAL_NOT_REQUIRED || v.mcp_approval == APPROVAL_APPROVED)
-        })
-        .max_by_key(|v| SemVer::try_parse(&v.version))
+    Ok((pkg, idx))
 }
 
 fn compute_listing(pkg: &PackageRow, ver: &VersionRow) -> (String, String, Vec<String>) {
-    let manifest = ver.manifest_json.0.as_object();
+    let manifest = ver.manifest_json.as_object();
     let name = manifest
         .and_then(|m| m.get("name"))
         .and_then(Value::as_str)

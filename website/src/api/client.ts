@@ -22,7 +22,8 @@ export interface SetupReport {
   >;
 }
 
-export interface ConnectedApp {
+export interface ConnectedDevice {
+  readonly device: string;
   readonly setup?: SetupReport | null;
   readonly os?: string | null;
   readonly version?: string | null;
@@ -30,10 +31,6 @@ export interface ConnectedApp {
   readonly agents?: readonly string[] | null;
   readonly lastSeenAt?: string | null;
   readonly installed?: readonly string[] | null;
-}
-
-export interface ConnectedDevice extends ConnectedApp {
-  readonly device: string;
 }
 
 export interface Me {
@@ -44,10 +41,9 @@ export interface Me {
   readonly admin: boolean;
   readonly groups: readonly string[];
   readonly teams: readonly TeamMembership[];
-  readonly app: ConnectedApp | null;
   readonly department?: string | null;
   readonly title?: string | null;
-  readonly devices?: readonly ConnectedDevice[];
+  readonly devices: readonly ConnectedDevice[];
 }
 
 export interface Publisher {
@@ -194,11 +190,8 @@ export interface SearchResponse {
 
 export interface SearchQueryParams {
   readonly q: string;
-  readonly kind?: string | undefined;
   readonly tier?: QualityTier | undefined;
   readonly team?: string | undefined;
-  readonly mode?: "explicit" | "nudge" | undefined;
-  readonly limit?: number | undefined;
 }
 
 export interface StarterBundleRecommendation {
@@ -498,8 +491,6 @@ export interface DownloadsManifest {
   readonly release: {
     readonly version?: string;
     readonly platforms?: readonly { readonly id: string; readonly file?: string | null }[];
-    readonly windows?: { readonly url?: string; readonly filename?: string };
-    readonly linux?: { readonly url?: string; readonly filename?: string };
   } | null;
 }
 
@@ -524,10 +515,7 @@ export async function fetchPackageFile(
     if (contentType.startsWith("image/") && !disposition.includes("attachment")) {
       return { kind: "image", blob: res.data, contentType };
     }
-    if (
-      disposition.includes("attachment") ||
-      contentType.startsWith("application/octet-stream")
-    ) {
+    if (disposition.includes("attachment") || contentType.startsWith("application/octet-stream")) {
       return { kind: "binary", blob: res.data, contentType };
     }
     return res.data.text();
@@ -582,16 +570,7 @@ export const keys = {
   pkg: (ns: string, pkg: string) => ["package", ns, pkg] as const,
   preferences: ["preferences"] as const,
   recommendations: ["recommendations"] as const,
-  search: (params: SearchQueryParams) =>
-    [
-      "search",
-      params.q,
-      params.kind ?? "",
-      params.tier ?? "",
-      params.team ?? "",
-      params.mode ?? "explicit",
-      params.limit ?? 50,
-    ] as const,
+  search: ({ q, tier, team }: SearchQueryParams) => ["search", q, tier, team] as const,
   team: (ns: string) => ["team", ns] as const,
   teams: ["teams"] as const,
   tokens: (ns: string) => ["tokens", ns] as const,
@@ -651,27 +630,26 @@ export function canManageNamespace(
   return me.teams.some((t) => t.namespace === ns && t.owner);
 }
 
-export function useSearch(params: SearchQueryParams, enabled = true) {
-  const trimmed = params.q.trim();
-  const normalized: SearchQueryParams = { ...params, q: trimmed };
-  return useQuery({
-    enabled: enabled && trimmed.length > 0,
-    queryFn: ({ signal }) => {
-      const qs = new URLSearchParams();
-      qs.set("q", trimmed);
-      if (normalized.kind) qs.set("kind", normalized.kind);
-      if (normalized.tier) qs.set("tier", normalized.tier);
-      if (normalized.team) qs.set("team", normalized.team);
-      qs.set("mode", normalized.mode ?? "explicit");
-      if (normalized.limit !== undefined) qs.set("limit", String(normalized.limit));
+/** Ranked by the marketplace, for the catalog and for quick search. */
+export function searchQuery(params: SearchQueryParams) {
+  const q = params.q.trim();
+  return {
+    queryFn: ({ signal }: { readonly signal: AbortSignal }) => {
+      const qs = new URLSearchParams({ q, mode: "explicit", limit: "100" });
+      if (params.tier) qs.set("tier", params.tier);
+      if (params.team) qs.set("team", params.team);
       return loadSearchPages((offset) => {
         qs.set("offset", String(offset));
         return getJson<SearchResponse>(`/v2/search?${qs.toString()}`, signal);
       }, signal);
     },
-    queryKey: keys.search(normalized),
+    queryKey: keys.search({ ...params, q }),
     retry: false,
-  });
+  };
+}
+
+export function useSearch(params: SearchQueryParams) {
+  return useQuery({ ...searchQuery(params), enabled: params.q.trim().length > 0 });
 }
 
 export function useBundle(ns: string, bundleId: string) {

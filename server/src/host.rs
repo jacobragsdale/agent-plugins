@@ -36,32 +36,18 @@ struct MeView {
     groups: Vec<String>,
     teams: Vec<crate::auth::Team>,
     token: Option<crate::auth::Token>,
-    app: Option<Value>,
     devices: Vec<Value>,
 }
 
-// Filter on read so existing heartbeats and reports from older helpers
-// stay useful without changing historical data or plugin identifiers.
+// Filter on read so heartbeats from the desktop app stay useful without
+// changing historical data or plugin identifiers.
 pub(crate) fn retired_agent(id: &str) -> bool {
     id.eq_ignore_ascii_case("claude-desktop") || id.eq_ignore_ascii_case("Claude Desktop")
 }
 
 fn filter_device_agents(device: &mut Value) {
-    fn filter(value: Option<&mut Value>) {
-        if let Some(Value::Array(ids)) = value {
-            ids.retain(|v| !v.as_str().is_some_and(retired_agent));
-        }
-    }
-    filter(device.get_mut("agents"));
-    if let Some(setup) = device.get_mut("setup") {
-        filter(setup.get_mut("detected"));
-        filter(setup.get_mut("repair"));
-        if let Some(Value::Object(packages)) = setup.get_mut("packages") {
-            for package in packages.values_mut() {
-                filter(package.get_mut("apps"));
-                filter(package.get_mut("connectors"));
-            }
-        }
+    if let Some(Value::Array(ids)) = device.get_mut("agents") {
+        ids.retain(|v| !v.as_str().is_some_and(retired_agent));
     }
 }
 
@@ -115,7 +101,6 @@ pub(crate) async fn me(
     .fetch_all(&s.db)
     .await?;
     devices.iter_mut().for_each(filter_device_agents);
-    let app = devices.first().cloned();
     Ok(Json(MeView {
         account: user.account,
         namespace: user.namespace,
@@ -127,7 +112,6 @@ pub(crate) async fn me(
         groups: user.groups,
         teams: user.teams,
         token: user.token,
-        app,
         devices,
     }))
 }

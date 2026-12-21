@@ -1,7 +1,5 @@
-use super::{
-    claim_publisher, compute_listing, latest_version, load_package_with_versions, policy_digest,
-    publisher_exists, reviewed_version, PackageRow, VersionRow,
-};
+use super::{claim_publisher, compute_listing, policy_digest, publisher_exists};
+use crate::packages::{load_package, PackageRow, VersionRow};
 use crate::publish::archive::{inspect_archive, inspect_archive_for_audience, read_zip_files};
 use crate::publish::bindings::{normalize_repo_url, normalize_source_root};
 use crate::publish::model::{
@@ -67,14 +65,13 @@ pub(super) async fn apply_listing_only(
 
     let mut tx = state.db.begin().await.map_err(Error::from)?;
     crate::db::lock(&mut tx, ns).await?;
-    let Some((mut pkg, versions)) = load_package_with_versions(&mut tx, ns, package_id).await?
-    else {
+    let Some(mut pkg) = load_package(&mut tx, ns, package_id).await? else {
         return Err(Error::not_found(&format!("The package {ns}/{package_id}")).into());
     };
-    let Some(live) = latest_version(&pkg, &versions).cloned() else {
+    let Some(live) = pkg.latest_version().cloned() else {
         return Err(Error::not_found(&format!("Live version of {ns}/{package_id}")).into());
     };
-    check_source_control(&pkg, &versions, provenance)?;
+    check_source_control(&pkg, provenance)?;
 
     if enforce {
         let audience =
@@ -261,7 +258,7 @@ impl<'a> PreparedPublish<'a> {
             || state.config.flag("Publishing__EnforceMetadataFloor", false);
         if enforce_floor {
             let mut conn = state.db.acquire().await.map_err(Error::from)?;
-            let existing_pkg = super::load_package(&mut conn, &input.namespace, &input.package_id)
+            let existing_pkg = load_package(&mut conn, &input.namespace, &input.package_id)
                 .await
                 .map_err(CheckFailure::Error)?;
             drop(conn);
@@ -362,7 +359,7 @@ impl<'a> PreparedPublish<'a> {
         let now = Utc::now();
         let mut tx = state.db.begin().await?;
         crate::db::lock(&mut tx, ns).await?;
-        let existing = load_package_with_versions(&mut tx, ns, package_id).await?;
+        let existing = load_package(&mut tx, ns, package_id).await?;
 
         if intent == Intent::Publish {
             if let Some(plan_id) = self.input.if_plan {
@@ -382,23 +379,23 @@ impl<'a> PreparedPublish<'a> {
         }
         claim_publisher(&mut tx, ns, now).await?;
         let is_new_pkg = existing.is_none();
-        let (mut pkg, versions) = match existing {
-            Some(rows) => rows,
-            None => (self.create_package(&mut tx, now).await?, Vec::new()),
+        let mut pkg = match existing {
+            Some(pkg) => pkg,
+            None => self.create_package(&mut tx, now).await?,
         };
-        let previous = latest_version(&pkg, &versions).map(|v| v.storage_path.clone());
+        let previous = pkg.latest_version().map(|v| v.storage_path.clone());
         let next_listing_rev = if is_new_pkg {
             1
         } else {
             pkg.listing_revision.saturating_add(1)
         };
         let version = self
-            .insert_version(&mut tx, pkg.id, &versions, &path, next_listing_rev, now)
+            .insert_version(&mut tx, &pkg, &path, next_listing_rev, now)
             .await?;
         pkg.listing_revision = next_listing_rev;
         self.update_listing(&mut tx, &mut pkg, &version).await?;
         self.record_publish(&mut tx, &version, is_new_pkg).await?;
-        let mut warnings = review_warnings(&pkg, &versions, &version);
+        let mut warnings = review_warnings(&pkg, &version);
         for w in &self.checked.warnings {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
@@ -433,7 +430,7 @@ impl<'a> PreparedPublish<'a> {
         conn: &mut PgConnection,
         state: &AppState,
         plan_id: uuid::Uuid,
-        existing: Option<&(PackageRow, Vec<VersionRow>)>,
+        existing: Option<&PackageRow>,
     ) -> Result<Option<CommitResult>> {
         let Some(plan) = plans::load_plan(conn, plan_id).await? else {
             return Err(plans::plan_drift(format!(
@@ -506,9 +503,9 @@ impl<'a> PreparedPublish<'a> {
                 "Marketplace publishing policy changed since the preview. Run --dry-run again.",
             ));
         }
-        if let Some((pkg, versions)) = existing {
+        if let Some(pkg) = existing {
             let current_rev = json!({
-                "version": latest_version(pkg, versions).map(|v| v.version.clone()),
+                "version": pkg.latest_version().map(|v| v.version.clone()),
                 "listingRevision": pkg.listing_revision,
                 "managedByGit": pkg.managed_by_git,
             });
@@ -524,7 +521,7 @@ impl<'a> PreparedPublish<'a> {
     async fn preflight(&self, db: &PgPool) -> Result<Option<CommitResult>> {
         let mut conn = db.acquire().await?;
         let ns = &self.input.namespace;
-        let existing = load_package_with_versions(&mut conn, ns, &self.input.package_id).await?;
+        let existing = load_package(&mut conn, ns, &self.input.package_id).await?;
         if let Some(retry) = self
             .check(&mut conn, existing.as_ref(), Intent::Publish)
             .await?
@@ -541,14 +538,14 @@ impl<'a> PreparedPublish<'a> {
     async fn check(
         &self,
         conn: &mut PgConnection,
-        existing: Option<&(PackageRow, Vec<VersionRow>)>,
+        existing: Option<&PackageRow>,
         intent: Intent,
     ) -> Result<Option<CommitResult>> {
         let ns = &self.input.namespace;
         let package_id = &self.input.package_id;
         let canonical_id = &self.canonical_id;
         let version_str = &self.version;
-        let Some((pkg, versions)) = existing else {
+        let Some(pkg) = existing else {
             let bundle_exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "Bundles" WHERE "Namespace" = $1 AND "BundleId" = $2
@@ -565,7 +562,7 @@ impl<'a> PreparedPublish<'a> {
             }
             return Ok(None);
         };
-        if let Some(published) = versions.iter().find(|v| v.version == *version_str) {
+        if let Some(published) = pkg.versions.iter().find(|v| v.version == *version_str) {
             if intent != Intent::Preview
                 && published.archive_digest == self.digest
                 && published.purged_at.is_none()
@@ -579,7 +576,7 @@ impl<'a> PreparedPublish<'a> {
                 &format!(
                     "{canonical_id} {version_str} was already published, and version numbers are never reused (even after a withdrawal)."
                 ),
-                versions,
+                &pkg.versions,
             ));
         }
         if pkg.revoked_at.is_some() {
@@ -590,14 +587,13 @@ impl<'a> PreparedPublish<'a> {
             }));
         }
 
-        check_source_control(pkg, versions, self.input.provenance.as_ref())?;
+        check_source_control(pkg, self.input.provenance.as_ref())?;
 
-        let previous = latest_version(pkg, versions);
-        if let Some(prev) = previous {
-            if SemVer::try_parse(&prev.version).is_some_and(|live| self.semver < live) {
+        if let Some(prev) = pkg.latest_version() {
+            if prev.semver().is_some_and(|live| self.semver < live) {
                 return Err(version_conflict(
                     &format!("{canonical_id} {version_str} is lower than the live version {}, so no PC would get it.", prev.version),
-                    versions,
+                    &pkg.versions,
                 ));
             }
         }
@@ -614,15 +610,14 @@ impl<'a> PreparedPublish<'a> {
             .execute(&mut *conn)
             .await?;
         let binding_id = self.input.provenance.as_ref().and_then(|p| p.binding_id);
-        Ok(sqlx::query_as(concat!(
+        Ok(sqlx::query_as(
             r#"INSERT INTO "Packages" (
                 "Namespace", "PackageId", "Name", "Description", "Tags",
                 "CreatedAt", "UpdatedAt", "RevokedByAdmin", "ManagedByGit",
                 "SourceBindingId", "ListingRevision", "ListingDigest", "ListingJson", "ContentDigest"
             ) VALUES ($1, $2, $2, $2, '{}', $3, $3, false, $4, $5, 1, $6, $7, $8)
-            RETURNING "#,
-            super::package_cols!()
-        ))
+            RETURNING *"#,
+        )
         .bind(&self.input.namespace)
         .bind(&self.input.package_id)
         .bind(now)
@@ -638,8 +633,7 @@ impl<'a> PreparedPublish<'a> {
     async fn insert_version(
         &self,
         conn: &mut PgConnection,
-        package_id: i32,
-        versions: &[VersionRow],
+        pkg: &PackageRow,
         path: &str,
         listing_revision: i32,
         now: DateTime<Utc>,
@@ -648,13 +642,13 @@ impl<'a> PreparedPublish<'a> {
         let source = self.input.provenance.as_ref();
         let (approval, reviewed_by, reviewed_at) = decide_approval(
             self.user,
-            versions,
+            &pkg.versions,
             &facts.mcp_servers,
             &self.allowed_domains,
             self.auto_approve,
             now,
         );
-        Ok(sqlx::query_as(concat!(
+        Ok(sqlx::query_as(
             r#"INSERT INTO "PackageVersions" (
                "PackageId", "Version", "StoragePath", "ArchiveDigest", "SizeBytes",
                "ManifestJson", "ComponentKinds", "PublishedBy", "PublishedAt", "Changelog",
@@ -672,10 +666,9 @@ impl<'a> PreparedPublish<'a> {
                $23, $24, $25, $26,
                $27, $28, $29
            )
-           RETURNING "#,
-            super::version_cols!()
-        ))
-        .bind(package_id)
+           RETURNING *"#,
+        )
+        .bind(pkg.id)
         .bind(&self.version)
         .bind(path)
         .bind(&self.digest)
@@ -834,12 +827,8 @@ impl<'a> PreparedPublish<'a> {
 /// - Direct publishes cannot overwrite Git-managed items (pointing at the owning Git source).
 /// - Git publishes cannot silently hijack directly-managed or detached items (require owner adoption).
 /// - Git publishes from a different repo or source root collide and are refused.
-fn check_source_control(
-    pkg: &PackageRow,
-    versions: &[VersionRow],
-    provenance: Option<&Provenance>,
-) -> Result<()> {
-    let live = latest_version(pkg, versions);
+fn check_source_control(pkg: &PackageRow, provenance: Option<&Provenance>) -> Result<()> {
+    let live = pkg.latest_version();
     match provenance {
         None => {
             if pkg.managed_by_git {
@@ -985,14 +974,10 @@ async fn determine_audience_floor(
     }
 }
 
-fn review_warnings(
-    pkg: &PackageRow,
-    versions: &[VersionRow],
-    new_version: &VersionRow,
-) -> Vec<String> {
+fn review_warnings(pkg: &PackageRow, new_version: &VersionRow) -> Vec<String> {
     if new_version.mcp_approval != APPROVAL_PENDING {
         Vec::new()
-    } else if let Some(rev) = reviewed_version(pkg, versions) {
+    } else if let Some(rev) = pkg.reviewed_version() {
         vec![format!(
             "Everyone keeps getting {} {} until an admin approves the MCP servers in {}.",
             pkg.name, rev.version, new_version.version
@@ -1084,10 +1069,10 @@ fn decide_approval(
         .filter(|v| {
             v.mcp_approval == APPROVAL_APPROVED
                 && McpServerFacts::launch_spec(&McpServerFacts::from_json(
-                    v.mcp_servers_json.as_ref().map(|j| &j.0),
+                    v.mcp_servers_json.as_ref(),
                 )) == spec
         })
-        .max_by_key(|v| SemVer::try_parse(&v.version));
+        .max_by_key(|v| v.semver());
 
     if user.is_admin {
         (APPROVAL_APPROVED, Some(user.account.clone()), Some(now))
@@ -1112,9 +1097,9 @@ fn version_view(
     warnings: Vec<String>,
     allowed_domains: &[String],
 ) -> PublishedVersion {
-    let servers = McpServerFacts::from_json(ver.mcp_servers_json.as_ref().map(|j| &j.0));
+    let servers = McpServerFacts::from_json(ver.mcp_servers_json.as_ref());
     PublishedVersion {
-        id: format!("{}/{}", pkg.namespace, pkg.package_id),
+        id: pkg.canonical_id(),
         namespace: pkg.namespace.clone(),
         package_id: pkg.package_id.clone(),
         version: ver.version.clone(),

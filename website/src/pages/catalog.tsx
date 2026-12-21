@@ -35,7 +35,7 @@ import {
   hasSkill,
   isMcpServer,
   publisher,
-  resolveCatalogResults,
+  catalogResults,
 } from "#catalog.ts";
 import type { Kind, Search } from "#catalog.ts";
 import { PackageCard } from "#components/package-card.tsx";
@@ -196,20 +196,15 @@ export function CatalogPage({
   const wantCurated = mode === "home" && kind === "all" && !hasActiveFilter;
 
   const recommendations = useRecommendations(mode === "home");
-  const serverSearch = useSearch(
-    {
-      q: debouncedQuery,
-      kind: undefined,
-      tier: search.tier,
-      team: search.team,
-      mode: "explicit",
-      limit: 100,
-    },
-    debouncedQuery.length > 0,
-  );
+  const serverSearch = useSearch({
+    q: debouncedQuery,
+    tier: search.tier,
+    team: search.team,
+  });
 
   const searching =
     Boolean(trimmedQuery) && (trimmedQuery !== debouncedQuery || serverSearch.isLoading);
+  const failed = trimmedQuery ? serverSearch : catalog;
   const loadingCards = catalog.isLoading || me.isLoading || preferences.isLoading;
   const currentPath =
     mode === "home" && kind === "all"
@@ -233,14 +228,15 @@ export function CatalogPage({
   const installed = installedOnPrimaryDevice(me.data);
   const department = recommendations.data?.department ?? me.data?.department ?? null;
 
-  const { results, tabCounts, reasonById, matchedTermsById } = resolveCatalogResults({
+  const { results, tabCounts } = catalogResults({
     packages,
     search,
     kind,
     installed,
-    serverData: serverSearch.data,
+    found: serverSearch.data,
     hidden: declinedSet,
   });
+  const hits = new Map(serverSearch.data?.results.map((hit) => [hit.package.id, hit]));
 
   const handleDecline = (pkg: CatalogPackage) => {
     if (hidingIds.has(pkg.id)) return;
@@ -586,19 +582,6 @@ export function CatalogPage({
                 ))}
               </div>
             )}
-            {trimmedQuery && !searching && serverSearch.isError && (
-              <p role="alert" className="mb-3 text-sm">
-                Showing local matches. Ranked search is unavailable.{" "}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={serverSearch.isFetching}
-                  onClick={() => void serverSearch.refetch()}
-                >
-                  Try again
-                </Button>
-              </p>
-            )}
             <span className="sr-only" role="status">
               {searching || loadingCards
                 ? "Loading results"
@@ -612,11 +595,15 @@ export function CatalogPage({
                   <Skeleton key={n} className="h-[220px] rounded-xl" />
                 ))}
               </div>
-            ) : catalog.isError ? (
+            ) : failed.isError ? (
               <div role="alert" className="space-y-3 py-12 text-center">
-                <p>We couldn’t load the catalog.</p>
-                <Button disabled={catalog.isFetching} onClick={() => void catalog.refetch()}>
-                  {catalog.isFetching ? "Loading…" : "Try again"}
+                <p>
+                  {trimmedQuery
+                    ? "Search is unavailable right now."
+                    : "We couldn’t load the catalog."}
+                </p>
+                <Button disabled={failed.isFetching} onClick={() => void failed.refetch()}>
+                  {failed.isFetching ? "Loading…" : "Try again"}
                 </Button>
               </div>
             ) : results.length === 0 ? (
@@ -660,8 +647,8 @@ export function CatalogPage({
                     pkg={pkg}
                     installed={installed.has(pkg.id)}
                     department={department}
-                    reason={reasonById.get(pkg.id)}
-                    matchedTerms={matchedTermsById.get(pkg.id)}
+                    reason={trimmedQuery ? hits.get(pkg.id)?.reason : undefined}
+                    matchedTerms={trimmedQuery ? hits.get(pkg.id)?.matchedTerms : undefined}
                     hiding={hidingIds.has(pkg.id)}
                     onDecline={trimmedQuery ? () => handleDecline(pkg) : undefined}
                   />

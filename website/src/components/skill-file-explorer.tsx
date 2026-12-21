@@ -380,7 +380,7 @@ export function SkillFileExplorer({
                 tabIndex={0}
                 role="region"
                 aria-label="File preview"
-                className="h-full overflow-y-auto p-5"
+                className="h-full overflow-y-auto p-5 contain-paint"
               >
                 <MarkdownPreview content={markdown ?? ""} />
               </div>

@@ -58,6 +58,7 @@ impl McpServerFacts {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillFacts {
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -79,6 +80,14 @@ pub struct SkillFacts {
     pub depends_on_mcp: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<agent_plugins_package::listing::NormalizedListing>,
+}
+
+impl SkillFacts {
+    pub fn from_json(value: Option<&serde_json::Value>) -> Vec<Self> {
+        value
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// Ordinal comparison matching .NET `StringComparer.Ordinal` (UTF-16 code-unit order).

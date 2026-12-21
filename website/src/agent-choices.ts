@@ -1,5 +1,11 @@
 import type { ConnectedDevice } from "#api/client.ts";
 
+// The retired desktop app and helpers from before 3.0 cannot answer the
+// portal's requests. They are offered the current helper instead.
+export function isCurrentHelper(version?: string | null): boolean {
+  return Number((version ?? "").split(".")[0]) >= 3;
+}
+
 const supported = [
   "cursor",
   "grok-build",
@@ -10,26 +16,16 @@ const supported = [
   "chatgpt",
 ];
 
-// Older helpers reported both the desktop and terminal adapters. Keep the
-// configured ID so connector approvals still address the correct file.
 export function detectedAgents(device: ConnectedDevice) {
-  const known = new Set(device.setup?.detected ?? []);
-  const selected = device.agents ?? [];
-  if (known.has("cursor") && known.has("grok-build")) {
-    known.delete(
-      selected.includes("grok-build") && !selected.includes("cursor") ? "cursor" : "grok-build",
-    );
-  }
-  return supported.filter((id) => known.has(id));
+  return supported.filter((id) => device.setup?.detected.includes(id));
 }
 
 export function connectedAgents(device?: ConnectedDevice | null) {
-  const selected = new Set(device?.agents ?? []);
-  if (!device?.setup) {
-    if (selected.has("cursor")) selected.delete("grok-build");
-    return [...selected].filter((id) => Object.hasOwn(APP_LABELS, id));
-  }
-  return detectedAgents(device).filter((id) => selected.has(id));
+  const selected = device?.agents ?? [];
+  // A computer that never ran setup reports its agents without the details.
+  return device?.setup
+    ? detectedAgents(device).filter((id) => selected.includes(id))
+    : selected.filter((id) => Object.hasOwn(APP_LABELS, id));
 }
 
 // Mirrors SkillProjection::SharedAgents in the helper. A connector binding

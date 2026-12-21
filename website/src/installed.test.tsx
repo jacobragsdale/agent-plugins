@@ -25,7 +25,6 @@ function renderInstalled(device: ConnectedDevice) {
     admin: false,
     groups: [],
     teams: [],
-    app: device,
     devices: [device],
   };
   const queryClient = new QueryClient({
@@ -60,7 +59,7 @@ describe("InstalledPage zero-plugin uninstall", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows Uninstall Agent Plugins for a v2.3.6 helper with no plugins and no setup report yet", () => {
+  it("shows Uninstall Agent Plugins for a helper with no plugins and no setup report yet", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise<Response>(() => {})),
@@ -68,15 +67,14 @@ describe("InstalledPage zero-plugin uninstall", () => {
     renderInstalled({
       device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
-      version: "2.3.6",
+      version: "3.0.0",
       agents: ["cursor"],
       installed: [],
       setup: null,
       lastSeenAt: new Date().toISOString(),
     });
 
-    expect(screen.queryByText(/Update Agent Plugins to change agents/i)).toBeNull();
-    expect(screen.getByRole("button", { name: "Scan again" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Download Agent Plugins" })).toBeTruthy();
 
     act(() => screen.getByRole("button", { name: /Manage/i }).click());
     const uninstallBtn = screen.getByRole("button", { name: "Uninstall Agent Plugins" });
@@ -89,19 +87,19 @@ describe("InstalledPage zero-plugin uninstall", () => {
     act(() => within(dialog).getByRole("button", { name: "Cancel" }).click());
   });
 
-  it("still prompts legacy helpers (< 2.2) to update instead of showing Uninstall Agent Plugins", () => {
+  it("offers the desktop app and older helpers the update instead of controls they cannot answer", () => {
     renderInstalled({
       device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
-      version: "2.1.0",
+      version: "2.0.0",
       agents: ["cursor"],
       installed: [],
       setup: null,
       lastSeenAt: new Date().toISOString(),
     });
 
-    expect(screen.getByText(/Update Agent Plugins to change agents/i)).toBeTruthy();
-    act(() => screen.getByRole("button", { name: /Manage/i }).click());
+    expect(screen.getByRole("heading", { name: "Update Agent Plugins" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Download update" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Uninstall Agent Plugins" })).toBeNull();
   });
 
@@ -109,7 +107,7 @@ describe("InstalledPage zero-plugin uninstall", () => {
     renderInstalled({
       device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
-      version: "2.3.6",
+      version: "3.0.0",
       agents: ["cursor"],
       installed: [],
       setup: { detected: ["cursor"], repair: [], packages: {} },
@@ -131,7 +129,7 @@ describe("InstalledPage zero-plugin uninstall", () => {
     renderInstalled({
       device: "CONTOSO-PC:windows",
       os: "windows/10.0.26300.10251",
-      version: "2.3.6",
+      version: "3.0.0",
       agents: ["claude-desktop"],
       installed: [],
       setup: null,

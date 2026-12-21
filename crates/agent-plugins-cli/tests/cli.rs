@@ -1131,7 +1131,7 @@ fn portable_sync_leaves_user_path_alone() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
+fn setup_loopback_requires_its_token_and_connects_once() {
     use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
     // Match an installed editor with its product metadata, not just a command name.
@@ -1148,10 +1148,7 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
     std::fs::write(&opener, "#!/bin/sh\nprintf '%s' \"$1\" > \"$TMPDIR/url\"\n").unwrap();
     std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut child = sandbox
-        .command(&[
-            "handle-link",
-            "agent-plugins://setup?install=contoso%2Fstarter&kind=bundle",
-        ])
+        .command(&["setup"])
         .env("PATH", sandbox.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1175,20 +1172,9 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
         let endpoint =
             |method, path: &str| client.request(method, format!("{base}/api/setup/{path}"));
         use reqwest::Method;
-        assert_eq!(
-            endpoint(Method::GET, "pending-review")
-                .send()
-                .unwrap()
-                .status(),
-            403
-        );
-        assert_eq!(
-            endpoint(Method::POST, "pending-apply")
-                .send()
-                .unwrap()
-                .status(),
-            403
-        );
+        for (method, path) in [(Method::GET, "state"), (Method::POST, "apply")] {
+            assert_eq!(endpoint(method, path).send().unwrap().status(), 403);
+        }
         let send = |method, path: &str, body: &str| {
             endpoint(method, path)
                 .header("X-Setup-Token", token)
@@ -1196,9 +1182,7 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
                 .send()
                 .unwrap()
         };
-        assert_eq!(send(Method::GET, "pending-review", "").status(), 400);
         let state = send(Method::GET, "state", "").json::<Value>().unwrap();
-        assert_eq!(state["pendingInstall"]["kind"], "bundle");
         let choices = state["apps"].as_array().unwrap();
         assert!(choices.iter().all(|a| a["detected"] == true));
         assert!(choices
@@ -1212,8 +1196,11 @@ fn setup_loopback_requires_token_and_a_separate_review_after_connect() {
         let result = send(Method::POST, "apply", r#"{"apps":["cursor"]}"#)
             .json::<Value>()
             .unwrap();
-        assert_eq!(result["pendingInstall"], state["pendingInstall"]);
-        assert_eq!(send(Method::POST, "pending-apply", "{}").status(), 400);
+        assert_eq!(result["connected"][0]["id"], "cursor");
+        assert_eq!(
+            send(Method::POST, "apply", r#"{"apps":["cursor"]}"#).status(),
+            400
+        );
         assert_eq!(
             send(Method::POST, "done", r#"{"reason":"unload"}"#).status(),
             200

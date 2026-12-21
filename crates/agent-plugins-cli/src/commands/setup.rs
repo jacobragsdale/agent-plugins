@@ -1,18 +1,15 @@
-//! A one-shot, loopback-only browser window for setup and plugin approval.
+//! A one-shot, loopback-only browser window for setup and plugin settings.
 
 #[cfg(windows)]
 mod desktop;
 
-use super::handle_link::{self, PendingInstall, PendingInstallKind};
 use crate::cli::SetupArgs;
 use crate::error::CliError;
 use crate::output::Report;
 use agent_plugins_core::adapters;
 use agent_plugins_core::agent_profiles::{self, TargetId};
-use agent_plugins_core::delivery::Catalog;
 use agent_plugins_core::fs_retry;
 use agent_plugins_core::locator;
-use agent_plugins_core::marketplace;
 use agent_plugins_core::paths::SystemPaths;
 use agent_plugins_core::state::{kv_get, kv_set};
 use serde::Deserialize;
@@ -29,38 +26,6 @@ const BUNDLED_PUBLISH_SKILL_MD: &str =
 pub(super) const BUNDLED_CLI_SKILL_KV: &str = "bundled-cli-skill-digest";
 pub(super) const BUNDLED_PUBLISH_SKILL_KV: &str = "bundled-publish-skill-digest";
 
-pub fn run(args: &SetupArgs) -> Result<Report, CliError> {
-    run_with_pending_install(args, None)
-}
-
-#[derive(serde::Serialize)]
-struct ResolvedInstall {
-    id: String,
-    name: String,
-    kind: PendingInstallKind,
-}
-
-fn resolve(target: PendingInstall, catalog: Option<&Catalog>) -> ResolvedInstall {
-    let id = target.id;
-    let package = catalog.and_then(|c| c.package(&id));
-    let bundle = catalog.and_then(|c| c.bundles.iter().find(|b| b.id == id));
-    let kind = target
-        .kind
-        .unwrap_or(if package.is_none() && bundle.is_some() {
-            PendingInstallKind::Bundle
-        } else {
-            PendingInstallKind::Package
-        });
-    let name = match kind {
-        PendingInstallKind::Package => package.map(|p| &p.name),
-        PendingInstallKind::Bundle => bundle.map(|b| &b.name),
-    }
-    .filter(|name| !name.trim().is_empty())
-    .unwrap_or(&id)
-    .clone();
-    ResolvedInstall { id, name, kind }
-}
-
 fn validate_selection(selected: &[String]) -> Result<(), CliError> {
     if selected.is_empty() {
         return Err(CliError::usage("No supported AI agent was detected to connect.")
@@ -69,10 +34,7 @@ fn validate_selection(selected: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn run_with_pending_install(
-    args: &SetupArgs,
-    pending_install: Option<PendingInstall>,
-) -> Result<Report, CliError> {
+pub fn run(args: &SetupArgs) -> Result<Report, CliError> {
     let paths = super::paths()?;
     agent_profiles::clear_detection_cache();
 
@@ -87,36 +49,15 @@ pub(super) fn run_with_pending_install(
             args.apps.clone()
         };
         validate_selection(&selected)?;
-        let outcome =
-            apply_setup(&paths, &selected, false, false, None).map_err(CliError::from_core)?;
+        let outcome = apply_setup(&paths, &selected, false, false).map_err(CliError::from_core)?;
         let summary = format!("Connected to {}.\n", selected.join(", "));
         return Report::new(outcome, summary);
     }
 
-    let pending_install = pending_install.map(|target| {
-        let catalog = marketplace::optional_metadata("catalog");
-        resolve(target, catalog.as_ref())
-    });
-    let mut pending = pending_install
-        .as_ref()
-        .map(|target| handle_link::approval("install", target.id.clone(), Some(target.kind)));
-    wizard(
-        args.port,
-        |request| {
-            let Some(input) = request else {
-                return setup_state(&paths, pending_install.as_ref())
-                    .map_err(|_| "Couldn’t read your agent settings.".to_owned());
-            };
-            apply_setup(
-                &paths,
-                &input.apps,
-                true,
-                input.replace,
-                pending_install.as_ref(),
-            )
-        },
-        pending.as_mut().map(|handler| handler as &mut Handler),
-    )
+    wizard(args.port, |request| match request {
+        None => setup_state(&paths).map_err(|_| "Couldn’t read your agent settings.".to_owned()),
+        Some(input) => apply_setup(&paths, &input.apps, true, input.replace),
+    })
 }
 
 #[derive(Deserialize)]
@@ -128,8 +69,6 @@ pub(super) struct WizardInput {
     #[serde(default)]
     pub(super) settings: std::collections::BTreeMap<String, String>,
 }
-
-type Handler = dyn FnMut(Option<WizardInput>) -> Result<Value, String>;
 
 #[derive(Default)]
 struct Session {
@@ -158,47 +97,25 @@ impl Session {
         path: &str,
         body: &[u8],
         handler: &mut impl FnMut(Option<WizardInput>) -> Result<Value, String>,
-        pending: &mut Option<&mut Handler>,
     ) -> Result<Value, String> {
-        let pending_request = matches!(
-            path,
-            "/api/setup/pending-review" | "/api/setup/pending-apply"
-        );
-        let review = matches!(path, "/api/setup/state" | "/api/setup/pending-review");
+        let review = path == "/api/setup/state";
         if review {
             self.reconnect();
         }
-        if pending_request {
-            if !self
-                .result
-                .as_ref()
-                .is_some_and(|data| data["pendingInstall"].is_object())
-            {
-                return Err("Connect your agents before reviewing this plugin.".into());
-            }
-        } else if let Some(result) = &self.result {
+        if let Some(result) = &self.result {
             if review {
                 return Ok(json!({"finished":result}));
             }
             return Err("This change has already been made.".into());
         }
-        let input = if review {
-            None
-        } else {
-            Some(
-                serde_json::from_slice(body)
-                    .map_err(|_| "Please check your selection.".to_string())?,
-            )
-        };
-        let data = if pending_request {
-            pending.as_mut().ok_or("No pending installation.")?(input)?
-        } else {
-            handler(input)?
-        };
-        if !review {
-            self.result = Some(data.clone());
-            self.idle_until = Some(Instant::now() + Duration::from_secs(60));
+        if review {
+            return handler(None);
         }
+        let input =
+            serde_json::from_slice(body).map_err(|_| "Please check your selection.".to_string())?;
+        let data = handler(Some(input))?;
+        self.result = Some(data.clone());
+        self.idle_until = Some(Instant::now() + Duration::from_secs(60));
         Ok(data)
     }
 }
@@ -253,7 +170,6 @@ fn setup_scheme(info: &str) -> &'static str {
 pub(super) fn wizard(
     port: u16,
     mut handler: impl FnMut(Option<WizardInput>) -> Result<Value, String>,
-    mut pending: Option<&mut Handler>,
 ) -> Result<Report, CliError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| CliError::internal(format!("Could not start setup wizard: {e}")))?;
@@ -337,16 +253,11 @@ pub(super) fn wizard(
                     html.as_bytes(),
                 );
             }
-            ("GET", "/api/setup/state" | "/api/setup/pending-review")
-            | ("POST", "/api/setup/apply" | "/api/setup/pending-apply")
-                if authorized =>
-            {
-                let (status, mut data) =
-                    match session.request(path, &body, &mut handler, &mut pending) {
-                        Ok(data) => ("200 OK", data),
-                        Err(error) => ("400 Bad Request", json!({"error":error})),
-                    };
-                data["portalUrl"] = json!(locator::marketplace_base_url());
+            ("GET", "/api/setup/state") | ("POST", "/api/setup/apply") if authorized => {
+                let (status, data) = match session.request(path, &body, &mut handler) {
+                    Ok(data) => ("200 OK", data),
+                    Err(error) => ("400 Bad Request", json!({"error":error})),
+                };
                 write_http(
                     &mut stream,
                     status,
@@ -385,10 +296,7 @@ fn supports_setup_app(id: TargetId) -> bool {
     !matches!(id, TargetId::Pi)
 }
 
-fn setup_state(
-    paths: &SystemPaths,
-    pending_install: Option<&ResolvedInstall>,
-) -> Result<Value, String> {
+fn setup_state(paths: &SystemPaths) -> Result<Value, String> {
     let saved = agent_profiles::setup_selection(paths)?;
     agent_profiles::clear_detection_cache();
     let apps = agent_profiles::setup_agents(paths)?
@@ -412,7 +320,6 @@ fn setup_state(
         "action": "setup",
         "apps": apps,
         "desktop": desktop,
-        "pendingInstall": pending_install,
     }))
 }
 
@@ -544,7 +451,6 @@ fn apply_setup(
     selected_apps: &[String],
     interactive: bool,
     replace: bool,
-    pending_install: Option<&ResolvedInstall>,
 ) -> Result<Value, String> {
     let selected = selected_apps
         .iter()
@@ -644,7 +550,6 @@ fn apply_setup(
 
     Ok(json!({
         "portalUrl": locator::marketplace_base_url(),
-        "pendingInstall": pending_install,
         "synced": synced,
         "connected": connected,
         "upgraded": replace,
@@ -785,7 +690,6 @@ fn register_linux(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_plugins_core::delivery;
     const PAGE: &str = include_str!("setup.html");
 
     #[cfg(windows)]
@@ -805,7 +709,11 @@ mod tests {
         for invalid in [
             vec!["sync"],
             vec!["handle-link", "https://example.org"],
-            vec!["handle-link", "agent-plugins://setup", "--json"],
+            vec![
+                "handle-link",
+                "agent-plugins://configure/contoso/tool",
+                "--json",
+            ],
         ] {
             assert!(!std::process::Command::new(&launcher)
                 .args(invalid)
@@ -827,70 +735,16 @@ mod tests {
     }
 
     #[test]
-    fn pending_routes_resolve_legacy_links_and_preserve_explicit_kind() {
-        let id = "contoso/starter".to_string();
-        let mut catalog = Catalog::default();
-        catalog.bundles.push(delivery::CatalogBundle {
-            id: id.clone(),
-            name: "Starter".into(),
-            ..Default::default()
-        });
-        let legacy = PendingInstall {
-            id: id.clone(),
-            kind: None,
-        };
-        let bundle = resolve(legacy.clone(), Some(&catalog));
-        assert_eq!(bundle.name, "Starter");
-        assert_eq!(bundle.kind, PendingInstallKind::Bundle);
-        assert_eq!(
-            resolve(legacy.clone(), None).kind,
-            PendingInstallKind::Package
-        );
-        catalog.packages.push(delivery::CatalogPackage {
-            id: id.clone(),
-            name: "Tool".into(),
-            ..Default::default()
-        });
-        assert_eq!(resolve(legacy, Some(&catalog)).name, "Tool");
-        let explicit = PendingInstall {
-            id,
-            kind: Some(PendingInstallKind::Bundle),
-        };
-        assert_eq!(resolve(explicit.clone(), Some(&catalog)).name, "Starter");
-        assert_eq!(resolve(explicit, None).kind, PendingInstallKind::Bundle);
-        assert!(PAGE.contains(r#"target.kind === "bundle" ? "bundles/" : "p/""#));
-        assert!(PAGE.contains("next.origin === portal.origin"));
-    }
-
-    #[test]
-    fn pending_requires_setup_then_review_and_one_approval() {
+    fn a_change_is_applied_once() {
         let mut session = Session::default();
-        let mut setup =
-            |_: Option<WizardInput>| Ok(json!({"pendingInstall":{"id":"contoso/tool"}}));
-        let mut reviewed = false;
-        let mut approve = move |req: Option<WizardInput>| {
-            if req.is_none() {
-                reviewed = true;
-                return Ok(json!({"name":"Tool"}));
-            }
-            if !reviewed {
-                return Err("Review first".to_string());
-            }
-            Ok(json!({"action":"install"}))
-        };
-        let mut pending = Some(&mut approve as &mut Handler);
-        let mut call =
-            |path: &str| session.request(path, br#"{"apps":[]}"#, &mut setup, &mut pending);
-        assert!(call("/api/setup/pending-review").is_err());
+        let mut handler = |request: Option<WizardInput>| Ok(json!({"applied": request.is_some()}));
+        let mut call = |path: &str| session.request(path, br#"{"apps":[]}"#, &mut handler);
+        assert_eq!(call("/api/setup/state").unwrap()["applied"], false);
         call("/api/setup/apply").unwrap();
         assert!(call("/api/setup/apply").is_err());
-        assert!(call("/api/setup/pending-apply").is_err());
-        assert_eq!(call("/api/setup/pending-review").unwrap()["name"], "Tool");
-        call("/api/setup/pending-apply").unwrap();
-        assert!(call("/api/setup/pending-apply").is_err());
         assert_eq!(
-            call("/api/setup/state").unwrap()["finished"]["action"],
-            "install"
+            call("/api/setup/state").unwrap()["finished"]["applied"],
+            true
         );
         assert!(session.expired(Instant::now() + Duration::from_secs(61)));
     }

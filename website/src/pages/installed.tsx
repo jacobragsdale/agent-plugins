@@ -17,6 +17,7 @@ import { useCatalog, useMe, usePreferences, useRestorePackage } from "#api/clien
 import type { ConnectedDevice, CatalogPackage } from "#api/client.ts";
 import {
   connectedAgents,
+  isCurrentHelper,
   formatAgentName,
   pluginAgents,
   agentList,
@@ -174,11 +175,7 @@ function InstalledPlugins({
   const all = device.installed ?? [];
   function availableIn(id: string, agent: string) {
     const pkg = byId.get(id);
-    return installedFor(
-      device.setup?.packages[id]?.apps ?? [],
-      pkg ? hasSkill(pkg) : false,
-      agent,
-    );
+    return installedFor(device.setup?.packages[id]?.apps ?? [], pkg ? hasSkill(pkg) : false, agent);
   }
   const canFilter =
     agents.length > 1 &&
@@ -592,52 +589,12 @@ function ConnectedSetup({
                 </div>
               ))}
         </section>
-      ) : canReview ? (
-        <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
-          <div className={heading}>
-            <h2 className="text-lg font-semibold">
-              {agents.length
-                ? "Connected to " + agents.map(formatAgentName).join(", ")
-                : "No AI agents connected"}
-            </h2>
-            {pending ? (
-              <div className="flex items-center gap-3 text-sm">
-                <output>{pending.label}</output>
-                {pending.cancel && (
-                  <button
-                    type="button"
-                    onClick={pending.cancel}
-                    className="cursor-pointer py-1 font-medium text-primary hover:underline"
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
-            ) : (
-              !delayed && (
-                <button
-                  type="button"
-                  onClick={() => manage("scan", "agent-plugins", "Agent Plugins")}
-                  className="cursor-pointer py-1 text-sm font-medium text-primary hover:underline"
-                >
-                  Scan again
-                </button>
-              )
-            )}
-          </div>
-          <p className="text-sm text-muted-foreground">
-            Scan again to load agent settings from this computer.
-          </p>
-        </section>
       ) : (
         <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
           <h2 className="text-lg font-semibold">
-            {agents.length
-              ? "Connected to " + agents.map(formatAgentName).join(", ")
-              : "No AI agents connected"}
+            {agents.length ? `Connected to ${agentList(agents)}` : "No AI agents connected"}
           </h2>
-          <p>Update Agent Plugins to change agents or uninstall the helper here.</p>
-          <SetupGuide upgrade />
+          <SetupGuide upgrade={!isCurrentHelper(device.version)} />
         </section>
       )}
       <InstalledPlugins
