@@ -72,10 +72,7 @@ pub fn cleanup_legacy_marketplace_mcp(
 }
 
 pub fn setup_report(paths: &SystemPaths, ledger: &InstallationLedger) -> Option<Value> {
-    let selected = agent_profiles::saved_setup_apps(paths);
-    if selected.is_empty() {
-        return None;
-    }
+    let selected = agent_profiles::setup_selection(paths).ok().flatten()?;
     let mut repair = Vec::new();
     for &id in &selected {
         let adapter = adapters::adapter(id);
@@ -448,5 +445,22 @@ args = ["keep.js"]
         );
         let report = setup_report(&paths, &ledger).expect("report");
         assert_eq!(report["repair"], json!([]));
+    }
+
+    #[test]
+    fn setup_report_stays_available_when_saved_agents_are_all_retired() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = crate::state::tests::test_paths(root.path());
+        let ledger = InstallationLedger::default();
+
+        // Unconfigured machines still omit the setup report.
+        assert!(setup_report(&paths, &ledger).is_none());
+
+        // Machines configured only with a retired agent still report detected agents
+        // so My setup and Scan again can offer a supported replacement.
+        crate::state::kv_set(&paths, agent_profiles::SETUP_APPS, &["claude-desktop"]).unwrap();
+        let report = setup_report(&paths, &ledger).expect("report");
+        assert_eq!(report["repair"], json!([]));
+        assert!(report["detected"].is_array());
     }
 }

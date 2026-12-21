@@ -596,7 +596,9 @@ function ConnectedSetup({
         <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
           <div className={heading}>
             <h2 className="text-lg font-semibold">
-              Connected to {agents.map(formatAgentName).join(", ")}
+              {agents.length
+                ? "Connected to " + agents.map(formatAgentName).join(", ")
+                : "No AI agents connected"}
             </h2>
             {pending ? (
               <div className="flex items-center gap-3 text-sm">
@@ -630,7 +632,9 @@ function ConnectedSetup({
       ) : (
         <section className="space-y-3 rounded-xl border border-edge bg-card p-5">
           <h2 className="text-lg font-semibold">
-            Connected to {agents.map(formatAgentName).join(", ")}
+            {agents.length
+              ? "Connected to " + agents.map(formatAgentName).join(", ")
+              : "No AI agents connected"}
           </h2>
           <p>Update Agent Plugins to change agents or uninstall the helper here.</p>
           <SetupGuide upgrade />

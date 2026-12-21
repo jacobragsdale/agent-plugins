@@ -126,4 +126,19 @@ describe("InstalledPage zero-plugin uninstall", () => {
     act(() => screen.getByRole("button", { name: /Manage/i }).click());
     expect(screen.getAllByText(/agent-plugins doctor/i).length).toBeGreaterThanOrEqual(2);
   });
+
+  it("shows a clean fallback heading when a device only reports a retired agent", () => {
+    renderInstalled({
+      device: "CONTOSO-PC:windows",
+      os: "windows/10.0.26300.10251",
+      version: "2.3.6",
+      agents: ["claude-desktop"],
+      installed: [],
+      setup: null,
+      lastSeenAt: new Date().toISOString(),
+    });
+
+    expect(screen.getByRole("heading", { name: "No AI agents connected" })).toBeTruthy();
+    expect(screen.queryByText(/Connected to/i)).toBeNull();
+  });
 });

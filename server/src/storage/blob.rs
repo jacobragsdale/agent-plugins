@@ -130,6 +130,12 @@ impl Blob {
                     .get("Storage__TenantId")
                     .or_else(|| config.get("AZURE_TENANT_ID"))
                     .ok_or_else(|| invalid("WorkloadIdentity requires AZURE_TENANT_ID."))?;
+                if tenant.is_empty()
+                    || matches!(tenant, "." | "..")
+                    || tenant.contains(['/', '\\', '?', '#', ':'])
+                {
+                    return Err(invalid("AZURE_TENANT_ID is not a valid tenant identifier."));
+                }
                 let assertion = config.get("AZURE_FEDERATED_TOKEN_FILE").ok_or_else(|| {
                     invalid("WorkloadIdentity requires AZURE_FEDERATED_TOKEN_FILE.")
                 })?;
@@ -139,6 +145,11 @@ impl Blob {
                 let endpoint = Url::parse(authority)
                     .and_then(|url| url.join(&format!("{tenant}/oauth2/v2.0/token")))
                     .map_err(|_| invalid("AZURE_AUTHORITY_HOST must be an absolute URL."))?;
+                if endpoint.scheme() != "https" && !loopback(&endpoint) {
+                    return Err(invalid(
+                        "WorkloadIdentity requires an https AZURE_AUTHORITY_HOST.",
+                    ));
+                }
                 Auth::Token(Tokens::new(
                     client.clone(),
                     TokenSource::Workload {
@@ -160,6 +171,9 @@ impl Blob {
                 };
                 let endpoint = Url::parse(endpoint)
                     .map_err(|_| invalid("IDENTITY_ENDPOINT must be an absolute URL."))?;
+                if !matches!(endpoint.scheme(), "https" | "http") {
+                    return Err(invalid("IDENTITY_ENDPOINT must be an http(s) URL."));
+                }
                 // The identity endpoint is link-local or loopback: never send it through a proxy.
                 let identity_client = Client::builder()
                     .no_proxy()
@@ -1022,7 +1036,21 @@ mod tests {
         let mut plain = workload.to_vec();
         plain.push(("Storage__AccountUrl", "http://storage.contoso.test/acct"));
         assert!(build(&plain).is_err());
+        let mut plain_authority = workload.to_vec();
+        plain_authority.push(("AZURE_AUTHORITY_HOST", "http://login.contoso.test/"));
+        assert!(build(&plain_authority).is_err());
+        for bad_tenant in ["a/b", "..", "https://evil.test"] {
+            let mut bad = workload.to_vec();
+            bad.push(("AZURE_TENANT_ID", bad_tenant));
+            assert!(build(&bad).is_err(), "{bad_tenant} should be rejected");
+        }
         assert!(build(&[("Storage__Credential", "ManagedIdentity")]).is_ok());
+        assert!(build(&[
+            ("Storage__Credential", "ManagedIdentity"),
+            ("IDENTITY_ENDPOINT", "file:///etc/passwd"),
+            ("IDENTITY_HEADER", "secret"),
+        ])
+        .is_err());
     }
 
     #[test]
