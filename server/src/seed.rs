@@ -462,7 +462,7 @@ Summarize raw notes or transcripts into three short sections:
     sqlx::query(
         r#"INSERT INTO "Heartbeats" ("UserId", "Device", "OsBuild", "ClientVersion", "Environment", "Agents", "Installed", "InstalledVersionsJson", "ChecksJson", "OccurredAt", "ReceivedAt")
            VALUES ($1, 'WORKSTATION-01', 'Windows 11 24H2', '2.1.0', 'windows-vdi',
-                   ARRAY['claude-desktop', 'github-copilot', 'cursor'],
+                   ARRAY['cursor', 'github-copilot'],
                    ARRAY['official/sql-migration-review', 'official/jira-remote'],
                    '{"official/sql-migration-review":"1.2.0","official/jira-remote":"2.0.0"}'::jsonb,
                    '{}'::jsonb,

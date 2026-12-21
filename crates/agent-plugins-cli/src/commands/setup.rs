@@ -65,7 +65,7 @@ fn resolve(target: PendingInstall, catalog: Option<&Catalog>) -> ResolvedInstall
 fn validate_selection(selected: &[String]) -> Result<(), CliError> {
     if selected.is_empty() {
         return Err(CliError::usage("No supported AI agent was detected to connect.")
-            .with_hint("Specify agents explicitly, for example: agent-plugins setup --non-interactive --apps cursor,claude-desktop"));
+            .with_hint("Specify agents explicitly, for example: agent-plugins setup --non-interactive --apps cursor,github-copilot"));
     }
     Ok(())
 }
@@ -390,7 +390,7 @@ fn setup_state(
     paths: &SystemPaths,
     pending_install: Option<&ResolvedInstall>,
 ) -> Result<Value, String> {
-    let saved = kv_get::<Vec<TargetId>>(paths, agent_profiles::SETUP_APPS)?;
+    let saved = agent_profiles::setup_selection(paths)?;
     agent_profiles::clear_detection_cache();
     let apps = agent_profiles::setup_agents(paths)?
         .into_iter()
@@ -928,7 +928,7 @@ mod tests {
             .hint
             .as_deref()
             .unwrap()
-            .contains("--apps cursor,claude-desktop"));
+            .contains("--apps cursor,github-copilot"));
     }
 
     #[test]

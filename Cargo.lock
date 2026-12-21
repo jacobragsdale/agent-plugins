@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-plugins-cli"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "agent-plugins-core",
  "clap",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-core"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "agent-plugins-package",
  "base64",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-package"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "schemars",
  "serde",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "agent-plugins-server"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "agent-plugins-package",
  "axum",

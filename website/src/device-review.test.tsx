@@ -61,6 +61,14 @@ describe("setup agents", () => {
       }),
     ).toEqual(["cursor", "github-copilot"]);
   });
+  it("drops retired selections with or without a setup report", () => {
+    const agents = ["claude-desktop", "cursor", "claude-code"];
+    const device = { device: "PC", agents };
+    expect(connectedAgents(device)).toEqual(["cursor", "claude-code"]);
+    expect(
+      connectedAgents({ ...device, setup: { detected: agents, repair: [], packages: {} } }),
+    ).toEqual(["cursor", "claude-code"]);
+  });
   it("never pretends an unreported agent was detected", () => {
     expect(setupApps({ device: "test", agents: ["cursor"] })).toEqual([]);
   });
@@ -194,6 +202,21 @@ describe("background device review", () => {
     }
   });
 
+  it("rejects a retired agent in a live review instead of hiding a change", async () => {
+    const { controller, operations, screens, ready, review } = startReview({
+      apps: ["Cursor", "Claude Desktop"],
+    });
+    try {
+      void controller.confirm(review, draft);
+      await ready;
+      expect(operations).not.toContain("approve");
+      expect(operations).toContain("cancel");
+      expect(screens.at(-1)?.result?.error).toContain("Update Agent Plugins");
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("drops a cancelled early click even if session creation completes later", async () => {
     const { controller, operations, screens, ready, review } = startReview();
     void controller.confirm(review, draft);
@@ -206,7 +229,7 @@ describe("background device review", () => {
   it("accepts early confirmations when apps arrive in helper order or include ChatGPT", async () => {
     const multiDraft = {
       ...target,
-      apps: ["Cursor", "Claude Desktop", "ChatGPT (Codex)"],
+      apps: ["Cursor", "GitHub Copilot", "ChatGPT (Codex)"],
       sharedSkills: true,
     };
     const operations: string[] = [];
@@ -223,12 +246,11 @@ describe("background device review", () => {
           phase: "review",
           preview: JSON.stringify({
             ...multiDraft,
-            apps: ["Claude Desktop", "Cursor", "ChatGPT (Codex)"],
+            apps: ["GitHub Copilot", "Cursor", "ChatGPT (Codex)"],
             challenge: crypto.randomUUID(),
           }),
         });
-      if (body.op === "wait")
-        return Response.json({ phase: "done", result: { apps: ["Cursor"] } });
+      if (body.op === "wait") return Response.json({ phase: "done", result: { apps: ["Cursor"] } });
       return Response.json({});
     });
     try {

@@ -15,9 +15,9 @@ vi.mock("@tanstack/react-router", () => ({
 import { keys } from "#api/client.ts";
 import type { Me } from "#api/client.ts";
 import { DeviceReviewProvider, useReview } from "#components/device-review.tsx";
+import { DiscoverySearch } from "#components/discovery-search.tsx";
 import { QualityTierBadge } from "#components/package-card.tsx";
 import {
-  HowItWorks,
   InstallAction,
   SetupBanner,
   SetupDialog,
@@ -733,8 +733,9 @@ describe("external action tracker & bundle installs", () => {
     }
   });
 
-  it("explains asking the connected agent in How it works and the post-connect dialog", () => {
-    render(<HowItWorks agents="Cursor" />);
+  it("keeps the Discover tagline generic and names connected agents in setup guidance", () => {
+    render(<DiscoverySearch kind="all" agents="Cursor" query="" onChange={vi.fn()} />);
+    expect(screen.getByText("Give your AI agents new skills and tools.")).toBeDefined();
     act(() => screen.getByRole("button", { name: "How it works" }).click());
     const howDialog = screen.getByRole("dialog");
     expect(howDialog.textContent).toContain("Ask your agent");

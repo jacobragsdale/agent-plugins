@@ -7,7 +7,6 @@ const supported = [
   "claude-code",
   "opencode",
   "codex",
-  "claude-desktop",
   "chatgpt",
 ];
 
@@ -28,7 +27,7 @@ export function connectedAgents(device?: ConnectedDevice | null) {
   const selected = new Set(device?.agents ?? []);
   if (!device?.setup) {
     if (selected.has("cursor")) selected.delete("grok-build");
-    return [...selected];
+    return [...selected].filter((id) => Object.hasOwn(APP_LABELS, id));
   }
   return detectedAgents(device).filter((id) => selected.has(id));
 }
@@ -45,7 +44,6 @@ export function installedFor(ids: readonly string[], hasSkills: boolean, agent: 
 
 const APP_LABELS: Readonly<Record<string, string>> = {
   "claude-code": "Claude Code",
-  "claude-desktop": "Claude Desktop",
   codex: "Codex",
   cursor: "Cursor",
   "github-copilot": "GitHub Copilot",

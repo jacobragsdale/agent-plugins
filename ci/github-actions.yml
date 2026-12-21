@@ -17,7 +17,7 @@ on:
 env:
   NAMESPACE: my-team
   PLUGINS_ROOT: plugins
-  CLI_VERSION: '2.3.6'
+  CLI_VERSION: '2.3.7'
   CLI_SHA256: ''
   AGENT_PLUGINS_MARKETPLACE_URL: https://marketplace.contoso.internal
 

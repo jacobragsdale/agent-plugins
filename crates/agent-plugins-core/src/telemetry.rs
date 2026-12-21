@@ -146,7 +146,7 @@ struct McpCall {
     /// The installed package, `ns/pkg`.
     server: String,
     tool: String,
-    /// The AI app that made the call, such as `claude-desktop`.
+    /// The AI app that made the call, such as `cursor`.
     app: String,
     /// `YYYY-MM-DD` in UTC; today when absent.
     #[serde(default)]
@@ -170,7 +170,7 @@ fn one() -> u64 {
 }
 
 /// Records MCP tool calls for the daily `mcp_usage` rollups. Each event is
-/// `{ "server": "ns/pkg", "tool": "query", "app": "claude-desktop",
+/// `{ "server": "ns/pkg", "tool": "query", "app": "cursor",
 /// "latencyMs": 120, "error": "auth_401" }` (`error` only for a failed call;
 /// `calls`, `errors` and `latenciesMs` may carry several calls at once, and
 /// `day` defaults to today in UTC). Finished days are appended to the outbox
@@ -379,7 +379,7 @@ mod tests {
         let paths = crate::state::tests::test_paths(root.path());
         let call = |latency: u64, error: Option<&str>| {
             json!({
-                "server": "acme/warehouse", "tool": "query", "app": "claude-desktop",
+                "server": "acme/warehouse", "tool": "query", "app": "cursor",
                 "day": "2026-01-02", "latencyMs": latency, "error": error,
                 "arguments": {"sql": "select secret"}
             })

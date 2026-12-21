@@ -185,7 +185,7 @@ pub struct InstallArgs {
     /// Back up and replace files or settings Agent Plugins didn't install.
     #[arg(long)]
     pub replace: bool,
-    /// Configure MCP servers only for these agents (by id, such as claude-desktop).
+    /// Configure MCP servers only for these agents (by id, such as cursor).
     #[arg(long = "target", value_name = "AGENT", num_args = 1..)]
     pub targets: Vec<String>,
     /// Keep MCP servers out of these agents.
@@ -305,7 +305,7 @@ pub enum McpCommand {
         /// <ns>/<package>[/<server>]
         target: String,
         /// The AI agent to test as.
-        #[arg(long, default_value = "claude-desktop")]
+        #[arg(long, default_value = "cursor")]
         app: String,
     },
 }
@@ -349,7 +349,7 @@ pub struct BridgeArgs {
     #[arg(long)]
     pub server: String,
     /// The AI agent that started it, for usage counts.
-    #[arg(long, default_value = "claude-desktop")]
+    #[arg(long, default_value = "cursor")]
     pub app: String,
 }
 

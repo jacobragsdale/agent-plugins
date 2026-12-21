@@ -68,6 +68,11 @@ pub fn installed_target(
     server: &str,
     app: &str,
 ) -> Result<BridgeTarget, String> {
+    // Old managed entries can outlive an upgrade. Do not open a connection
+    // for an adapter this helper no longer supports.
+    if crate::agent_profiles::TargetId::from_id(app).is_none() {
+        return Err("Unsupported AI agent. Run setup to review the connected agents.".into());
+    }
     let resolved = crate::application::resolve_mcp_server(paths, server)?;
     Ok(BridgeTarget {
         spec: BridgeSpec::from_server(&resolved.server)?,

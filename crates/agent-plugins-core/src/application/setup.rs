@@ -119,6 +119,7 @@ pub fn setup_report(paths: &SystemPaths, ledger: &InstallationLedger) -> Option<
             .values()
             .filter(|b| {
                 b.installation_id == *id
+                    && TargetId::from_id(&b.target_id).is_some()
                     && b.resource_ids.iter().any(|rid| {
                         ledger.resources.get(rid).is_some_and(|r| {
                             matches!(r.owned, crate::ledger::OwnedResource::StructuredEntry(_))
@@ -410,14 +411,9 @@ args = ["keep.js"]
         let root = tempfile::tempdir().expect("tempdir");
         let paths = crate::state::tests::test_paths(root.path());
         let ledger = InstallationLedger::default();
-        crate::state::kv_set(
-            &paths,
-            agent_profiles::SETUP_APPS,
-            &[TargetId::Cursor, TargetId::ClaudeDesktop],
-        )
-        .unwrap();
+        crate::state::kv_set(&paths, agent_profiles::SETUP_APPS, &[TargetId::Cursor]).unwrap();
 
-        // Both skills missing for Cursor; Claude Desktop has no skill root so it is healthy.
+        // Both bundled skills are missing for Cursor.
         let report = setup_report(&paths, &ledger).expect("report");
         assert_eq!(report["repair"], json!(["cursor"]));
 
@@ -434,16 +430,16 @@ args = ["keep.js"]
         let report = setup_report(&paths, &ledger).expect("report");
         assert_eq!(report["repair"], json!([]));
 
-        // Add stale legacy MCP entry to Claude Desktop -> flags claude-desktop.
-        let desktop_cfg = paths.config.join("Claude/claude_desktop_config.json");
-        fs::create_dir_all(desktop_cfg.parent().unwrap()).unwrap();
+        // A stale MCP entry also requires repair.
+        let cursor_cfg = paths.home.join(".cursor/mcp.json");
+        fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
         fs::write(
-            &desktop_cfg,
+            &cursor_cfg,
             r#"{"mcpServers":{"agent-plugins-marketplace":{"command":"agent-plugins","args":["mcp-marketplace"]}}}"#,
         )
         .unwrap();
         let report = setup_report(&paths, &ledger).expect("report");
-        assert_eq!(report["repair"], json!(["claude-desktop"]));
+        assert_eq!(report["repair"], json!(["cursor"]));
 
         // Cleanup removes it -> repair is empty again.
         assert_eq!(

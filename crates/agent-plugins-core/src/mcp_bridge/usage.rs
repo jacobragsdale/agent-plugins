@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn rollups_count_calls_errors_and_latency_per_tool_and_day() {
-        let mut rollup = UsageRollup::new("data-team/warehouse", "claude-desktop", "windows-vdi");
+        let mut rollup = UsageRollup::new("data-team/warehouse", "cursor", "windows-vdi");
         for latency in 1..=20 {
             let error = match latency {
                 3 | 4 => Some(ErrorClass::Auth401),
@@ -216,7 +216,7 @@ mod tests {
                 "kind": "mcp_usage",
                 "server": "data-team/warehouse",
                 "tool": "query",
-                "app": "claude-desktop",
+                "app": "cursor",
                 "environment": "windows-vdi",
                 "calls": 20,
                 "errors": { "auth_401": 2, "rpc_error": 1 },

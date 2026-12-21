@@ -154,6 +154,7 @@ async fn overview(
     .await?;
     let agent_mix: BTreeMap<String, i64> = agent_mix_rows
         .into_iter()
+        .filter(|row| !crate::host::retired_agent(&row.agent))
         .map(|row| (row.agent, row.users))
         .collect();
 

@@ -784,7 +784,7 @@ async fn migration_merges_legacy_windows_vdi_heartbeats_into_windows() {
                ($1, 'DESKTOP-01:windows', now() - interval '10 minutes', '2.1.0', 'Windows 11', 'windows',
                 ARRAY['cursor'], ARRAY['official/old'], '{}'::jsonb, '{}'::jsonb, now()),
                ($1, 'DESKTOP-01:windows-vdi', now() - interval '2 minutes', '2.1.0', 'Windows 11', 'windows-vdi',
-                ARRAY['cursor','claude-desktop'], ARRAY['official/old','official/new'], '{}'::jsonb, '{}'::jsonb, now()),
+                ARRAY['cursor','github-copilot'], ARRAY['official/old','official/new'], '{}'::jsonb, '{}'::jsonb, now()),
                ($1, 'DESKTOP-01:wsl', now() - interval '5 minutes', '2.1.0', 'Ubuntu 24.04', 'wsl',
                 ARRAY['claude-code'], ARRAY['official/wsl-only'], '{}'::jsonb, '{}'::jsonb, now())"#,
     )
@@ -1095,6 +1095,36 @@ async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
     assert_eq!(detail_5["peerUsersInDepartment"], 5);
     assert_eq!(detail_5["qualityTier"], "community");
 
+    h.cleanup().await;
+}
+
+#[tokio::test]
+async fn old_helper_reports_do_not_reintroduce_retired_agents() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let admin = [("x-dev-user", r"TEST\admin")];
+    let agents = json!(["claude-desktop", "cursor", "claude-code"]);
+    let body = json!({"events": [{
+        "kind": "heartbeat", "device": "OLD", "clientVersion": "2.3.6",
+        "occurredAt": chrono::Utc::now(), "agents": agents, "installed": ["team/tool"],
+        "setup": {"detected": agents, "repair": agents, "packages": {
+            "team/tool": {"apps": agents, "connectors": agents}
+        }}
+    }]});
+    assert_eq!(
+        call(&app, "POST", "/api/v2/events", &admin, body)
+            .await
+            .status(),
+        202
+    );
+    let me = doc(call(&app, "GET", "/api/v2/me", &admin, Value::Null).await).await;
+    assert_eq!(me["app"]["agents"], json!(["cursor", "claude-code"]));
+    assert!(!me.to_string().contains("claude-desktop"));
+    let overview =
+        doc(call(&app, "GET", "/api/v2/admin/overview", &admin, Value::Null).await).await;
+    assert_eq!(overview["agentMix"], json!({"cursor":1, "claude-code":1}));
     h.cleanup().await;
 }
 

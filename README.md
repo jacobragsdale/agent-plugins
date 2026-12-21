@@ -20,7 +20,6 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 
 | Tier | Agent | Skills | MCP servers (`mcp-bridge`) |
 | --- | --- | --- | --- |
-| 1 | Claude Desktop / Cowork | Cowork `.zip` export (`agent-plugins export`) | `claude_desktop_config.json` |
 | 1 | Cursor | `~/.agents/skills` | `~/.cursor/mcp.json` |
 | 1 | Grok Build | `~/.agents/skills` | `~/.grok/config.toml` |
 | 1 | GitHub Copilot | `~/.agents/skills` | `~/.copilot/mcp-config.json` and VS Code user `mcp.json` |

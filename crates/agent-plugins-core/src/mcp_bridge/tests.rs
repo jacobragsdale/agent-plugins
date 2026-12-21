@@ -294,7 +294,7 @@ fn remote(url: &str, auth: McpAuth) -> BridgeTarget {
             auth,
         },
         declared_env: Vec::new(),
-        app: "claude-desktop".to_string(),
+        app: "cursor".to_string(),
         environment: "linux".to_string(),
     }
 }
@@ -1099,7 +1099,7 @@ async fn tool_calls_are_rolled_up_by_outcome() {
     for event in events.values() {
         assert_eq!(event["kind"], "mcp_usage");
         assert_eq!(event["server"], "data-team/warehouse");
-        assert_eq!(event["app"], "claude-desktop");
+        assert_eq!(event["app"], "cursor");
         assert_eq!(event["environment"], "linux");
         assert!(event["p50Ms"].is_u64() && event["p95Ms"].is_u64());
         assert!(event.get("arguments").is_none());

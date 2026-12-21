@@ -2239,14 +2239,14 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
         let (snapshot, item) = mixed_fixture(root.path());
-        // Claude Desktop takes skills only through claude.ai.
-        crate::agent_profiles::set_enabled(&paths, TargetId::ClaudeDesktop, true).expect("app");
+        // Pi supports skills only. Request just the MCP server.
+        crate::agent_profiles::set_enabled(&paths, TargetId::Pi, true).expect("app");
         let error = install_components(
             &paths,
             &pkg(&snapshot, &item),
             false,
             false,
-            Some(&["review".to_string()]),
+            Some(&["database".to_string()]),
         )
         .expect_err("nothing can use it");
         assert!(

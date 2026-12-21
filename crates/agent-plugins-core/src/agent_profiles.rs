@@ -15,8 +15,6 @@ const PROFILES_VERSION: u8 = 1;
 const DETECTION_TIMEOUT: Duration = Duration::from_secs(3);
 const DETECTION_FRESH_FOR: Duration = Duration::from_secs(60);
 
-/// MSIX package family of Claude Desktop on Windows.
-pub const CLAUDE_DESKTOP_MSIX: &str = "Claude_pzs8sxrjxfjjc";
 /// What to do when no supported agent is installed, primary apps first.
 pub const INSTALL_AN_APP: &str = "Install a supported AI agent, then scan again.";
 const NOT_DETECTED: Detection = Detection {
@@ -36,15 +34,13 @@ pub enum TargetId {
     OpenCode,
     GrokBuild,
     GithubCopilot,
-    ClaudeDesktop,
     Chatgpt,
     Pi,
 }
 
 impl TargetId {
     /// The Tier-1 targets come first; the window lists apps in this order.
-    pub const ALL: [Self; 9] = [
-        Self::ClaudeDesktop,
+    pub const ALL: [Self; 8] = [
         Self::Cursor,
         Self::GrokBuild,
         Self::GithubCopilot,
@@ -57,10 +53,11 @@ impl TargetId {
 
     /// The agents V2 supports first: verified end to end and shown first.
     pub fn is_tier1(self) -> bool {
-        matches!(
-            self,
-            Self::ClaudeDesktop | Self::Cursor | Self::GrokBuild | Self::GithubCopilot
-        )
+        matches!(self, Self::Cursor | Self::GrokBuild | Self::GithubCopilot)
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.as_str() == id)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -71,7 +68,6 @@ impl TargetId {
             Self::OpenCode => "opencode",
             Self::GrokBuild => "grok-build",
             Self::GithubCopilot => "github-copilot",
-            Self::ClaudeDesktop => "claude-desktop",
             Self::Chatgpt => "chatgpt",
             Self::Pi => "pi",
         }
@@ -85,7 +81,6 @@ impl TargetId {
             Self::OpenCode => "OpenCode",
             Self::GrokBuild => "Grok Build",
             Self::GithubCopilot => "GitHub Copilot",
-            Self::ClaudeDesktop => "Claude Desktop",
             // The app's skills and MCP servers live in its Codex mode.
             Self::Chatgpt => "ChatGPT (Codex)",
             Self::Pi => "pi",
@@ -203,7 +198,7 @@ fn apply_detections(
     paths: &SystemPaths,
     detections: &BTreeMap<TargetId, Detection>,
 ) -> (Vec<AgentProfile>, bool) {
-    let selected = crate::state::kv_get::<Vec<TargetId>>(paths, SETUP_APPS);
+    let selected = setup_selection(paths);
     let (detected, inconclusive) = match &selected {
         Ok(Some(apps)) => (apps.clone(), Vec::new()),
         Ok(None) => (
@@ -269,11 +264,15 @@ pub fn set_enabled(
     Ok(materialize(&configured))
 }
 
+/// Older helpers may have saved retired agents. Keep the rest of the
+/// selection, including an explicit empty selection (no auto-enrollment).
+pub fn setup_selection(paths: &SystemPaths) -> Result<Option<Vec<TargetId>>, String> {
+    let saved = crate::state::kv_get::<Vec<String>>(paths, SETUP_APPS)?;
+    Ok(saved.map(|ids| ids.iter().filter_map(|id| TargetId::from_id(id)).collect()))
+}
+
 pub fn saved_setup_apps(paths: &SystemPaths) -> Vec<TargetId> {
-    crate::state::kv_get(paths, SETUP_APPS)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    setup_selection(paths).ok().flatten().unwrap_or_default()
 }
 
 /// Choices for the marketplace helper, distinct from the full CLI compatibility list.
@@ -340,9 +339,6 @@ fn verification_guidance(target: TargetId) -> &'static str {
         TargetId::GithubCopilot => {
             "Inspect Copilot skills in VS Code, Visual Studio, JetBrains, or Copilot CLI."
         }
-        TargetId::ClaudeDesktop => {
-            "Open Claude Desktop Settings > Developer to see local MCP servers. Skills are managed at claude.ai under Customize > Skills."
-        }
         TargetId::Chatgpt => "Open ChatGPT, switch to Codex, and check its skills and MCP servers.",
         TargetId::Pi => "Start pi and type `/skill:` to list the skills it found.",
     }
@@ -358,9 +354,7 @@ fn reload_guidance(target: TargetId) -> &'static str {
             "Start a fresh client session after configuration changes."
         }
         TargetId::Pi => "Start a new pi session, or run /reload in the current one.",
-        TargetId::ClaudeDesktop | TargetId::Chatgpt => {
-            "Quit and reopen the agent after configuration changes."
-        }
+        TargetId::Chatgpt => "Quit and reopen the agent after configuration changes.",
     }
 }
 
@@ -418,7 +412,6 @@ fn detect(target: TargetId) -> Detection {
 fn detect_now(target: TargetId) -> Detection {
     let home = dirs::home_dir();
     match target {
-        TargetId::ClaudeDesktop => detect_claude_desktop(home.as_deref()),
         TargetId::Chatgpt => detect_chatgpt(),
         TargetId::Pi => detect_pi(home.as_deref(), find_program("pi").as_deref()),
         TargetId::Cursor => first_detected(
@@ -570,47 +563,6 @@ fn found(version: Option<String>) -> Detection {
         message: None,
         inconclusive: false,
     }
-}
-
-/// The Microsoft Store (MSIX) build or the Squirrel build winget still
-/// installs on Windows; the beta package or its settings folder on Linux.
-fn detect_claude_desktop(home: Option<&Path>) -> Detection {
-    if let Some(package) = msix_package(CLAUDE_DESKTOP_MSIX) {
-        return found(msix_version(&package));
-    }
-    if cfg!(windows) {
-        let squirrel = dirs::data_local_dir().map(|local| local.join("AnthropicClaude"));
-        return match squirrel.filter(|root| root.join("claude.exe").is_file()) {
-            Some(root) => found(newest_squirrel_version(&root)),
-            None => NOT_DETECTED,
-        };
-    }
-    let configured = home.is_some_and(|home| home.join(".config/Claude").is_dir());
-    if configured || find_program("claude-desktop").is_some() {
-        found(None)
-    } else {
-        NOT_DETECTED
-    }
-}
-
-/// Squirrel keeps each version in `app-<version>` until it cleans up, so the
-/// first folder listed can be an old one.
-fn newest_squirrel_version(root: &Path) -> Option<String> {
-    read_child_paths(root)
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .filter_map(|path| {
-            path.file_name()?
-                .to_str()?
-                .strip_prefix("app-")
-                .map(str::to_string)
-        })
-        .max_by_key(|version| {
-            version
-                .split('.')
-                .map(|part| part.parse::<u64>().unwrap_or(0))
-                .collect::<Vec<_>>()
-        })
 }
 
 /// The ChatGPT app with Codex, whose package is still named `OpenAI.Codex`.
@@ -1132,14 +1084,14 @@ mod tests {
     #[test]
     fn merging_refreshes_a_stale_dialect() {
         let configured = BTreeMap::from([(
-            TargetId::ClaudeDesktop,
-            profile(TargetId::ClaudeDesktop, true, "claude-desktop-2026-08"),
+            TargetId::GithubCopilot,
+            profile(TargetId::GithubCopilot, true, "github-copilot-2026-08"),
         )]);
-        let (next, changed) = merge_detected_defaults(configured, &[TargetId::ClaudeDesktop], &[]);
+        let (next, changed) = merge_detected_defaults(configured, &[TargetId::GithubCopilot], &[]);
         assert!(changed);
         assert_eq!(
-            next[&TargetId::ClaudeDesktop].dialect_id,
-            TargetId::ClaudeDesktop.current_dialect()
+            next[&TargetId::GithubCopilot].dialect_id,
+            TargetId::GithubCopilot.current_dialect()
         );
     }
 
@@ -1294,7 +1246,6 @@ mod tests {
         assert_eq!(
             serialized,
             [
-                "claude-desktop",
                 "cursor",
                 "grok-build",
                 "github-copilot",
@@ -1323,19 +1274,6 @@ mod tests {
                 "Codex detection: could not start the process: Access is denied. (os error 5)"
             ),
             cfg!(windows)
-        );
-    }
-
-    #[test]
-    fn squirrel_claude_reports_its_newest_version() {
-        let root = tempfile::tempdir().expect("root");
-        for version in ["app-1.9.0", "app-1.10.2", "app-1.10.10"] {
-            fs::create_dir_all(root.path().join(version)).expect("app dir");
-        }
-        fs::write(root.path().join("app-9.9.9.log"), b"").expect("file");
-        assert_eq!(
-            newest_squirrel_version(root.path()).as_deref(),
-            Some("1.10.10")
         );
     }
 
@@ -1399,6 +1337,32 @@ mod tests {
     }
 
     #[test]
+    fn retired_setup_ids_preserve_other_choices_without_enabling_new_agents() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        let detections = BTreeMap::from([(TargetId::Codex, found(None))]);
+        for (ids, expected) in [
+            (
+                vec!["claude-desktop", "cursor", "claude-code"],
+                vec![TargetId::Cursor, TargetId::ClaudeCode],
+            ),
+            (vec!["claude-desktop"], vec![]),
+        ] {
+            crate::state::kv_set(&paths, SETUP_APPS, &ids).unwrap();
+            assert_eq!(setup_selection(&paths).unwrap(), Some(expected.clone()));
+            let (profiles, _) = apply_detections(&paths, &detections);
+            assert_eq!(
+                profiles
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| p.target_id)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn a_retired_app_in_the_profiles_is_dropped_not_fatal() {
         let profiles = parse_profiles(serde_json::json!({"version":1,"profiles":[
             {"targetId":"m365-copilot","enabled":true,"scopes":["user"],"dialectId":"m365-copilot-2026-09"},
@@ -1413,10 +1377,6 @@ mod tests {
     #[test]
     fn mcp_capable_targets_pin_the_december_bridge_dialect() {
         assert_eq!(TargetId::Chatgpt.current_dialect(), "chatgpt-2026-12");
-        assert_eq!(
-            TargetId::ClaudeDesktop.current_dialect(),
-            "claude-desktop-2026-12"
-        );
         assert_eq!(TargetId::Cursor.current_dialect(), "cursor-2026-12");
         assert_eq!(TargetId::GrokBuild.current_dialect(), "grok-build-2026-12");
         assert_eq!(

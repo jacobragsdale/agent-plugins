@@ -37,6 +37,7 @@ pub(super) fn installed_agent_ids(ledger: &InstallationLedger, id: &str) -> Vec<
         .binding_ids
         .iter()
         .filter_map(|binding_id| ledger.bindings.get(binding_id))
+        .filter(|binding| crate::agent_profiles::TargetId::from_id(&binding.target_id).is_some())
         .map(|binding| binding.target_id.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()

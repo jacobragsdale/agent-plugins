@@ -40,6 +40,31 @@ struct MeView {
     devices: Vec<Value>,
 }
 
+// Filter on read so existing heartbeats and reports from older helpers
+// stay useful without changing historical data or plugin identifiers.
+pub(crate) fn retired_agent(id: &str) -> bool {
+    id.eq_ignore_ascii_case("claude-desktop") || id.eq_ignore_ascii_case("Claude Desktop")
+}
+
+fn filter_device_agents(device: &mut Value) {
+    fn filter(value: Option<&mut Value>) {
+        if let Some(Value::Array(ids)) = value {
+            ids.retain(|v| !v.as_str().is_some_and(retired_agent));
+        }
+    }
+    filter(device.get_mut("agents"));
+    if let Some(setup) = device.get_mut("setup") {
+        filter(setup.get_mut("detected"));
+        filter(setup.get_mut("repair"));
+        if let Some(Value::Object(packages)) = setup.get_mut("packages") {
+            for package in packages.values_mut() {
+                filter(package.get_mut("apps"));
+                filter(package.get_mut("connectors"));
+            }
+        }
+    }
+}
+
 pub(crate) async fn me(
     State(s): State<AppState>,
     Extension(user): Extension<Identity>,
@@ -47,7 +72,7 @@ pub(crate) async fn me(
     // Query all active devices in the last 30 days, applying post-heartbeat
     // install/uninstall events per device (falling back to rn = 1 only for
     // legacy events recorded before the Device column existed).
-    let devices: Vec<Value> = sqlx::query_scalar(
+    let mut devices: Vec<Value> = sqlx::query_scalar(
         r#"WITH recent AS (
             SELECT *, ROW_NUMBER() OVER (ORDER BY "OccurredAt" DESC, "Device" ASC) AS rn
             FROM "Heartbeats"
@@ -89,6 +114,7 @@ pub(crate) async fn me(
     .bind(user.user_id)
     .fetch_all(&s.db)
     .await?;
+    devices.iter_mut().for_each(filter_device_agents);
     let app = devices.first().cloned();
     Ok(Json(MeView {
         account: user.account,

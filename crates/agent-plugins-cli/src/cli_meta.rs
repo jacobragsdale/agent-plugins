@@ -124,7 +124,7 @@ pub const HELP_CONFIG_APPS: &str = "\
 Effect: local-write (updates which AI agents receive a package's MCP servers).
 Returns: id, servers[].{component,excludedApps}.
 Example:
-  agent-plugins config apps official/warehouse --exclude claude-desktop --json";
+  agent-plugins config apps official/warehouse --exclude github-copilot --json";
 
 pub const HELP_CONFIG_DECLINE: &str = "\
 Effect: local-write (and optional marketplace preference sync when online; survives updates).
@@ -225,7 +225,7 @@ pub const ALL_HELP_EXAMPLES: &[&str] = &[
     "agent-plugins uninstall official/sql-migration-review --json",
     "agent-plugins sync --json",
     "agent-plugins config invocation official/sql-migration-review --manual --json",
-    "agent-plugins config apps official/warehouse --exclude claude-desktop --json",
+    "agent-plugins config apps official/warehouse --exclude github-copilot --json",
     "agent-plugins config decline data-team/overnight-triage --json",
     "agent-plugins config decline data-team/overnight-triage --undo --json",
     "agent-plugins mcp env official/warehouse --json",

@@ -357,6 +357,20 @@ export function createReviewController(
         const preview: unknown = JSON.parse(reply.preview);
         if (!isPreview(preview, review.target)) throw new Error("Unexpected preview");
         window.clearTimeout(timer);
+        // Never edit a helper's live preview. An older helper could otherwise
+        // apply changes to an agent that the portal no longer shows.
+        if (
+          [...preview.apps, ...(preview.selected ?? [])].some((id) =>
+            /^claude[ -]desktop$/i.test(id),
+          )
+        ) {
+          cancel(review);
+          finish(review, {
+            error:
+              "Update Agent Plugins before continuing. This helper still targets an unsupported agent.",
+          });
+          return;
+        }
         review.verified = { text: reply.preview, preview };
         const changed = !sameReview(review.draft, preview);
         const direct =
@@ -922,15 +936,10 @@ function SetupDescription({
       return (
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase text-muted-foreground">
-              Removes
-            </p>
+            <p className="text-xs font-semibold uppercase text-muted-foreground">Removes</p>
             <ul className="space-y-1.5 text-sm">
               <li className="flex items-start gap-2">
-                <MinusIcon
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-destructive"
-                />
+                <MinusIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
                 <span>Agent Plugins helper, background sync, and local settings</span>
               </li>
               {pluginCount !== 0 && (
@@ -947,10 +956,7 @@ function SetupDescription({
                 </li>
               )}
               <li className="flex items-start gap-2">
-                <MinusIcon
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-destructive"
-                />
+                <MinusIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
                 <span>
                   Marketplace connection from{" "}
                   <strong className="font-medium text-foreground">{targetApps}</strong>
@@ -960,9 +966,7 @@ function SetupDescription({
           </div>
 
           <div className="space-y-2 border-t border-border/60 pt-3">
-            <p className="text-xs font-semibold uppercase text-muted-foreground">
-              Stays untouched
-            </p>
+            <p className="text-xs font-semibold uppercase text-muted-foreground">Stays untouched</p>
             <ul className="space-y-1.5 text-sm text-muted-foreground">
               <li className="flex items-start gap-2">
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success" />

@@ -6,9 +6,9 @@ import { HowItWorks } from "#components/setup-banner.tsx";
 import type { Kind } from "#catalog.ts";
 
 const headings = {
-  all: ["Discover plugins", "Add skills and tools to the AI agent you use at work."],
-  skill: ["Discover skills", "Give your AI agent a process to follow for recurring tasks."],
-  mcp: ["Explore MCP servers", "Connect your AI agent to the tools and data your team uses."],
+  all: ["Discover plugins", "Give your AI agents new skills and tools."],
+  skill: ["Discover skills", "Give your AI agents a process to follow for recurring tasks."],
+  mcp: ["Explore MCP servers", "Connect your AI agents to the tools and data your team uses."],
 };
 
 export function DiscoverySearch({
@@ -24,14 +24,7 @@ export function DiscoverySearch({
 }): ReactElement {
   const input = useRef<HTMLInputElement>(null);
   useShortcut("/", "Search plugins", () => input.current?.focus());
-  const [heading, fallback] = headings[kind];
-  const description = agents
-    ? {
-        all: "Add skills and tools to " + agents + ".",
-        skill: "Give " + agents + " a process to follow for recurring tasks.",
-        mcp: "Connect " + agents + " to the tools and data your team uses.",
-      }[kind]
-    : fallback;
+  const [heading, description] = headings[kind];
   return (
     <section
       aria-label="Plugin search"

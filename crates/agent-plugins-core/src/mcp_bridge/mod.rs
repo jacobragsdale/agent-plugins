@@ -1,5 +1,4 @@
-//! `mcp-bridge`: lets every MCP-capable AI agent (Claude Desktop, Cowork,
-//! Cursor, Grok Build, GitHub Copilot, Claude Code, OpenCode, Codex) reach a
+//! `mcp-bridge`: lets every MCP-capable AI agent (Cursor, Grok Build, GitHub Copilot, Claude Code, OpenCode, Codex) reach a
 //! remote `streamable-http` server through Agent Plugins' own signed binary.
 //!
 //! Every newline-delimited JSON-RPC message on the input is sent as an HTTPS
@@ -112,7 +111,7 @@ pub struct BridgeTarget {
     pub spec: BridgeSpec,
     /// The only variable names the bridge may read from the environment.
     pub declared_env: Vec<String>,
-    /// The calling AI agent, such as `claude-desktop`.
+    /// The calling AI agent, such as `cursor`.
     pub app: String,
     /// `windows-vdi`, `windows`, `wsl`, `linux-container`, or `linux`.
     pub environment: String,

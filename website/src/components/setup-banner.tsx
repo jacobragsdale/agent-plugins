@@ -915,7 +915,7 @@ export function SetupDialog({
                 ? "Update Agent Plugins to manage your plugins here."
                 : id
                   ? `Set up Agent Plugins once, then return here to install ${name ?? id}.`
-                  : "Install Agent Plugins once to add skills and tools to Cursor, GitHub Copilot or another AI agent."}
+                  : "Install Agent Plugins once, then choose which AI agents to connect."}
           </DialogDescription>
         </DialogHeader>
 
@@ -1059,9 +1059,7 @@ export function SetupBanner(): ReactElement | null {
             ? "We couldn’t check your setup."
             : upgrade
               ? "Replace the desktop app to manage plugins here. Your installed skills will stay in place."
-              : me.data?.app
-                ? "Choose the AI agents you want to use with plugins."
-                : "Choose where to install skills and tools, including Cursor and GitHub Copilot."}
+              : "Choose the AI agents you want to use with plugins."}
         </p>
       </div>
       {me.isError && !open ? (

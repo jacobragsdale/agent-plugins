@@ -1,6 +1,6 @@
 //! Compile-time target registry. Adapters translate components and never mutate the machine.
 
-use crate::agent_profiles::{AgentProfile, TargetId, CLAUDE_DESKTOP_MSIX};
+use crate::agent_profiles::{AgentProfile, TargetId};
 use crate::catalog::{CatalogComponent, CatalogComponentKind};
 use crate::ledger::OwnedPathKind;
 use crate::mcp::McpServer;
@@ -68,8 +68,6 @@ impl TargetPlan {
 enum SkillProjection {
     NativeClaude,
     SharedAgents,
-    /// Skills reach the app only through a claude.ai account upload.
-    ClaudeAccountUpload,
 }
 
 /// How a target spells the portable document's `${NAME}` environment
@@ -99,9 +97,6 @@ enum McpMapping {
         relative: &'static str,
     },
     OpenCode,
-    /// `claude_desktop_config.json`. Remote `streamable-http` servers go
-    /// through `agent-plugins mcp-bridge`, like every other MCP-capable app.
-    ClaudeDesktop,
     /// The target does not use MCP servers; the reason says what it uses.
     Unsupported(&'static str),
 }
@@ -123,9 +118,6 @@ impl TargetSpec {
         match self.skill {
             SkillProjection::NativeClaude => "~/.claude/skills",
             SkillProjection::SharedAgents => "~/.agents/skills",
-            SkillProjection::ClaudeAccountUpload => {
-                "None: Claude Desktop takes skills from claude.ai > Customize > Skills"
-            }
         }
     }
 
@@ -136,7 +128,7 @@ impl TargetSpec {
     fn sse_unsupported(self) -> bool {
         matches!(
             self.mcp,
-            McpMapping::CodexToml { .. } | McpMapping::OpenCode | McpMapping::ClaudeDesktop
+            McpMapping::CodexToml { .. } | McpMapping::OpenCode
         )
     }
 
@@ -181,7 +173,6 @@ impl TargetSpec {
         match self.skill {
             SkillProjection::NativeClaude => Some(home.join(".claude").join("skills")),
             SkillProjection::SharedAgents => Some(home.join(".agents").join("skills")),
-            SkillProjection::ClaudeAccountUpload => None,
         }
     }
 
@@ -221,11 +212,6 @@ impl TargetSpec {
                 home.join(".config").join("opencode").join("opencode.jsonc"),
                 StructuredFormat::Jsonc,
                 "mcp",
-            )],
-            McpMapping::ClaudeDesktop => vec![(
-                claude_desktop_config_path(paths),
-                StructuredFormat::Json,
-                "mcpServers",
             )],
             McpMapping::Unsupported(_) => Vec::new(),
         }
@@ -302,43 +288,13 @@ impl TargetSpec {
                 "mcp",
                 opencode_mcp_value(server),
             )]),
-            McpMapping::ClaudeDesktop => Ok(vec![(
-                claude_desktop_config_path(paths),
-                StructuredFormat::Json,
-                "mcpServers",
-                json_server(server, EnvSyntax::Dollar, None),
-            )]),
             McpMapping::Unsupported(reason) => Err(reason.to_string()),
         }
     }
 }
 
-/// The MSIX build of Claude Desktop reads a virtualized copy under its package
-/// folder once launched; the roaming path serves the older installer and macOS.
-fn claude_desktop_config_path(paths: &SystemPaths) -> PathBuf {
-    let package = paths.local_data.join("Packages").join(CLAUDE_DESKTOP_MSIX);
-    if package.is_dir() {
-        package
-            .join("LocalCache")
-            .join("Roaming")
-            .join("Claude")
-            .join("claude_desktop_config.json")
-    } else {
-        paths
-            .config
-            .join("Claude")
-            .join("claude_desktop_config.json")
-    }
-}
-
 /// The Tier-1 targets first, matching `TargetId::ALL`.
-static SPECS: [TargetSpec; 9] = [
-    TargetSpec {
-        target_id: TargetId::ClaudeDesktop,
-        skill: SkillProjection::ClaudeAccountUpload,
-        unknown_dialect_allows_shared_skills: false,
-        mcp: McpMapping::ClaudeDesktop,
-    },
+static SPECS: [TargetSpec; TargetId::ALL.len()] = [
     TargetSpec {
         target_id: TargetId::Cursor,
         skill: SkillProjection::SharedAgents,
@@ -441,11 +397,6 @@ impl TargetSpec {
                 home.join(".agents").join("skills"),
                 CapabilityResult::LosslessTranslation,
             ),
-            SkillProjection::ClaudeAccountUpload => {
-                return Ok(TargetPlan::unsupported(
-                    "Claude Desktop takes skills only from your claude.ai account (Customize > Skills), not from this computer.",
-                ));
-            }
         };
         Ok(TargetPlan {
             capability,
@@ -997,12 +948,6 @@ mod tests {
                 StructuredFormat::Toml,
                 vec!["mcp_servers".to_string(), "acme-database".to_string()],
             ),
-            (
-                TargetId::ClaudeDesktop,
-                paths.config.join("Claude/claude_desktop_config.json"),
-                StructuredFormat::Json,
-                vec!["mcpServers".to_string(), "acme-database".to_string()],
-            ),
         ];
         assert_eq!(SPECS.len(), TargetId::ALL.len());
         for (target_id, skill_path) in expected_skill {
@@ -1042,49 +987,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_skills_are_unsupported_with_upload_guidance() {
-        let root = tempfile::tempdir().expect("root");
-        let plan = plan_for(
-            TargetId::ClaudeDesktop,
-            &skill_component(),
-            &paths(root.path()),
-            root.path(),
-        );
-        match plan.capability {
-            CapabilityResult::Unsupported { reason } => {
-                assert!(reason.contains("claude.ai"));
-            }
-            other => panic!("expected unsupported, got {other:?}"),
-        }
-        assert!(plan.resources.is_empty());
-    }
-
-    #[test]
-    fn claude_desktop_prefers_the_msix_config_when_the_package_folder_exists() {
-        let root = tempfile::tempdir().expect("root");
-        let paths = paths(root.path());
-        let package = paths.local_data.join("Packages").join(CLAUDE_DESKTOP_MSIX);
-        fs::create_dir_all(&package).expect("package dir");
-        let plan = plan_for(
-            TargetId::ClaudeDesktop,
-            &stdio_component(),
-            &paths,
-            root.path(),
-        );
-        match &plan.resources[0] {
-            DesiredResource::StructuredEntry(entry) => {
-                assert_eq!(
-                    entry.document_path,
-                    package.join("LocalCache/Roaming/Claude/claude_desktop_config.json")
-                );
-                assert_eq!(entry.value.get("type"), None);
-                assert_eq!(entry.value["command"], "node");
-            }
-            other => panic!("expected MCP entry, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn every_mcp_capable_app_reaches_streamable_http_servers_through_the_bridge() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());
@@ -1098,13 +1000,6 @@ mod tests {
         });
 
         let expected = [
-            (
-                TargetId::ClaudeDesktop,
-                vec![json!({
-                    "command": "/opt/agent-plugins/agent-plugins",
-                    "args": ["mcp-bridge", "--server", "acme/tools", "--app", "claude-desktop"]
-                })],
-            ),
             (
                 TargetId::Cursor,
                 vec![json!({
@@ -1206,8 +1101,8 @@ mod tests {
             env_metadata: Default::default(),
         });
         for (target, expected_app) in [
-            (TargetId::ClaudeDesktop, "claude-desktop"),
             (TargetId::Cursor, "cursor"),
+            (TargetId::ClaudeCode, "claude-code"),
         ] {
             let profile = AgentProfile {
                 target_id: target,
@@ -1287,7 +1182,6 @@ mod tests {
             json!({"type": "sse", "url": "https://mcp.example.com/sse", "tools": ["*"], "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}})
         );
         for target in [
-            TargetId::ClaudeDesktop,
             TargetId::Codex,
             TargetId::GrokBuild,
             TargetId::Chatgpt,
