@@ -84,7 +84,7 @@ function StarterBundleCard({
             </p>
           </div>
         </div>
-        <Badge variant={bundle.isOnboarding ? "info" : "secondary"}>
+        <Badge variant={bundle.isOnboarding ? "info" : "neutral"}>
           {bundle.isOnboarding ? "Onboarding" : (bundle.teamName ?? bundle.namespace)}
         </Badge>
       </div>

@@ -46,7 +46,7 @@ export function QualityTierBadge({
   if (tier === "team") {
     if (teamVerified) {
       return (
-        <Badge variant="secondary" className="gap-1" title="Team-Verified (admin verified)">
+        <Badge variant="neutral" className="gap-1" title="Team-Verified (admin verified)">
           <CheckCircle2Icon className="size-3" aria-hidden="true" />
           {verbose ? (
             "Team-Verified"
@@ -66,7 +66,7 @@ export function QualityTierBadge({
         </Badge>
       );
     }
-    return <Badge variant="secondary">Team</Badge>;
+    return <Badge variant="neutral">Team</Badge>;
   }
   return <Badge variant="outline">Community</Badge>;
 }

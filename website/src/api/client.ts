@@ -1,7 +1,6 @@
 /* Lean, hand-written API client for the marketplace server (/api/v2/*). */
 
 import { apiFetch } from "@basis/ui";
-import type { ApiResponse } from "@basis/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 export type Visibility = "inherit" | "public" | "private";
@@ -496,16 +495,18 @@ export interface DownloadsManifest {
 
 const enc = encodeURIComponent;
 
+/** A route's JSON as the type its caller names. `apiFetch` gives `unknown` for a call with no schema, and the types in
+ * this file mirror the server's by hand, so nothing checks the response against `T`. */
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await apiFetch<ApiResponse<T>>(path, signal ? { signal } : undefined);
-  return res.data;
+  const res = await apiFetch(path, signal ? { signal } : {});
+  return res.data as T;
 }
 
 export async function fetchPackageFile(
   path: string,
   signal?: AbortSignal,
 ): Promise<PackageFileContent> {
-  const res = await apiFetch<ApiResponse<unknown>>(path, {
+  const res = await apiFetch(path, {
     headers: { Accept: "application/octet-stream" },
     ...(signal ? { signal } : {}),
   });
@@ -525,6 +526,7 @@ export async function fetchPackageFile(
   return JSON.stringify(res.data, null, 2);
 }
 
+/** Sends a change, and gives the route's answer as `getJson` does. */
 async function sendJson<T>(
   path: string,
   method: "POST" | "PUT" | "DELETE",
@@ -541,8 +543,8 @@ async function sendJson<T>(
     init.body = JSON.stringify(body);
     init.headers = { "Content-Type": "application/json" };
   }
-  const res = await apiFetch<ApiResponse<T>>(path, init);
-  return res.data;
+  const res = await apiFetch(path, init);
+  return res.data as T;
 }
 
 export function deviceReview<T = unknown>(body: unknown): Promise<T> {
@@ -838,11 +840,11 @@ export async function publishPackageFiles(input: {
   if (input.tags) form.append("tags", input.tags);
   if (input.version) form.append("version", input.version);
   if (input.changelog) form.append("changelog", input.changelog);
-  const res = await apiFetch<ApiResponse<PublishedVersion>>(
+  const res = await apiFetch(
     `/v2/packages/${enc(input.ns)}/${enc(input.packageId)}/versions`,
     { body: form, method: "POST" },
   );
-  return res.data;
+  return res.data as PublishedVersion;
 }
 
 export function useYankVersion(ns: string, pkg: string) {

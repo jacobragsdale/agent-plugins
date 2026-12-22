@@ -150,7 +150,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
                     ? "destructive"
                     : effect === "write" || effect === "unknown"
                       ? "warning"
-                      : "secondary"
+                      : "neutral"
                 }
               >
                 {effect}
@@ -189,7 +189,7 @@ function ReviewCard({ review }: { readonly review: PublicReview }): ReactElement
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">{server.name}</span>
-                    <Badge variant="secondary">{server.transport}</Badge>
+                    <Badge variant="neutral">{server.transport}</Badge>
                   </div>
                   {server.url && (
                     <p className="mt-1.5 font-mono text-muted-foreground wrap-anywhere">

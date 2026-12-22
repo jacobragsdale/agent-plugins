@@ -164,7 +164,7 @@ export function TeamsPage(): ReactElement {
                   <Badge variant={t.visibility === "private" ? "warning" : "outline"}>
                     {t.visibility === "private" ? "Role-restricted" : "Public"}
                   </Badge>
-                  <Badge variant="secondary">{t.role}</Badge>
+                  <Badge variant="neutral">{t.role}</Badge>
                 </div>
                 <CardTitle className="pt-1 text-base">
                   <Link to="/teams/$ns" params={{ ns: t.namespace }} className="hover:underline">

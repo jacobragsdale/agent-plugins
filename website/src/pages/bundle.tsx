@@ -90,7 +90,7 @@ export function BundlePage({
         <div className="min-w-[200px] flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-heading wrap-anywhere">{detail.name}</h1>
-            <Badge variant={detail.lane === "official" ? "info" : "secondary"}>
+            <Badge variant={detail.lane === "official" ? "info" : "neutral"}>
               {detail.lane === "official" ? "Official bundle" : "Bundle"}
             </Badge>
           </div>
