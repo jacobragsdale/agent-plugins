@@ -127,27 +127,31 @@ fn check_staged(
         name: None,
         description: None,
     };
+    let invalid = |message: String| {
+        json!({
+            "path": display_path,
+            "packageId": package_id,
+            "valid": false,
+            "errors": [{ "path": display_path, "message": message }],
+            "secrets": [],
+            "sizeProblems": [],
+            "warnings": [],
+            "proposedFixes": [],
+        })
+    };
     let staged = match stage_tree(input, &request, staging) {
         Ok(staged) => staged,
-        Err(message) => {
-            return Ok(json!({
-                "path": display_path,
-                "packageId": package_id,
-                "valid": false,
-                "errors": [{ "path": display_path, "message": message }],
-                "secrets": [],
-                "sizeProblems": [],
-                "warnings": [],
-                "proposedFixes": [],
-            }))
-        }
+        Err(message) => return Ok(invalid(message)),
     };
 
     let floor = audience
         .map(AudienceArg::to_floor)
         .unwrap_or(AudienceFloor::Personal);
-    let inspected = inspect_with_options(&staged.root, floor, display_path, taxonomy)
-        .map_err(CliError::internal)?;
+    // A definition the marketplace refuses, such as a local stdio server, leaves nothing to inspect.
+    let inspected = match inspect_with_options(&staged.root, floor, display_path, taxonomy) {
+        Ok(inspected) => inspected,
+        Err(message) => return Ok(invalid(message)),
+    };
 
     let report = agent_plugins_core::validate_source(&staged.root.display().to_string());
     let mut errors = match report {

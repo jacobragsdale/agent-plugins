@@ -608,6 +608,44 @@ fn validate_passes_the_example_and_fails_a_secret_with_exit_8() {
 }
 
 #[test]
+fn validate_reports_a_refused_mcp_server_beside_the_packages_that_pass() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.path().join("refused");
+    let skill = repo.join("skills").join("query");
+    std::fs::create_dir_all(&skill).expect("skill");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: query\ndescription: Query the warehouse.\n---\n\nRun it.\n",
+    )
+    .expect("skill md");
+    std::fs::write(
+        repo.join("local.mcp.json"),
+        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"local":{"type":"stdio","command":"example"}}}"#,
+    )
+    .expect("mcp document");
+    let bad =
+        run(&mut sandbox.command(&["validate", "--repo", repo.to_str().expect("path"), "--json"]));
+    let envelope = assert_error(&bad, "validation", 8);
+    let packages = envelope["error"]["details"]["packages"]
+        .as_array()
+        .expect("packages");
+    let refused = packages
+        .iter()
+        .find(|package| package["valid"] == false)
+        .expect("the refused server");
+    assert!(
+        refused["errors"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("stdio MCP servers are not supported")),
+        "{bad:?}"
+    );
+    assert!(
+        packages.iter().any(|package| package["valid"] == true),
+        "{bad:?}"
+    );
+}
+
+#[test]
 fn export_writes_a_portable_folder() {
     let sandbox = Sandbox::new();
     let hello = examples().join("hello");
