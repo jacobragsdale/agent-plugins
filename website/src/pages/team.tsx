@@ -358,7 +358,7 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
                               Edit
                             </Button>
                           )}
-                          <Badge variant="secondary">{g.role}</Badge>
+                          <Badge variant="neutral">{g.role}</Badge>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{g.addedBy}</TableCell>
                         <TableCell className="text-right">
@@ -473,7 +473,7 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
                             Edit
                           </Button>
                         )}
-                        <Badge variant="secondary">{m.role}</Badge>
+                        <Badge variant="neutral">{m.role}</Badge>
                       </TableCell>
                       <TableCell className="text-right">
                         {isOwner && (

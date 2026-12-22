@@ -149,7 +149,7 @@ export function AccessPanel({
                     <p className="mb-1 font-medium text-muted-foreground">AD / Entra Groups</p>
                     <div className="flex flex-wrap gap-1">
                       {rule.groups.map((g) => (
-                        <Badge key={g} variant="secondary" className="font-mono">
+                        <Badge key={g} variant="neutral" className="font-mono">
                           {g}
                         </Badge>
                       ))}
@@ -226,7 +226,7 @@ export function AccessPanel({
               {groups.length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-1">
                   {groups.map((g) => (
-                    <Badge key={g} variant="secondary" className="gap-1 font-mono">
+                    <Badge key={g} variant="neutral" className="gap-1 font-mono">
                       {g}
                       <button
                         type="button"

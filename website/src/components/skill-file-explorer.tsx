@@ -317,7 +317,7 @@ export function SkillFileExplorer({
                   {formatBytes(activeEntry.size)}
                 </span>
               )}
-              <Badge variant="secondary" className="text-[10px]">
+              <Badge variant="neutral" className="text-[10px]">
                 {badgeLabel}
               </Badge>
             </div>

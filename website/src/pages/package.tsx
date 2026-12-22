@@ -417,7 +417,7 @@ export function PackagePage({
                 headingStart="h3"
                 leadingTitle="hide"
                 width="full"
-                // A readme brings its own HTML and styles. Keep them inside this box.
+                // A readme brings its own HTML. Keep it inside this box.
                 className="contain-paint"
               />
             ) : (
@@ -430,7 +430,7 @@ export function PackagePage({
                         key={`${component.kind}:${component.name}`}
                         className="flex flex-wrap items-center gap-2"
                       >
-                        <Badge variant="secondary" className="text-[11px]">
+                        <Badge variant="neutral" className="text-[11px]">
                           {component.kind === "skill" ? "Skill" : "MCP server"}
                         </Badge>
                         <span className="font-mono text-xs font-medium text-foreground">
@@ -515,7 +515,7 @@ export function PackagePage({
                               ? "destructive"
                               : effect === "write" || effect === "unknown"
                                 ? "warning"
-                                : "secondary"
+                                : "neutral"
                           }
                         >
                           {effect}
@@ -541,7 +541,7 @@ export function PackagePage({
                     <div className="text-xs font-medium text-muted-foreground">Capabilities</div>
                     <div className="flex flex-wrap gap-1.5">
                       {capabilities.map((cap) => (
-                        <Badge key={cap} variant="secondary" className="font-mono">
+                        <Badge key={cap} variant="neutral" className="font-mono">
                           {cap}
                         </Badge>
                       ))}
