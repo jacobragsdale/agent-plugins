@@ -30,3 +30,6 @@ server/releases/*
 
 # Rust workspace build output
 /target
+
+# Local test runners
+__pycache__/
