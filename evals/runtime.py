@@ -15,7 +15,9 @@ QUEUE = "developer-queue-eval_queue_status"
 
 def binary():
     return Path(
-        os.getenv("OPENCODE_BIN", ROOT / "target/eval-tools/node_modules/opencode-linux-x64/bin/opencode")
+        os.getenv(
+            "OPENCODE_BIN", ROOT / "target/eval-tools/node_modules/opencode-linux-x64/bin/opencode"
+        )
     ).resolve()
 
 
@@ -62,7 +64,9 @@ class Broker(Handler):
             command = args.get("command")
             try:
                 check(
-                    params["name"] == "lookup" and command in client.commands and set(args) == {"command"},
+                    params["name"] == "lookup"
+                    and command in client.commands
+                    and set(args) == {"command"},
                     "Invalid broker request",
                 )
                 value = client.invoke(command)
@@ -147,6 +151,8 @@ class Client:
             "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
             "OPENCODE_DISABLE_CLAUDE_CODE": "1",
             "OPENCODE_DISABLE_SHARE": "1",
+            # OpenCode connects to the lab's HTTPS server itself.
+            "NODE_EXTRA_CA_CERTS": p.env["SSL_CERT_FILE"],
         }
         check(binary().is_file(), "Missing OPENCODE_BIN")
         self.version = run([binary(), "--version"], cwd=self.cwd, env=self.p.env | self.env)
@@ -309,6 +315,8 @@ class Client:
                 cwd=self.cwd,
                 check=False,
                 capture_output=True,
+                # Off a terminal, OpenCode reads its input to the end before it starts.
+                stdin=subprocess.DEVNULL,
                 timeout=120,
                 text=True,
             )
@@ -328,7 +336,8 @@ class Client:
         self.session = session
         tools = [e["part"] for e in events if e["type"] == "tool_use"]
         check(
-            self.exposed and [t["tool"] for t in tools] == self.requested, "Missing OpenCode dispatch event"
+            self.exposed and [t["tool"] for t in tools] == self.requested,
+            "Missing OpenCode dispatch event",
         )
         check(len(self.records) == self.requested.count(LOOKUP), "Missing helper receipt")
         answer = "\n".join(e["part"]["text"] for e in events if e["type"] == "text")

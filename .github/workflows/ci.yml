@@ -29,6 +29,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace -- --test-threads=4
 
+      - name: Exercise marketplace and helper workflows
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m unittest discover -s evals/tests
+          python3 -m evals smoke --build
+
       - name: Build the static Linux CLI
         if: runner.os == 'Linux'
         run: |

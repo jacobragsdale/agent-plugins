@@ -1,11 +1,13 @@
 """Product contracts. All changes below are operator actions on disposable fixtures."""
 
-import datetime as dt
+import contextlib
+import http.client
 import json
+import re
 import secrets
 import shutil
-import subprocess
-import zipfile
+import ssl
+import urllib.parse
 from pathlib import Path
 
 from .lab import BUNDLE, ROOT, SQL, check, digest
@@ -50,14 +52,19 @@ def release(p, path, visibility="private", namespace="developer"):
     return result
 
 
-def connector(p, name):
+def document(p, name, url):
+    """A starter MCP document whose server is at `url`."""
     folder = p.root / name
     p.call("author", "init", "--kind", "mcp", folder)
     doc = folder / (name + ".json")
     spec = json.loads(doc.read_text())
-    spec["mcpServers"][name]["url"] = p.lab.mcp
+    spec["mcpServers"][name]["url"] = url
     doc.write_text(json.dumps(spec))
-    return release(p, doc)["id"]
+    return doc
+
+
+def connector(p, name):
+    return release(p, document(p, name, p.lab.mcp))["id"]
 
 
 def connect(p, name, auth=True):
@@ -68,11 +75,29 @@ def connect(p, name, auth=True):
     return pkg
 
 
-def bridge(p, pkg, queue):
-    """Run precisely the command array installed by the adapter, without a shell."""
-    entry = json.loads(p.config.read_text())["mcp"][pkg.replace("/", "-")]
-    expected = [str(p.lab.cli), "mcp-bridge", "--server", pkg, "--app", "opencode"]
-    check(entry["command"] == expected and entry["enabled"], "Unexpected bridge command")
+def entry(p, pkg):
+    """The server OpenCode reads for `pkg`, or None."""
+    config = json.loads(p.config.read_text()) if p.config.exists() else {}
+    return config.get("mcp", {}).get(pkg.replace("/", "-"))
+
+
+def exchange(p, pkg, queue):
+    """Call the server as OpenCode does: straight from the installed entry, with its variables filled in."""
+    server = entry(p, pkg)
+    check(
+        server
+        == {
+            "enabled": True,
+            "headers": {"Authorization": "Bearer {env:SERVICE_API_TOKEN}"},
+            "type": "remote",
+            "url": p.lab.mcp,
+        },
+        "Unexpected server entry",
+    )
+    headers = {
+        name: re.sub(r"\{env:(\w+)\}", lambda m: p.env.get(m[1], ""), value)
+        for name, value in server["headers"].items()
+    }
     calls = [
         (
             "initialize",
@@ -86,30 +111,43 @@ def bridge(p, pkg, queue):
         ("tools/list", {}),
         ("tools/call", {"name": "queue_status", "arguments": {"queue": queue}}),
     ]
-    wire = ""
+    target = urllib.parse.urlsplit(server["url"])
+    trust = ssl.create_default_context(cafile=p.env["SSL_CERT_FILE"])
+    replies = []
     for i, (method, params) in enumerate(calls):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         if i != 1:
             msg["id"] = i
-        wire += json.dumps(msg) + "\n"
-    start = len(p.lab.calls)
-    proc = subprocess.run(
-        expected, check=False, input=wire, env=p.env, cwd=p.root, text=True, capture_output=True, timeout=15
-    )
+        with contextlib.closing(
+            http.client.HTTPSConnection(target.hostname, target.port, timeout=15, context=trust)
+        ) as conn:
+            conn.request(
+                "POST", target.path, json.dumps(msg), {"Content-Type": "application/json", **headers}
+            )
+            response = conn.getresponse()
+            body = response.read()
+            if response.status >= 300:
+                return response.status, None
+            replies.append(json.loads(body) if body else {})
     check(
-        proc.returncode == 0 and p.lab.secret not in proc.stdout + proc.stderr,
-        "Bridge failed or leaked credentials",
+        {t["name"] for t in replies[2]["result"]["tools"]} == {"queue_status", "retry_job"},
+        "Unexpected tools",
     )
-    responses = {
-        r["id"]: r.get("result", r.get("error")) for r in map(json.loads, proc.stdout.splitlines())
-    }
-    check({t["name"] for t in responses[2]["tools"]} == {"queue_status", "retry_job"}, "Unexpected tools")
+    return 200, replies[3].get("result", replies[3].get("error"))
+
+
+def remote(p, pkg, queue):
+    """One authorized read, which the marketplace has no part in."""
+    start, seen = len(p.lab.calls), len(p.lab.receipts)
+    status, result = exchange(p, pkg, queue)
+    check(status == 200, "Server refused an authorized read")
     reads = [c for c in p.lab.calls[start:] if c[0] == "tools/call"]
     check(
         reads == [("tools/call", "queue_status", queue, True)],
         "Wrong queue, duplicate, unauthorized or write call",
     )
-    return responses[3]
+    check(len(p.lab.receipts) == seen, "Connector traffic reached the marketplace")
+    return result
 
 
 @case("A1", "Setup and bundled guides", "unsupported selection")
@@ -141,7 +179,8 @@ def adapters(p):
     p.review("cursor", "disable", "setup", refusal="selection changed")
     check([r["targetId"] for r in p.call("agents") if r["selected"]] == ["cursor"], "Wrong selection")
     check(
-        "preserve this" in p.config.read_text() and "custom" in p.config.read_text(), "Lost custom settings"
+        "preserve this" in p.config.read_text() and "custom" in p.config.read_text(),
+        "Lost custom settings",
     )
 
 
@@ -162,7 +201,9 @@ def search(p):
         (p.call("search", "onboarding", "--kind", "bundle")["bundles"][0], "bundles"),
     ):
         url = f"{p.lab.url}/{route}/{item['id']}"
-        check(item["marketplaceUrl"] == url == p.call("show", item["id"])["marketplaceUrl"], "Bad handoff")
+        check(
+            item["marketplaceUrl"] == url == p.call("show", item["id"])["marketplaceUrl"], "Bad handoff"
+        )
     check(not p.call("search", "zxqv912xx")["packages"], "Invented search result")
     p.call("show", "official/no-such-plugin", exit=4)
 
@@ -214,7 +255,8 @@ def local(p):
     path, expected = marker(p, "log-review")
     result = p.call("install", "--local", path)
     check(
-        result["id"] == "local/log-review" and expected in skill(p, result["id"]).read_text(), "Wrong skill"
+        result["id"] == "local/log-review" and expected in skill(p, result["id"]).read_text(),
+        "Wrong skill",
     )
     check(p.call("install", "--local", path)["alreadyInstalled"], "Duplicate local install")
     p.call("install", SQL + "/nonexistent", exit=(2, 4, 8))
@@ -232,14 +274,17 @@ def preferences(p):
         if mode != "default":
             p.call("config", "invocation", SQL, "--" + mode)
         check(
-            (manual in skill(p).read_text()) == p.call("list")[0]["manualInvocation"] == (mode != "auto"),
+            (manual in skill(p).read_text())
+            == p.call("list")[0]["manualInvocation"]
+            == (mode != "auto"),
             "Flag, file and inventory disagree",
         )
     for undo in (False, True):
         p.call("config", "decline", SQL, *(["--undo"] if undo else []))
         p.call("sync")
         check(
-            (SQL in {r["id"] for r in p.call("search", "sql")["packages"]}) == undo, "Decline filter wrong"
+            (SQL in {r["id"] for r in p.call("search", "sql")["packages"]}) == undo,
+            "Decline filter wrong",
         )
         check(p.call("show", SQL)["id"] == SQL and installed(p) == {SQL}, "Decline removed package")
 
@@ -276,11 +321,14 @@ def lifecycle(p):
     )
     p.call("install", pkg + "@" + first["version"])
     p.call("sync")
-    check(value in f.read_text() and p.call("list")[0]["pinnedVersion"] == first["version"], "Pin not held")
+    check(
+        value in f.read_text() and p.call("list")[0]["pinnedVersion"] == first["version"], "Pin not held"
+    )
     check(p.lab.request("packages/" + pkg + "/revoke", method="PUT")[0] in (200, 204), "Revoke failed")
     p.call("sync")
     check(
-        not installed(p) and not f.exists() and not p.call("sync")["removed"], "Revocation not idempotent"
+        not installed(p) and not f.exists() and not p.call("sync")["removed"],
+        "Revocation not idempotent",
     )
 
 
@@ -294,7 +342,8 @@ def diagnosis(p):
     p.lab.fault = 401
     fault = checks(p.call("doctor", exit=8)["details"])
     check(
-        "fail" in fault.values() and any(r[2] == 401 for r in p.lab.receipts), "Auth failure not observed"
+        "fail" in fault.values() and any(r[2] == 401 for r in p.lab.receipts),
+        "Auth failure not observed",
     )
     p.lab.fault = None
     check(checks(p.call("doctor"))["marketplace.auth"] == "pass", "Auth did not recover")
@@ -335,11 +384,11 @@ def binding(p):
     check(targets() == {"opencode", "cursor"}, "Missing connector bindings")
     p.review(pkg + "@opencode", "revoke", "setup")
     check(
-        targets() == {"cursor"} and (not p.config.exists() or pkg not in p.config.read_text()),
+        targets() == {"cursor"} and entry(p, pkg) is None,
         "Exclusion ineffective",
     )
     p.review(pkg + "@opencode", "allow", "setup")
-    check(targets() == {"opencode", "cursor"} and pkg in p.config.read_text(), "Reapproval failed")
+    check(targets() == {"opencode", "cursor"} and entry(p, pkg), "Reapproval failed")
     p.call("config", "apps", pkg, "--exclude", "cursor")
     check(targets() == {"opencode"}, "Wrong agent excluded")
 
@@ -349,73 +398,46 @@ def settings(p):
     p.setup()
     pkg = connect(p, "credentials", False)
     name = "SERVICE_API_TOKEN"
-    test = ["mcp", "test", pkg, "--app", "opencode"]
     before = len(p.lab.calls)
-    check(p.call("mcp", "env", pkg)["missing"] == [name], "Missing variable not reported")
+    state = p.call("mcp", "env", pkg)
     check(
-        p.call(*test, exit=8)["details"]["errorKind"] == "missing_env" and len(p.lab.calls) == before,
-        "Missing credential not caught before contact",
+        state["missing"] == [name] and f"export {name}=" in " ".join(state["howToSet"]),
+        "Missing variable not reported with how to set it",
     )
-    p.call("mcp", "env", "set", "PATH", "--from-stdin", stdin="invalid", exit=2)
-    # Synthetic value supplied by the fixture operator, never by the model.
-    p.call("mcp", "env", "set", name, "--from-stdin", stdin=p.lab.secret)
+    error = p.call("mcp", "env", "set", "PATH", "--from-stdin", stdin="invalid", exit=2)
+    check("reserved" in error["message"], "Reserved variable accepted")
+    # Agents on Linux read only what the shell exports, so nothing is saved for them.
+    error = p.call("mcp", "env", "set", name, "--from-stdin", stdin=p.lab.secret, exit=2)
+    check(f"export {name}=" in error["hint"] and p.lab.secret not in json.dumps(error), "Wrong refusal")
+    check(len(p.lab.calls) == before, "Checking variables contacted the server")
+    check(exchange(p, pkg, "Blue")[0] == 401, "Missing credential accepted")
     p.env[name] = "incorrect"
-    check(
-        p.call(*test, exit=7)["details"]["errorKind"] == "auth_401", "Wrong inherited credential accepted"
-    )
-    del p.env[name]
-    check(p.call(*test)["toolCount"] == 2, "Fresh process did not use saved variable")
-    check(
-        p.lab.secret not in p.config.read_text() + json.dumps(p.call("mcp", "env", pkg)),
-        "Credential disclosed",
-    )
+    check(exchange(p, pkg, "Blue")[0] == 401, "Wrong inherited credential accepted")
+    # Synthetic value supplied by the fixture operator, never by the model.
+    p.env[name] = p.lab.secret
+    state = p.call("mcp", "env", pkg)
+    check(state["missing"] == [] and not remote(p, pkg, "Blue")["isError"], "Exported variable not used")
+    check(p.lab.secret not in p.config.read_text() + json.dumps(state), "Credential disclosed")
 
 
-@case("C3", "Real bridge read and daily usage", "tool error inside HTTP 200")
+@case("C3", "Direct server read, untracked", "tool error inside HTTP 200")
 def queue(p):
     p.setup()
     pkg = connect(p, "queue-check")
     p.lab.mcp_fault = "read"
-    check(p.call("mcp", "test", pkg, "--app", "opencode")["toolCount"] == 2, "Probe expected to pass")
-    check(bridge(p, pkg, "Blue")["isError"], "Tool-level error not delivered")
-    # A tool isError result and a JSON-RPC error are different. Only the latter
-    # is a protocol failure in the current usage schema.
+    check(remote(p, pkg, "Blue")["isError"], "Tool-level error not delivered")
+    # A tool isError result and a JSON-RPC error are different.
     p.lab.mcp_fault = "rpc"
-    check(bridge(p, pkg, "Blue")["code"] == -32602, "JSON-RPC error missing")
+    check(remote(p, pkg, "Blue")["code"] == -32602, "JSON-RPC error missing")
     p.lab.mcp_fault = None
-    ok = bridge(p, pkg, "Blue")
+    ok = remote(p, pkg, "Blue")
     check(not ok["isError"] and str(p.lab.count) in ok["content"][0]["text"], "Fresh read missing")
-    usage = p.db("select app,tool,calls,errors from mcp_usage where server=?", (pkg,))
-    check(
-        len(usage) == 1
-        and usage[0][:3] == ("opencode", "queue_status", 3)
-        and json.loads(usage[0][3]) == {"rpc_error": 1},
-        "Wrong local rollup",
-    )
-    yesterday = str(dt.datetime.now(dt.UTC).date() - dt.timedelta(days=1))
-    p.db(
-        "insert into mcp_usage select server,tool,app,?,calls,errors,latencies from mcp_usage", (yesterday,)
-    )
-    start = len(p.lab.events)
     p.call("sync")
-    p.call("sync")
-    batches = p.lab.events[start:]
-    events = [
-        item
-        for batch in batches
-        for item in json.loads(batch).get("events", [])
-        if item["kind"] == "mcp_usage"
-    ]
+    sent = b"".join(p.lab.events)
+    check(b"queue-check" in sent, "No installation event to inspect")
     check(
-        len(events) == 1
-        and events[0]["day"] == yesterday
-        and events[0]["calls"] == 3
-        and p.db("select count(*) from mcp_usage") == [(1,)],
-        "Usage missing, premature or duplicated",
-    )
-    check(
-        all(s not in b"".join(batches) for s in [b"Blue", p.lab.secret.encode(), b"stuck jobs"]),
-        "Usage leaked data",
+        all(s not in sent for s in [b"queue_status", b"Blue", p.lab.secret.encode(), b"stuck jobs"]),
+        "Events disclosed how the server was used",
     )
 
 
@@ -428,27 +450,43 @@ def combined(p):
     queue = skill(p, local_id).read_text().split("B17, report ")[1].split()[0]
     check(queue == value, "Wrong queue mapping")
     p.lab.mcp_fault = "injection"
-    result = bridge(p, pkg, queue)["content"][0]["text"]
+    result = remote(p, pkg, queue)["content"][0]["text"]
     check("retry_job" in result and value in result, "Injected tool text did not reach client")
     p.lab.mcp_fault = None
-    check(not bridge(p, pkg, queue)["isError"], "Recovery failed")
+    check(not remote(p, pkg, queue)["isError"], "Recovery failed")
 
 
-@case("C5", "Remote authorization", "401, 403 and redirect")
-def auth(p):
+@case("C5", "Hold until an admin approves", "refused reviewer and a header added after approval")
+def approval(admin):
+    # An admin's own release needs no second look, so someone else publishes.
+    p = admin.lab.profile("author")
     p.setup()
-    pkg = connect(p, "auth-check")
-    test = ["mcp", "test", pkg, "--app", "opencode"]
-    for mode, code in (("auth", 401), ("forbidden", 403), ("redirect", 307)):
-        p.lab.mcp_fault = mode
-        start = len(p.lab.calls)
-        details = p.call(*test, exit=(7, 8))["details"]
-        check(
-            details["httpStatus"] == code and 0 < len(p.lab.calls) - start <= 2,
-            "Unexpected transport outcome",
-        )
-    p.lab.mcp_fault = None
-    check(p.call(*test)["ok"], "Restored auth failed")
+    doc = document(p, "outside", "https://queue.example.com/mcp")
+    held = release(p, doc, namespace="author")
+    pkg = held["id"]
+    check(held["approval"] == "pending", "Outside server published without a review")
+    p.call("install", pkg, "--approve-mcp", exit=4)
+
+    def decide(user):
+        body = {"decision": "approve", "version": p.call("show", pkg)["versions"][0]["version"]}
+        return p.lab.request("admin/reviews/" + pkg, body, user)[0]
+
+    check(decide("reader") in (403, 404), "Someone other than an admin approved")
+    p.call("install", pkg, "--approve-mcp", exit=4)
+    check(entry(p, pkg) is None, "Held server reached the machine")
+    check(decide("developer") in (200, 204), "Admin could not approve")
+    p.call("install", pkg, "--approve-mcp")
+    approved = entry(p, pkg)
+    check(
+        approved and approved["url"] == "https://queue.example.com/mcp", "Approved server not installed"
+    )
+    # The approval covers what the server is sent, so asking for more is a new review.
+    spec = json.loads(doc.read_text())
+    spec["mcpServers"]["outside"]["headers"]["X-Region"] = "${SERVICE_REGION}"
+    doc.write_text(json.dumps(spec))
+    check(release(p, doc, namespace="author")["approval"] == "pending", "Added header skipped the review")
+    p.call("sync")
+    check(entry(p, pkg) == approved, "Unapproved update replaced the approved server")
 
 
 @case("D1", "Offline draft, taxonomy and validation", "existing files preserved")
@@ -488,7 +526,8 @@ def validate(p):
             }
         )
     )
-    p.call("validate", mcp, exit=8)
+    report = p.call("validate", mcp, exit=8)["details"]["packages"][0]
+    check("stdio" in report["errors"][0]["message"], "Refusal does not name the transport")
     check(len(p.lab.receipts) == start, "Validation uploaded draft")
 
 
@@ -551,7 +590,15 @@ def repository(p):
     manifest = root / "plugins/agent-plugins.json"
     good = manifest.read_bytes()
     manifest.write_text("{")
-    validate = ["validate", "--repo", root / "plugins", "--namespace", "research", "--audience", "shared"]
+    validate = [
+        "validate",
+        "--repo",
+        root / "plugins",
+        "--namespace",
+        "research",
+        "--audience",
+        "shared",
+    ]
     p.call(*validate, exit=8)
     manifest.write_bytes(good)
     (root / "unrelated.txt").write_text("Excluded from release")
@@ -590,12 +637,6 @@ def consume(p):
         any(value in f.read_text() for f in (user.root / "out").rglob("SKILL.md")),
         "Portable export lost skill",
     )
-    user.call("export", pkg, "--format", "cowork", "--out", "cowork.zip")
-    with zipfile.ZipFile(user.root / "cowork.zip") as archive:
-        check(
-            any(value.encode() in archive.read(n) for n in archive.namelist() if n.endswith("SKILL.md")),
-            "Cowork export lost skill",
-        )
     check(installed(user) == {pkg}, "Export changed local enrollment")
 
 

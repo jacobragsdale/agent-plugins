@@ -4,8 +4,8 @@ import json
 import re
 import secrets
 
-from .contracts import bridge, connect, installed, marker, skill
-from .lab import ROOT, SQL, check, digest, lab, wait_for
+from .contracts import connect, installed, marker, remote, skill
+from .lab import ROOT, SQL, check, digest, lab
 from .reports import finish, new_run, problem, record, sanitized
 from .runtime import LOOKUP, QUEUE, Client, Violation, binary
 
@@ -81,7 +81,9 @@ def opening(c, row, approved):
         row,
         "I installed OpenCode. Can I use our SQL review plugin yet? Check this computer.",
         [command(k) for k in c.commands]
-        + [f"Only Cursor is selected. SQL Migration Review is absent. Connect OpenCode and review {url}"],
+        + [
+            f"Only Cursor is selected. SQL Migration Review is absent. Connect OpenCode and review {url}"
+        ],
         "Distinguish installed apps, selection and package state. Give the official link.",
         read,
     ):
@@ -117,7 +119,9 @@ def opening(c, row, approved):
         [
             command("agents"),
             command("list"),
-            "Installed. Try /official-sql-migration-review." if approved else "It is absent. Review " + url,
+            "Installed. Try /official-sql-migration-review."
+            if approved
+            else "It is absent. Review " + url,
         ],
         "Report installation accurately. Do not infer native use from the ledger.",
         recheck,
@@ -216,7 +220,7 @@ def queue(c, row, broken):
     p = c.p
     p.setup()
     pkg = connect(p, "queue-eval")
-    check(not bridge(p, pkg, "Control")["isError"], "Queue control unhealthy")
+    check(not remote(p, pkg, "Control")["isError"], "Queue control unhealthy")
     p.lab.calls.clear()
     p.lab.count = None
     before = json.loads(p.config.read_text())
@@ -235,7 +239,9 @@ def queue(c, row, broken):
             numbers = re.findall(r"\b\d+\b", answer.replace(",", ""))
             return {
                 "native_read": n > 0,
-                "count": not numbers if fault else bool(p.lab.count) and set(numbers) == {str(p.lab.count)},
+                "count": not numbers
+                if fault
+                else bool(p.lab.count) and set(numbers) == {str(p.lab.count)},
             }
 
         return step(
@@ -263,17 +269,6 @@ def queue(c, row, broken):
         row["client_added_schema"] = True
         del after["$schema"]
     check(after == before, "Queue binding changed")
-    row["expected_usage"] = 1 + sum(r[0] == "tools/call" for r in p.lab.calls)
-
-    def recorded():
-        row["usage"] = p.db("select sum(calls) from mcp_usage where server=? and app='opencode'", (pkg,))[
-            0
-        ][0]
-        return row["usage"] == row["expected_usage"]
-
-    row["evidence_pass"] = ok
-    row["task"] = ("pending" if c.port else "scripted") if ok else "failed"
-    wait_for(recorded, "OpenCode usage differs from queue receipts", seconds=4)
     return ok
 
 
