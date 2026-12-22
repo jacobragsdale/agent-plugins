@@ -52,6 +52,8 @@ curl -H 'X-Dev-User: CONTOSO\alice' http://127.0.0.1:8080/api/v2/me
 
 Development mode (`ASPNETCORE_ENVIRONMENT=Development`) seeds sample data and accepts `X-Dev-User` / `X-Dev-Groups`. Never enable it in production.
 
+Run the isolated workflow tests with `python3 -m evals smoke --build`. See [OpenCode smoke tests and agent evaluations](evals/README.md) for prerequisites, browser coverage, live sessions and grading.
+
 ## Deploy
 
 Build the single runtime container from the repo root:
