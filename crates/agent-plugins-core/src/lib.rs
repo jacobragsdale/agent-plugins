@@ -18,7 +18,7 @@ pub mod executor;
 pub mod fs_retry;
 pub mod host_identity;
 pub mod install;
-pub(crate) mod invocation;
+pub mod invocation;
 pub mod ledger;
 pub mod locator;
 pub(crate) mod managed_documents;

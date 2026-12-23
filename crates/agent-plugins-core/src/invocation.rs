@@ -6,8 +6,10 @@
 //! explicit user choices persist across package updates in `state.db`.
 
 use crate::catalog::CatalogComponent;
+use crate::ledger::{InstallationLedger, OwnedResource};
 use crate::paths::SystemPaths;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub const KV_NAME: &str = "invocation-overrides";
 
@@ -34,6 +36,37 @@ pub fn write(paths: &SystemPaths, overrides: &Overrides) -> Result<(), String> {
 pub fn set(overrides: &mut Overrides, item_id: &str, component: &CatalogComponent, manual: bool) {
     let key = key(item_id, &component.id);
     overrides.insert(key, manual);
+}
+
+/// Keeps installed skills behaving as they do now. The desktop app followed the
+/// publisher's setting, so without this the first sync after an upgrade would
+/// silently stop agents from using skills people already rely on.
+pub fn keep_installed(paths: &SystemPaths, ledger: &InstallationLedger) -> Result<(), String> {
+    let previous = read(paths)?;
+    let mut next = previous.clone();
+    for binding in ledger.bindings.values() {
+        for id in &binding.resource_ids {
+            let Some(OwnedResource::Path(owned)) = ledger.resources.get(id).map(|r| &r.owned)
+            else {
+                continue;
+            };
+            let file = Path::new(&owned.path).join("SKILL.md");
+            if !file.is_file() {
+                continue;
+            }
+            match crate::catalog::skill_is_manual(&file) {
+                Ok(manual) => {
+                    next.entry(key(&binding.installation_id, &binding.component_id))
+                        .or_insert(manual);
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+        }
+    }
+    if next == previous {
+        return Ok(());
+    }
+    write(paths, &next)
 }
 
 /// Whether the skill is effectively manual (`true` by default unless the user

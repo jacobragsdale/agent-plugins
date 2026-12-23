@@ -1465,6 +1465,43 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_keeps_how_installed_skills_are_used() {
+        let root = tempfile::tempdir().expect("root");
+        let paths = paths(root.path());
+        crate::agent_profiles::set_enabled(&paths, crate::agent_profiles::TargetId::Cursor, true)
+            .expect("enable");
+        let (snapshot, item) = fixture(root.path());
+        let key = format!("{}:{}", item.id, item.components[0].id);
+        let ids = [item.components[0].id.clone()];
+        let file = paths.home.join(".agents/skills/acme-review/SKILL.md");
+        // The desktop app left the publisher's setting alone and recorded no choice.
+        let automatic = BTreeMap::from([(key.clone(), false)]);
+        crate::invocation::write(&paths, &automatic).expect("write");
+        install(&paths, &pkg(&snapshot, &item), false, false).expect("install");
+        crate::invocation::write(&paths, &BTreeMap::new()).expect("clear");
+
+        crate::invocation::keep_installed(&paths, &read_ledger(&paths).expect("ledger"))
+            .expect("keep");
+        assert_eq!(crate::invocation::read(&paths).expect("read"), automatic);
+        // Nothing is left to change, so the skill keeps working on its own.
+        assert!(
+            install_components(&paths, &pkg(&snapshot, &item), false, false, Some(&ids))
+                .expect_err("already current")
+                .ends_with(ALREADY_INSTALLED)
+        );
+        assert!(!fs::read_to_string(&file)
+            .expect("skill")
+            .contains("disable-model-invocation"));
+
+        // A choice the person already made wins over what is on disk.
+        let manual = BTreeMap::from([(key, true)]);
+        crate::invocation::write(&paths, &manual).expect("write");
+        crate::invocation::keep_installed(&paths, &read_ledger(&paths).expect("ledger"))
+            .expect("keep");
+        assert_eq!(crate::invocation::read(&paths).expect("read"), manual);
+    }
+
+    #[test]
     fn batch_preflight_is_all_or_nothing_and_success_uses_one_ledger_commit() {
         let root = tempfile::tempdir().expect("root");
         let paths = paths(root.path());

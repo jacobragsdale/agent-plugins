@@ -419,6 +419,11 @@ fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+/// Whether an installed SKILL.md runs only when asked for by name.
+pub fn skill_is_manual(path: &Path) -> Result<bool, String> {
+    parse_skill(path).map(|skill| skill.disable_model_invocation)
+}
+
 fn parse_skill(path: &Path) -> Result<SkillFrontmatter, String> {
     let contents = fs::read_to_string(path)
         .map_err(|error| format!("Could not read {}: {error}", path.display()))?;

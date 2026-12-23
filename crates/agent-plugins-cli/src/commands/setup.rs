@@ -512,10 +512,17 @@ fn apply_setup(
         eprintln!("{error}");
         "Couldn’t verify all your installed skills. The desktop app hasn’t been removed. Close it and try again.".to_owned()
     })?;
-    let exe = configure_apps(paths, &selected, interactive).map_err(|error| {
+    let save_error = |error: String| {
         eprintln!("{error}");
         "Couldn’t save your setup. Close your AI agents and try again.".to_owned()
-    })?;
+    };
+    if kv_get::<Vec<String>>(paths, agent_profiles::SETUP_APPS)
+        .map_err(save_error)?
+        .is_none()
+    {
+        agent_plugins_core::invocation::keep_installed(paths, &ledger).map_err(save_error)?;
+    }
+    let exe = configure_apps(paths, &selected, interactive).map_err(save_error)?;
     #[cfg(windows)]
     if let Some(old) = &desktop {
         old.uninstall()?;
