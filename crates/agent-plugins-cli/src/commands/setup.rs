@@ -124,13 +124,24 @@ impl Session {
 pub(super) fn detach_own_console() {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        use windows_sys::Win32::Foundation::GetHandleInformation;
+        use windows_sys::Win32::System::Console::{
+            FreeConsole, GetConsoleProcessList, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE,
+            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
         let mut pid = 0;
         // SAFETY: the buffer holds one process ID. A larger count means
         // another process shares the console and we must stay attached.
         unsafe {
             if GetConsoleProcessList(&mut pid, 1) == 1 && pid == std::process::id() {
                 FreeConsole();
+                // The console's handles are closed now. Left in place, they make Windows refuse
+                // to start any program that inherits them, such as the desktop app's uninstaller.
+                for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    if GetHandleInformation(GetStdHandle(id), &mut 0) == 0 {
+                        SetStdHandle(id, std::ptr::null_mut());
+                    }
+                }
             }
         }
     }
@@ -701,6 +712,41 @@ fn register_linux(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), Stri
 mod tests {
     use super::*;
     const PAGE: &str = include_str!("setup.html");
+
+    /// Opening the download from a browser or Explorer gives setup its own console.
+    #[cfg(windows)]
+    #[test]
+    fn setup_can_start_programs_after_closing_its_own_console() {
+        use agent_plugins_core::process::command;
+        use std::os::windows::process::CommandExt;
+        const RESULT: &str = "AP_TEST_OWN_CONSOLE_RESULT";
+        let whoami = || {
+            command(
+                &PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe"),
+            )
+            .status()
+        };
+        if let Some(result) = std::env::var_os(RESULT) {
+            detach_own_console();
+            std::fs::write(result, format!("{:?}", whoami().map(|s| s.success()))).unwrap();
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let result = temp.path().join("result.txt");
+        let test = std::env::current_exe().unwrap();
+        // `start` leaves the new console's own handles in place, as Explorer does.
+        let status = std::process::Command::new("cmd.exe")
+            .raw_arg(format!(
+                "/d /s /c \"start \"setup\" /min /wait \"{}\" --exact --nocapture {}\"",
+                test.display(),
+                "commands::setup::tests::setup_can_start_programs_after_closing_its_own_console",
+            ))
+            .env(RESULT, &result)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(result).unwrap(), "Ok(true)");
+    }
 
     #[cfg(windows)]
     #[test]
