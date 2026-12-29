@@ -7,11 +7,12 @@
 //! nothing touches the real profile.
 
 use serde_json::Value;
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Nothing listens on port 1, so a marketplace there is offline.
 const OFFLINE_URL: &str = "http://127.0.0.1:1";
@@ -119,11 +120,22 @@ impl std::fmt::Debug for Run {
 }
 
 fn run(command: &mut Command) -> Run {
+    // A process that another test starts can hold a just-copied helper open for a moment.
+    let mut tries = 0;
+    let output = loop {
+        match command.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            output => break output,
+        }
+    };
     let Output {
         status,
         stdout,
         stderr,
-    } = command.output().expect("run agent-plugins");
+    } = output.expect("run agent-plugins");
     Run {
         code: status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -139,12 +151,15 @@ fn run_with_stdin(command: &mut Command, input: &str) -> Run {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn agent-plugins");
-    child
+    // A helper that refuses may exit before it reads this.
+    let sent = child
         .stdin
         .take()
         .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("write stdin");
+        .write_all(input.as_bytes());
+    if let Err(error) = sent {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe, "write stdin: {error}");
+    }
     let output = child.wait_with_output().expect("wait");
     Run {
         code: output.status.code().unwrap_or(-1),
