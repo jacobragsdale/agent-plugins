@@ -57,6 +57,8 @@ RUN --mount=type=bind,source=server/releases,target=/releases \
     fi
 COPY --from=web /build/agent-plugins/website/dist ./wwwroot
 COPY schemas ./wwwroot/schema
+# The pipeline template that the publish skill has people copy into their repository.
+COPY ci ./wwwroot/ci
 ENV KRB5RCACHEDIR=/tmp
 ENV Server__DownloadsPath=/srv/downloads Server__CliDownloadsPath=/app/downloads
 USER 1654:1654

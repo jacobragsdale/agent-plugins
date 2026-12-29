@@ -80,7 +80,7 @@ pub struct InstallationRecord {
     pub local_id: String,
     /// The installed marketplace version. Empty only for a package imported
     /// from a V1 ledger whose version was not known; the first sync adopts the
-    /// live version (see `state_import`).
+    /// live version (see `state/upgrade.rs`).
     #[serde(default)]
     pub version: String,
     /// SHA-256 of the archive the installed version came from; empty for a

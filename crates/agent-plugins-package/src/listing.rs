@@ -23,8 +23,6 @@ pub const MAX_LIST_ITEMS: usize = 20;
 pub const MAX_FRONTMATTER_LIST_ITEMS: usize = 8;
 pub const MAX_FRONTMATTER_ITEM_BYTES: usize = 160;
 pub const MAX_ITEM_CHARS: usize = 200;
-pub const SHARED_MIN_EXAMPLES: usize = 3;
-pub const SHARED_MIN_NEGATIVE_EXAMPLES: usize = 2;
 
 /// Target reach used to check listing completeness locally or on the server.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -323,11 +321,8 @@ pub struct NormalizedListing {
     pub examples: Vec<String>,
     pub negative_examples: Vec<String>,
     pub prerequisites: Vec<String>,
-    pub prerequisites_explicit: bool,
     pub required_dependencies: Vec<String>,
-    pub required_dependencies_explicit: bool,
     pub optional_dependencies: Vec<String>,
-    pub optional_dependencies_explicit: bool,
     pub declared_side_effects: Vec<SideEffect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_invocation: Option<InvocationPreference>,
@@ -409,7 +404,7 @@ pub fn parse_skill_listing(
             severity: IssueSeverity::Error,
         }]
     })?;
-    let raw = parse_yaml_no_duplicate_keys(text, display_path)?;
+    let raw = parse_yaml_mapping(text, display_path)?;
     check_schema_version(&raw, display_path)?;
     if raw.get("servers").is_some() {
         return Err(vec![ListingIssue {
@@ -474,7 +469,7 @@ pub fn parse_mcp_listing(
             severity: IssueSeverity::Error,
         }]
     })?;
-    let raw = parse_yaml_no_duplicate_keys(text, display_path)?;
+    let raw = parse_yaml_mapping(text, display_path)?;
     check_schema_version(&raw, display_path)?;
 
     let known: BTreeSet<&str> = server_ids.iter().map(String::as_str).collect();
@@ -713,7 +708,6 @@ pub fn normalize_and_validate_skill(
                 false,
                 &mut issues,
             );
-            norm.prerequisites_explicit = true;
         }
 
         let deps = sc.dependencies.as_ref();
@@ -725,7 +719,6 @@ pub fn normalize_and_validate_skill(
                 false,
                 &mut issues,
             );
-            norm.required_dependencies_explicit = true;
             warn_disagreement(
                 listing_path,
                 "dependencies.required",
@@ -735,7 +728,6 @@ pub fn normalize_and_validate_skill(
             );
         } else if !defaults.depends_on_mcp.is_empty() {
             norm.required_dependencies = defaults.depends_on_mcp.clone();
-            norm.required_dependencies_explicit = true;
         }
 
         if let Some(opt) = deps.and_then(|d| d.optional.as_deref()) {
@@ -746,7 +738,6 @@ pub fn normalize_and_validate_skill(
                 false,
                 &mut issues,
             );
-            norm.optional_dependencies_explicit = true;
         }
 
         if let Some(behavior) = sc.behavior.as_ref() {
@@ -761,7 +752,6 @@ pub fn normalize_and_validate_skill(
         norm.negative_examples = defaults.negative_examples.clone();
         if !defaults.depends_on_mcp.is_empty() {
             norm.required_dependencies = defaults.depends_on_mcp.clone();
-            norm.required_dependencies_explicit = true;
         }
     }
 
@@ -920,7 +910,6 @@ pub fn normalize_and_validate_mcp_server(
                     false,
                     &mut issues,
                 );
-                norm.prerequisites_explicit = true;
             }
         }
         if let Some(deps) = sc.dependencies.as_ref() {
@@ -932,7 +921,6 @@ pub fn normalize_and_validate_mcp_server(
                     false,
                     &mut issues,
                 );
-                norm.required_dependencies_explicit = true;
             }
             if let Some(opt) = deps.optional.as_deref() {
                 norm.optional_dependencies = clean_list(
@@ -942,7 +930,6 @@ pub fn normalize_and_validate_mcp_server(
                     false,
                     &mut issues,
                 );
-                norm.optional_dependencies_explicit = true;
             }
         }
         if let Some(behavior) = sc.behavior.as_ref() {
@@ -1163,10 +1150,10 @@ fn validate_audience_floor(
                 field: None,
                 code: "missing_listing_file".to_string(),
                 message: format!(
-                    "No {listing_path} found; personal listings may omit discovery fields, but sharing requires a version 1 listing file."
+                    "No {listing_path}. People can find the package only by its name and description, and sharing a personal package needs this file."
                 ),
                 hint: Some(
-                    "Run `agent-plugins author init` to scaffold a discovery.yaml before sharing."
+                    "Run `agent-plugins author init` to add a starter file."
                         .to_string(),
                 ),
                 required: None,
@@ -1177,161 +1164,53 @@ fn validate_audience_floor(
         return;
     }
 
-    // Shared & Official floor requirements.
-    if norm.summary.is_none() {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("summary".to_string()),
-            code: "missing_field".to_string(),
-            message: format!("Shared {kind_plural} need a concise `summary`."),
-            hint: Some(format!(
-                "Add `summary:` to {listing_path}, then run {revalidate}"
-            )),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.category.is_none() {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("category".to_string()),
-            code: "missing_field".to_string(),
-            message: format!("Shared {kind_plural} need a `category`."),
-            hint: Some(format!(
-                "Add `category:` (see `agent-plugins author taxonomy --json`), then run {revalidate}"
-            )),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.capabilities.is_empty() {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("capabilities".to_string()),
-            code: "missing_field".to_string(),
-            message: format!("Shared {kind_plural} need at least one capability ID."),
-            hint: Some(format!(
-                "Add `capabilities: [...]` to {listing_path}, then run {revalidate}"
-            )),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.systems.is_empty() {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("systems".to_string()),
-            code: "missing_field".to_string(),
-            message: format!("Shared {kind_plural} need at least one applicable system ID."),
-            hint: Some(format!(
-                "Add `systems: [...]` (see `agent-plugins author taxonomy --json`), then run {revalidate}"
-            )),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.roles.is_empty() {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("audience.roles".to_string()),
-            code: "missing_field".to_string(),
-            message: format!(
-                "Shared {kind_plural} need at least one target role in `audience.roles`."
-            ),
-            hint: Some(format!(
-                "Add `audience: {{ roles: [...] }}` to {listing_path}, then run {revalidate}"
-            )),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if !norm.prerequisites_explicit {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("discovery.prerequisites".to_string()),
-            code: "missing_field".to_string(),
-            message: format!(
-                "Shared {kind_plural} need an explicit `discovery.prerequisites` list (an empty list `[]` is valid)."
-            ),
-            hint: Some(format!("Add `prerequisites: []` (or required access notes), then run {revalidate}")),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if !norm.required_dependencies_explicit {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("dependencies.required".to_string()),
-            code: "missing_field".to_string(),
-            message: format!(
-                "Shared {kind_plural} need an explicit `dependencies.required` list (an empty list `[]` is valid)."
-            ),
-            hint: Some(format!("Add `dependencies: {{ required: [], optional: [] }}`, then run {revalidate}")),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if !norm.optional_dependencies_explicit {
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("dependencies.optional".to_string()),
-            code: "missing_field".to_string(),
-            message: format!(
-                "Shared {kind_plural} need an explicit `dependencies.optional` list (an empty list `[]` is valid)."
-            ),
-            hint: Some(format!("Add `optional: []` under `dependencies`, then run {revalidate}")),
-            required: Some(1),
-            found: Some(0),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.examples.len() < SHARED_MIN_EXAMPLES {
-        let missing = SHARED_MIN_EXAMPLES - norm.examples.len();
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("discovery.examples".to_string()),
-            code: "min_items".to_string(),
-            message: format!("Shared {kind_plural} need three distinct realistic example prompts."),
-            hint: Some(format!(
-                "Add {missing} more realistic example(s), then run {revalidate}"
-            )),
-            required: Some(SHARED_MIN_EXAMPLES),
-            found: Some(norm.examples.len()),
-            severity: IssueSeverity::Error,
-        });
-    }
-    if norm.negative_examples.len() < SHARED_MIN_NEGATIVE_EXAMPLES {
-        let missing = SHARED_MIN_NEGATIVE_EXAMPLES - norm.negative_examples.len();
-        let noun = if missing == 1 {
-            "one more near miss".to_string()
-        } else {
-            format!("{missing} more near misses")
-        };
-        let label = if component_kind == "mcp" {
-            "this MCP server"
-        } else {
-            "this skill"
-        };
-        issues.push(ListingIssue {
-            path: listing_path.to_string(),
-            field: Some("discovery.negativeExamples".to_string()),
-            code: "min_items".to_string(),
-            message: format!(
-                "Shared {kind_plural} need two distinct requests {label} should decline."
-            ),
-            hint: Some(format!("Add {noun}, then run {revalidate}")),
-            required: Some(SHARED_MIN_NEGATIVE_EXAMPLES),
-            found: Some(norm.negative_examples.len()),
-            severity: IssueSeverity::Error,
-        });
-    }
+    // What search and the portal show. The other fields of a listing are optional.
+    let mut missing = |is_missing: bool, field: &str, what: &str, fix: &str| {
+        if is_missing {
+            issues.push(ListingIssue {
+                path: listing_path.to_string(),
+                field: Some(field.to_string()),
+                code: "missing_field".to_string(),
+                message: format!("Shared {kind_plural} need {what}."),
+                hint: Some(format!(
+                    "Add {fix} to {listing_path}, then run {revalidate}"
+                )),
+                required: Some(1),
+                found: Some(0),
+                severity: IssueSeverity::Error,
+            });
+        }
+    };
+    missing(
+        norm.summary.is_none(),
+        "summary",
+        "a concise `summary`",
+        "`summary:`",
+    );
+    missing(
+        norm.category.is_none(),
+        "category",
+        "a `category`",
+        "`category:` (see `agent-plugins author taxonomy --json`)",
+    );
+    missing(
+        norm.capabilities.is_empty(),
+        "capabilities",
+        "at least one capability ID",
+        "`capabilities: [...]`",
+    );
+    missing(
+        norm.systems.is_empty(),
+        "systems",
+        "at least one applicable system ID",
+        "`systems: [...]` (see `agent-plugins author taxonomy --json`)",
+    );
+    missing(
+        norm.roles.is_empty(),
+        "audience.roles",
+        "at least one target role in `audience.roles`",
+        "`audience: { roles: [...] }`",
+    );
 
     if norm.declared_side_effects.contains(&SideEffect::Unknown) {
         if audience == AudienceFloor::Official {
@@ -1544,18 +1423,14 @@ pub fn author_schema_document() -> serde_json::Value {
                     "capabilities (>=1)",
                     "systems (>=1)",
                     "audience.roles (>=1)",
-                    "discovery.prerequisites (explicit list, [] allowed)",
-                    "discovery.examples (>=3 distinct)",
-                    "discovery.negativeExamples (>=2 distinct)",
-                    "dependencies.required (explicit list, [] allowed)",
-                    "dependencies.optional (explicit list, [] allowed)",
                     "behavior.sideEffects (>=1)"
                 ],
+                "optional": ["discovery", "dependencies"],
                 "notes": ["Explain any `unknown` side effects in review.", "Omit `behavior.invocation` for MCP servers."]
             },
             "official": {
                 "description": "Official namespace or admin-promoted packages.",
-                "required": ["all shared requirements", "no `unknown` side effects", "independent discovery cases", "recorded review by authorized reviewer"]
+                "required": ["all shared requirements", "no `unknown` side effects", "recorded review by authorized reviewer"]
             }
         },
         "examples": {
@@ -1576,17 +1451,9 @@ audience:
   roles: [on-call-engineer, support-analyst]
 discovery:
   aliases: [nightly batch, overnight jobs]
-  examples:
-    - Which step broke last night's processing?
-    - Who owns the failed settlement job?
-    - Why didn't the overnight load finish?
-  negativeExamples:
-    - Restart the overnight load.
-    - Change the settlement schedule.
   prerequisites: [Read access to job history]
 dependencies:
   required: [operations/tools/job-status]
-  optional: []
 behavior:
   sideEffects: [read]
   invocation: manual
@@ -1601,17 +1468,7 @@ audience:
   roles: [data-engineer, support-analyst]
 discovery:
   aliases: [warehouse mcp, sql warehouse]
-  examples:
-    - Check row counts for last night's settlement table.
-    - Query job status history in the warehouse.
-    - Inspect warehouse schema for positions table.
-  negativeExamples:
-    - Drop or truncate a warehouse table.
-    - Grant database permissions to a user.
   prerequisites: [Active corporate sign-in or WAREHOUSE_TOKEN]
-dependencies:
-  required: []
-  optional: []
 behavior:
   sideEffects: [read]
 "#;
@@ -1627,17 +1484,6 @@ servers:
       roles: [data-engineer]
     discovery:
       aliases: [sql warehouse]
-      examples:
-        - Check row counts for last night's load.
-        - Inspect the positions table columns.
-        - Query failed batch rows in the warehouse.
-      negativeExamples:
-        - Truncate the warehouse table.
-        - Modify database user permissions.
-      prerequisites: []
-    dependencies:
-      required: []
-      optional: []
     behavior:
       sideEffects: [read]
 "#;
@@ -1646,34 +1492,28 @@ servers:
 // Internal YAML strictness & field validation helpers
 // =========================================================================
 
-fn parse_yaml_no_duplicate_keys(
+fn parse_yaml_mapping(
     text: &str,
     display_path: &str,
 ) -> Result<serde_yaml_ng::Value, Vec<ListingIssue>> {
-    // Reject obvious duplicate mapping keys at the same indentation block before serde_yaml_ng
-    // silently overwrites them or fails opaquely.
-    if let Some((line, key)) = find_duplicate_yaml_key(text) {
-        return Err(vec![ListingIssue {
-            path: display_path.to_string(),
-            field: Some(key.clone()),
-            code: "duplicate_key".to_string(),
-            message: format!("Duplicate key `{key}` at line {line} in {display_path}."),
-            hint: Some("Remove the duplicate key so each field appears once.".to_string()),
-            required: None,
-            found: None,
-            severity: IssueSeverity::Error,
-        }]);
-    }
     let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|err| {
+        let (code, hint) = if err.to_string().contains("duplicate entry") {
+            (
+                "duplicate_key",
+                "Remove the duplicate key so each field appears once.",
+            )
+        } else {
+            (
+                "listing_parse",
+                "Fix the YAML syntax (quote values containing colons or #) and re-run validate.",
+            )
+        };
         vec![ListingIssue {
             path: display_path.to_string(),
             field: None,
-            code: "listing_parse".to_string(),
+            code: code.to_string(),
             message: format!("Invalid YAML in {display_path}: {err}"),
-            hint: Some(
-                "Fix the YAML syntax (quote values containing colons or #) and re-run validate."
-                    .to_string(),
-            ),
+            hint: Some(hint.to_string()),
             required: None,
             found: None,
             severity: IssueSeverity::Error,
@@ -1694,44 +1534,6 @@ fn parse_yaml_no_duplicate_keys(
         }]);
     }
     Ok(value)
-}
-
-/// Lightweight indentation-scoped duplicate key detector for block YAML mappings.
-fn find_duplicate_yaml_key(text: &str) -> Option<(usize, String)> {
-    let mut scopes: Vec<(usize, BTreeSet<String>)> = Vec::new();
-    for (idx, raw_line) in text.lines().enumerate() {
-        let trimmed_start = raw_line.trim_start_matches(' ');
-        if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
-            continue;
-        }
-        let indent = raw_line.len() - trimmed_start.len();
-        if trimmed_start.starts_with("- ") || trimmed_start == "-" {
-            // Inside a list item: pop any deeper mapping scopes.
-            while scopes.last().is_some_and(|(i, _)| *i > indent) {
-                scopes.pop();
-            }
-            continue;
-        }
-        let Some((key_part, _)) = trimmed_start.split_once(':') else {
-            continue;
-        };
-        let key = key_part.trim().trim_matches(['"', '\'']);
-        if key.is_empty() || key.contains(' ') {
-            continue;
-        }
-        while scopes.last().is_some_and(|(i, _)| *i > indent) {
-            scopes.pop();
-        }
-        if scopes.last().is_none_or(|(i, _)| *i < indent) {
-            scopes.push((indent, BTreeSet::new()));
-        }
-        if let Some((_, keys)) = scopes.last_mut() {
-            if !keys.insert(key.to_string()) {
-                return Some((idx + 1, key.to_string()));
-            }
-        }
-    }
-    None
 }
 
 fn check_schema_version(
@@ -2083,33 +1885,19 @@ mod tests {
         );
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(norm.category.as_deref(), Some("operations"));
-        assert_eq!(norm.examples.len(), 3);
-        assert_eq!(norm.negative_examples.len(), 2);
+        assert_eq!(norm.prerequisites, ["Read access to job history"]);
         assert_eq!(norm.declared_side_effects, vec![SideEffect::Read]);
         assert!(review.contradictions.is_empty());
     }
 
     #[test]
-    fn shared_floor_reports_missing_negative_example_precisely() {
+    fn shared_floor_reports_exactly_what_is_missing() {
         let yaml = r#"version: 1
 summary: Trace overnight failures.
 category: operations
 capabilities: [diagnose-job-failure]
-systems: [batch-processing]
 audience:
   roles: [on-call-engineer]
-discovery:
-  aliases: [nightly batch]
-  examples:
-    - Which step broke last night?
-    - Who owns the failed job?
-    - Why didn't the overnight load finish?
-  negativeExamples:
-    - Restart the overnight load.
-  prerequisites: []
-dependencies:
-  required: []
-  optional: []
 behavior:
   sideEffects: [read]
 "#;
@@ -2123,16 +1911,10 @@ behavior:
             AudienceFloor::Shared,
             None,
         );
-        let err = issues
-            .iter()
-            .find(|i| i.field.as_deref() == Some("discovery.negativeExamples"))
-            .expect("negative example issue");
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        let err = &issues[0];
+        assert_eq!(err.field.as_deref(), Some("systems"));
         assert_eq!(err.severity, IssueSeverity::Error);
-        assert_eq!(err.required, Some(2));
-        assert_eq!(err.found, Some(1));
-        assert!(err
-            .message
-            .contains("Shared skills need two distinct requests this skill should decline."));
         assert!(err
             .hint
             .as_deref()

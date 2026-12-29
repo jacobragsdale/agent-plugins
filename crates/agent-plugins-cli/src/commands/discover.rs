@@ -14,7 +14,7 @@ use agent_plugins_core::host_identity::{self, HostIdentity, JoinState};
 use agent_plugins_core::install::ItemStatus;
 use agent_plugins_core::locator;
 use agent_plugins_core::marketplace::{self, ApiError, AuthMode, NetworkFailureKind};
-use agent_plugins_core::search::{rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR};
+use agent_plugins_core::search::{rank_packages, SearchOptions, PEER_PRIVACY_FLOOR};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -183,10 +183,8 @@ pub fn search(args: &SearchArgs, session: &Session) -> Result<Report, CliError> 
                 kind: kind_filter,
                 tier: None,
                 team: args.team.as_deref(),
-                mode: SearchMode::Explicit,
                 caller_teams: &[],
                 limit: usize::MAX,
-                directory_ranking: false,
                 excluded_ids: &declined,
             },
         )

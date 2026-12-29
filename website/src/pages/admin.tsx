@@ -398,7 +398,6 @@ export function AdminPage(): ReactElement {
   const [sysName, setSysName] = useState("");
   const [sysAliases, setSysAliases] = useState("");
   const [sysOwningTeam, setSysOwningTeam] = useState("");
-  const [sysGroups, setSysGroups] = useState("");
 
   if (me.isLoading) {
     return (
@@ -483,21 +482,18 @@ export function AdminPage(): ReactElement {
         .filter(Boolean);
     const aliases = splitCsv(sysAliases);
     const owningTeam = sysOwningTeam.trim() || undefined;
-    const approvedGroups = splitCsv(sysGroups);
     try {
       await upsertSystem.mutateAsync({
         id,
         name,
         aliases,
         owningTeam,
-        approvedGroups,
       });
       setEditing(false);
       setSysId("");
       setSysName("");
       setSysAliases("");
       setSysOwningTeam("");
-      setSysGroups("");
       toast.add({ title: `Saved taxonomy system ${id}.`, type: "success" });
     } catch (err) {
       notifyError(err, "Could not save taxonomy system.");
@@ -894,15 +890,6 @@ export function AdminPage(): ReactElement {
                   />
                 </div>
                 <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-                  <div className="flex-1 space-y-1">
-                    <Label htmlFor="tax-groups">Approved AD groups</Label>
-                    <Input
-                      id="tax-groups"
-                      placeholder="SG-Ops-Batch"
-                      value={sysGroups}
-                      onChange={(e) => setSysGroups(e.target.value)}
-                    />
-                  </div>
                   {editing && (
                     <Button
                       type="button"
@@ -913,7 +900,6 @@ export function AdminPage(): ReactElement {
                         setSysName("");
                         setSysAliases("");
                         setSysOwningTeam("");
-                        setSysGroups("");
                       }}
                     >
                       Cancel
@@ -937,7 +923,6 @@ export function AdminPage(): ReactElement {
                       <TableHead>Name</TableHead>
                       <TableHead>Aliases</TableHead>
                       <TableHead>Owning team</TableHead>
-                      <TableHead>Approved AD groups</TableHead>
                       <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -945,7 +930,7 @@ export function AdminPage(): ReactElement {
                     {(taxonomy.data?.systems.length ?? 0) === 0 ? (
                       <TableRow>
                         <TableCell
-                          colSpan={6}
+                          colSpan={5}
                           className="text-center text-xs text-muted-foreground"
                         >
                           No systems registered yet.
@@ -962,9 +947,6 @@ export function AdminPage(): ReactElement {
                           <TableCell className="font-mono text-xs">
                             {sys.owningTeam ?? "—"}
                           </TableCell>
-                          <TableCell className="font-mono text-xs text-muted-foreground">
-                            {sys.approvedGroups.join(", ") || "—"}
-                          </TableCell>
                           <TableCell className="text-right">
                             <Button
                               size="sm"
@@ -977,7 +959,6 @@ export function AdminPage(): ReactElement {
                                 setSysName(sys.name);
                                 setSysAliases(sys.aliases.join(", "));
                                 setSysOwningTeam(sys.owningTeam ?? "");
-                                setSysGroups(sys.approvedGroups.join(", "));
                                 document.getElementById("tax-name")?.focus();
                               }}
                             >

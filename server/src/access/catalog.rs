@@ -4,7 +4,7 @@ use std::io::{Cursor, Read};
 use agent_plugins_package::hash::sha256_hex;
 use agent_plugins_package::manifest::Deprecation;
 use agent_plugins_package::search::{
-    matches_kind, rank_packages, SearchMode, SearchOptions, PEER_PRIVACY_FLOOR,
+    matches_kind, rank_packages, SearchOptions, PEER_PRIVACY_FLOOR,
 };
 use agent_plugins_package::wire;
 use axum::body::Body;
@@ -201,13 +201,10 @@ pub(crate) fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct SearchQuery {
     q: Option<String>,
-    kind: Option<String>,
     tier: Option<String>,
     team: Option<String>,
-    mode: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
-    include_declined: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -235,7 +232,6 @@ pub(super) struct CountsByKind {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SearchResponse {
     query: String,
-    mode: &'static str,
     total: usize,
     counts_by_kind: CountsByKind,
     next_offset: Option<usize>,
@@ -252,25 +248,7 @@ pub(super) async fn get_search(
     let (entries, verified_teams) = build_live_entries(&view).await?;
 
     let q = query.q.as_deref().unwrap_or("").trim().to_string();
-    let mode = if query
-        .mode
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("nudge"))
-    {
-        SearchMode::Nudge
-    } else {
-        SearchMode::Explicit
-    };
-    let mode_str = match mode {
-        SearchMode::Explicit => "explicit",
-        SearchMode::Nudge => "nudge",
-    };
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
-    let requested_kind = query
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let tier = query
         .tier
         .as_deref()
@@ -289,71 +267,40 @@ pub(super) async fn get_search(
         .filter(|t| verified_teams.contains(&t.namespace))
         .map(|t| t.namespace.clone())
         .collect();
-    let excluded_ids = if query.include_declined == Some(true) {
-        Vec::new()
-    } else {
-        crate::taxonomy::load_user_exclusions(&state.db, user.user_id).await?
-    };
-    let directory_ranking = state.config.flag("Discovery__DirectoryRanking", false);
+    let excluded_ids = crate::taxonomy::load_user_exclusions(&state.db, user.user_id).await?;
 
-    // Rank the full authorized, tier/team-filtered set before kind filtering and
-    // limit slicing so tab counts always agree with the exact ranked matches.
-    let all_hits = rank_packages(
+    // Rank everything first and slice afterwards, so the tab counts cover every match.
+    let hits = rank_packages(
         &entries,
         &SearchOptions {
             query: &q,
             kind: None,
             tier,
             team,
-            mode,
             caller_teams: &caller_teams,
             excluded_ids: &excluded_ids,
-            directory_ranking,
             limit: usize::MAX,
         },
     );
-    let skill_count = all_hits
+    let skill_count = hits
         .iter()
         .filter(|h| matches_kind(h.package, Some("skill")))
         .count();
-    let mcp_count = all_hits
+    let mcp_count = hits
         .iter()
         .filter(|h| matches_kind(h.package, Some("mcp")))
         .count();
     let counts_by_kind = CountsByKind {
-        all: all_hits.len(),
+        all: hits.len(),
         skill: skill_count,
         mcp: mcp_count,
     };
 
-    let filtered_hits = match requested_kind {
-        None | Some("all") => all_hits,
-        // Use the same kind predicate for the portal's counts, explicit search, and CLI/nudge search.
-        // Nudge ranks within the requested kind before applying its own cap.
-        Some(kind @ ("skill" | "mcp")) if mode == SearchMode::Explicit => all_hits
-            .into_iter()
-            .filter(|hit| matches_kind(hit.package, Some(kind)))
-            .collect(),
-        Some(_) => rank_packages(
-            &entries,
-            &SearchOptions {
-                query: &q,
-                kind: requested_kind,
-                tier,
-                team,
-                mode,
-                caller_teams: &caller_teams,
-                excluded_ids: &excluded_ids,
-                directory_ranking,
-                limit: usize::MAX,
-            },
-        ),
-    };
-    let total = filtered_hits.len();
+    let total = hits.len();
 
     let offset = query.offset.unwrap_or(0).min(total);
     let end = (offset + limit).min(total);
-    let results: Vec<SearchHitView> = filtered_hits
+    let results: Vec<SearchHitView> = hits
         .into_iter()
         .skip(offset)
         .take(limit)
@@ -370,7 +317,6 @@ pub(super) async fn get_search(
 
     Ok(Json(SearchResponse {
         query: q,
-        mode: mode_str,
         total,
         counts_by_kind,
         next_offset: (end < total).then_some(end),

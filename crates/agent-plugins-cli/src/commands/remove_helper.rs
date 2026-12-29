@@ -35,23 +35,18 @@ fn clean_managed(paths: &SystemPaths) -> Result<(), String> {
         executor::uninstall_components(paths, id, None)
             .map_err(|_| "Close your AI agents and retry to finish removing managed plugins.")?;
     }
-    for (kv_key, folders) in [
-        (setup::BUNDLED_CLI_SKILL_KV, &["agent-plugins"][..]),
-        (
-            setup::BUNDLED_PUBLISH_SKILL_KV,
-            &["publish", "official-publish"][..],
-        ),
+    for (kv_key, folder) in [
+        (setup::BUNDLED_CLI_SKILL_KV, "agent-plugins"),
+        (setup::BUNDLED_PUBLISH_SKILL_KV, "publish"),
     ] {
         let digest: Option<String> = state::kv_get(paths, kv_key)?;
         if let Some(digest) = digest {
             for base in [".agents", ".claude"] {
-                for folder in folders {
-                    let dir = paths.home.join(base).join("skills").join(folder);
-                    let path = dir.join("SKILL.md");
-                    if fs::read(&path).is_ok_and(|b| ledger::bytes_digest(&b) == digest) {
-                        delete(&path)?;
-                        let _ = fs::remove_dir(dir);
-                    }
+                let dir = paths.home.join(base).join("skills").join(folder);
+                let path = dir.join("SKILL.md");
+                if fs::read(&path).is_ok_and(|b| ledger::bytes_digest(&b) == digest) {
+                    delete(&path)?;
+                    let _ = fs::remove_dir(dir);
                 }
             }
         }

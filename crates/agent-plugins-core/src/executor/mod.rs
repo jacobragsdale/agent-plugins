@@ -558,36 +558,31 @@ pub fn install_components(
     })
 }
 
-pub struct BatchInstall<'a> {
-    pub package: &'a PackageSnapshot,
-    pub replace_unmanaged: bool,
-}
-
 pub fn install_batch(
     paths: &SystemPaths,
-    requests: &[BatchInstall<'_>],
+    packages: &[&PackageSnapshot],
     trust_approved: bool,
 ) -> Result<OperationOutcome, String> {
-    if requests.is_empty() {
+    if packages.is_empty() {
         return Ok(OperationOutcome::default());
     }
     let (_lock, original) = ledger_for_change(paths)?;
     let mut next = original.clone();
     let mut warnings = Vec::new();
-    let batch_ids = requests
+    let batch_ids = packages
         .iter()
-        .map(|request| request.package.item.id.clone())
+        .map(|package| package.item.id.clone())
         .collect::<BTreeSet<_>>();
     let mut combined = OperationPlan::default();
     let mut item_plans = BTreeMap::new();
     let mut removed = Vec::new();
-    for request in requests {
-        let item = &request.package.item;
+    for package in packages {
+        let item = &package.item;
         let selected = original
             .items
             .get(&item.id)
             .map(|record| planner::selected_component_ids(record, item));
-        let mut plan = planner::plan(paths, request.package, None, selected.as_deref())?;
+        let mut plan = planner::plan(paths, package, None, selected.as_deref())?;
         if planner::needs_approval(item, &plan, &original) && !trust_approved {
             return Err(format!(
                 "{} contains an MCP server and requires explicit Tier 3 approval.",
@@ -605,14 +600,7 @@ pub fn install_batch(
                 item.id
             ));
         }
-        if let Some(existing) = original.items.get(&item.id) {
-            if request.replace_unmanaged {
-                return Err(format!(
-                    "{} is already managed; use the normal update operation.",
-                    item.id
-                ));
-            }
-            let _ = existing;
+        if original.items.contains_key(&item.id) {
             let state = installation_state(paths, &original, &item.id, None);
             if let ContentState::Unknown(_) = state {
                 return Err(protected_error(&item.id, &state, "updated"));
@@ -629,12 +617,7 @@ pub fn install_batch(
         .iter()
         .map(|resource| resource.identity.clone())
         .collect::<BTreeSet<_>>();
-    preflight_new_resources(
-        &next,
-        &combined,
-        &replaced_identities,
-        requests.iter().any(|request| request.replace_unmanaged),
-    )?;
+    preflight_new_resources(&next, &combined, &replaced_identities, false)?;
     for binding in combined.bindings.values() {
         next.bindings.insert(
             binding.id.clone(),
@@ -657,7 +640,7 @@ pub fn install_batch(
         plan: &combined,
         removed: &removed,
         remaining_ledger: &next,
-        replace_unmanaged: requests.iter().any(|request| request.replace_unmanaged),
+        replace_unmanaged: false,
         force_modified: true,
     })?;
     for mut resource in installed {
@@ -672,11 +655,11 @@ pub fn install_batch(
             next.resources.insert(resource.id.clone(), resource);
         }
     }
-    for request in requests {
-        let item = &request.package.item;
+    for package in packages {
+        let item = &package.item;
         let plan = &item_plans[&item.id];
         let existing = original.items.get(&item.id);
-        let mut record = installation_record(request.package, existing);
+        let mut record = installation_record(package, existing);
         record.binding_ids = plan.bindings.keys().cloned().collect();
         record.selected_component_ids = existing
             .map(|existing| existing.selected_component_ids.clone())
@@ -1514,13 +1497,7 @@ mod tests {
             .iter()
             .map(|item| pkg(&snapshot, item))
             .collect::<Vec<_>>();
-        let requests = packages
-            .iter()
-            .map(|package| BatchInstall {
-                package,
-                replace_unmanaged: false,
-            })
-            .collect::<Vec<_>>();
+        let requests = packages.iter().collect::<Vec<_>>();
         assert!(install_batch(&paths, &requests, false)
             .expect_err("conflict")
             .contains("already exists"));

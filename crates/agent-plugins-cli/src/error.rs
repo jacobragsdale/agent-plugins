@@ -197,7 +197,7 @@ impl CliError {
 
     /// Classifies a failed marketplace call by its HTTP status, preserving
     /// structured server problem fields (`sourceRepoUrl`, `sourceBranch`,
-    /// `suggestedVersion`, `planDrift`, `adoptionRequired`, `errors`, etc.).
+    /// `suggestedVersion`, `planInvalidated`, `adoptionRequired`, `errors`, etc.).
     pub fn from_api(error: ApiError) -> Self {
         let status = error.status();
         let problem_json = match &error {
@@ -254,7 +254,7 @@ impl CliError {
                     "sourceBranch",
                     "sourcePath",
                     "sourceCommit",
-                    "planDrift",
+                    "planInvalidated",
                     "adoptionRequired",
                     "adoptEndpoint",
                     "sourceCollision",
@@ -282,13 +282,13 @@ impl CliError {
                     classified = classified.with_hint(format!(
                         "Edit the package in {repo}{branch}{path} and open a pull request, or ask an owner to Detach from Git in the portal."
                     ));
-                } else if obj.get("planDrift") == Some(&Value::Bool(true)) {
+                } else if obj.get("planInvalidated") == Some(&Value::Bool(true)) {
                     classified = classified.with_hint(
-                        "The preview plan expired or drifted from live state. Run `--dry-run --json` again to get a fresh planId.",
+                        "The preview plan expired or drifted from live state. Run it with `--preview --json` again to get a fresh planId.",
                     );
                 } else if obj.get("adoptionRequired") == Some(&Value::Bool(true)) {
                     classified = classified.with_hint(
-                        "A team owner must approve Git adoption in the portal before CI can manage this package.",
+                        "A team owner uses Move to Git on the package's page in the portal, then CI can publish it.",
                     );
                 } else if let Some(ver) = obj.get("suggestedVersion").and_then(Value::as_str) {
                     classified = classified.with_hint(format!("Publish {ver} or higher."));
@@ -335,6 +335,22 @@ mod tests {
             CliError::auth("m"),
             CliError::validation("m"),
         ]
+    }
+
+    #[test]
+    fn a_refused_plan_says_to_preview_again() {
+        let error = CliError::from_api(ApiError::Status {
+            status: 409,
+            body: r#"{"title":"Package bytes changed since the preview.","planInvalidated":true}"#
+                .to_string(),
+            message: "Package bytes changed since the preview.".to_string(),
+        });
+        assert_eq!(error.code(), "conflict");
+        let problem = error.problem();
+        assert!(problem
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("--preview")));
     }
 
     #[test]

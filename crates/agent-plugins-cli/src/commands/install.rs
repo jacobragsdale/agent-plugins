@@ -10,7 +10,7 @@ use crate::error::CliError;
 use crate::output::{listed, Report, Text};
 use crate::terminal::Session;
 use agent_plugins_core::agent_profiles::{self, TargetId};
-use agent_plugins_core::app_state::{AppState, BulkAction, CatalogItemState, Connectivity};
+use agent_plugins_core::app_state::{AppState, CatalogItemState, Connectivity};
 use agent_plugins_core::application::{self, RuntimeState};
 use agent_plugins_core::catalog::{read_manifest_catalog, CatalogComponentKind};
 use agent_plugins_core::install::{ItemStatus, OperationOutcome};
@@ -423,11 +423,7 @@ fn install_bundle(
     session: &Session,
     excluded: Option<Vec<String>>,
 ) -> Result<Report, CliError> {
-    let plan = block_on(application::plan_items(
-        runtime,
-        members,
-        BulkAction::Install,
-    ))?;
+    let plan = block_on(application::plan_items(runtime, members))?;
     let item = |member: &str| state.items.iter().find(|item| item.id == member);
     let running = plan
         .entries
@@ -502,13 +498,7 @@ fn install_bundle(
             }
         }
     }
-    let result = block_on(application::run_items(
-        runtime,
-        members,
-        BulkAction::Install,
-        approved,
-        None,
-    ))?;
+    let result = block_on(application::run_items(runtime, members, approved, None))?;
     let mut text = Text::default();
     for completed in &result.completed {
         text.line(format!("installed {completed}"));

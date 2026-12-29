@@ -180,7 +180,6 @@ export interface SearchCountsByKind {
 
 export interface SearchResponse {
   readonly query: string;
-  readonly mode: string;
   readonly total: number;
   readonly nextOffset?: number | null;
   readonly countsByKind?: SearchCountsByKind | undefined;
@@ -442,7 +441,6 @@ export interface AdminTaxonomySystem {
   readonly name: string;
   readonly aliases: readonly string[];
   readonly owningTeam?: string | null;
-  readonly approvedGroups: readonly string[];
   readonly updatedBy: string;
   readonly updatedAt: string;
 }
@@ -637,7 +635,7 @@ export function searchQuery(params: SearchQueryParams) {
   const q = params.q.trim();
   return {
     queryFn: ({ signal }: { readonly signal: AbortSignal }) => {
-      const qs = new URLSearchParams({ q, mode: "explicit", limit: "100" });
+      const qs = new URLSearchParams({ q, limit: "100" });
       if (params.tier) qs.set("tier", params.tier);
       if (params.team) qs.set("team", params.team);
       return loadSearchPages((offset) => {
@@ -1013,6 +1011,22 @@ export function useDetachGit(ns: string, pkg: string) {
   });
 }
 
+export function useAdoptGit(ns: string, pkg: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (bindingId: number) =>
+      sendJson(`/v2/packages/${enc(ns)}/${enc(pkg)}/adopt-git`, "POST", { bindingId }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.pkg(ns, pkg) }),
+        qc.invalidateQueries({ queryKey: keys.catalog }),
+        qc.invalidateQueries({ queryKey: ["search"] }),
+        qc.invalidateQueries({ queryKey: keys.admin }),
+      ]);
+    },
+  });
+}
+
 export function useTeamBindings(ns: string, enabled = true) {
   return useQuery({
     enabled,
@@ -1094,13 +1108,11 @@ export function useUpsertTaxonomySystem() {
       name: string;
       aliases: readonly string[];
       owningTeam?: string | undefined;
-      approvedGroups: readonly string[];
     }) =>
       sendJson<AdminTaxonomyView>(`/v2/admin/taxonomy/systems/${enc(body.id)}`, "PUT", {
         name: body.name,
         aliases: body.aliases,
         owningTeam: body.owningTeam || undefined,
-        approvedGroups: body.approvedGroups,
       }),
     onSuccess: async () => {
       await Promise.all([

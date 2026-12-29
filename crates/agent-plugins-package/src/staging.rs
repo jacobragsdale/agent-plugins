@@ -887,12 +887,56 @@ fn connection_string_secret(line: &str) -> Option<&'static str> {
                 .next()
                 .unwrap_or("")
                 .trim();
-            if raw.len() >= 6 && !raw.contains(char::is_whitespace) && !is_placeholder_value(raw) {
+            if raw.len() >= 6
+                && !raw.contains(char::is_whitespace)
+                && !is_placeholder_value(raw)
+                && !is_code_reference(raw)
+            {
                 return Some(what);
             }
         }
     }
     None
+}
+
+/// Whether an unquoted value is code that reads the secret from somewhere else, such as
+/// `os.environ[`, `args.password`, `$DB_PASSWORD` or `None`, rather than the secret itself.
+fn is_code_reference(value: &str) -> bool {
+    let value = value.split([',', ')']).next().unwrap_or("");
+    let (is_variable, value) = match value.strip_prefix(['$', '@', '%']) {
+        Some(rest) => (true, rest.strip_prefix("env:").unwrap_or(rest)),
+        None => (false, value),
+    };
+    let (path, is_lookup) = match value.find(['(', '[']) {
+        Some(end) => (&value[..end], true),
+        None => (value.trim_end_matches(['%', ':']), false),
+    };
+    let is_path = path.split('.').all(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
+    if !is_path {
+        return false;
+    }
+    if is_variable
+        || matches!(
+            path,
+            "None" | "null" | "nil" | "true" | "false" | "True" | "False"
+        )
+    {
+        return true;
+    }
+    // A plain word can be a real password, so it also has to read like a name in code.
+    let lower = path.to_ascii_lowercase();
+    let names_a_secret = ["pass", "pwd", "secret", "token", "key", "cred"]
+        .iter()
+        .any(|word| lower.contains(word));
+    let has_digit = path.contains(|c: char| c.is_ascii_digit());
+    if is_lookup || path.contains('.') {
+        !has_digit || (names_a_secret && path.contains('.'))
+    } else {
+        names_a_secret && !has_digit
+    }
 }
 
 fn is_placeholder_value(value: &str) -> bool {
@@ -1641,6 +1685,37 @@ mod tests {
         let findings = scan_for_secrets(root).expect("scan");
         let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["databricks.md", "jwt.md", "sas.md", "sql.md"]);
+    }
+
+    #[test]
+    fn code_that_reads_a_password_is_not_a_secret() {
+        for line in [
+            r#"conn = connect(user=user, password=os.environ["DB_PASSWORD"])"#,
+            "conn = connect(user=user,password=args.password,host=host)",
+            "def connect(user, password=None):",
+            "PASSWORD=$DB_PASSWORD",
+            "$conn = \"Server=db;Password=$env:DB_PASSWORD;\"",
+            "Password=$cred.GetNetworkCredential().Password",
+            r#"password=get_secret("db")"#,
+            r#"password=dbutils.secrets.get(scope="db", key="pw")"#,
+            "password=process.env.DB1_PASSWORD",
+            "sqlcmd -S db -U app -Pwd=%DB_PASSWORD%",
+            "cmd.Parameters.Add(password=@password)",
+            "login(user, password=db_password)",
+        ] {
+            assert_eq!(connection_string_secret(line), None, "{line}");
+        }
+        for line in [
+            "Server=db;Uid=svc;Password=SuperSecret123!;",
+            "Server=db;Uid=svc;Password=hunter2024;",
+            "Server=db;Uid=svc;Pwd=Winter.Storm.2026;",
+            "Server=db;Uid=svc;Pwd=Tr0ub4dor(3);",
+            "Server=db;Uid=svc;Password=$ecret!99;",
+            "https://app.contoso.internal/login?user=svc&password=Autumn2026",
+            "AccountName=acct;AccountKey=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9v+/==;",
+        ] {
+            assert!(connection_string_secret(line).is_some(), "{line}");
+        }
     }
 
     #[test]

@@ -1,37 +1,18 @@
 //! Ranked in-memory search over already-authorized catalog packages.
 //!
-//! Shared by the marketplace server (`GET /api/v2/search`), the CLI
-//! (`agent-plugins search`), and explicit discovery tests
-//! (`agent-plugins discovery test`) so local tests, CLI, and the portal
-//! rank identically.
-//!
-//! Example prompts from `discovery.yaml` are deliberately NOT indexed here so
-//! discovery tests cannot pass by matching their own input verbatim.
+//! Shared by the marketplace server (`GET /api/v2/search`) and the CLI
+//! (`agent-plugins search`), so the CLI and the portal rank identically.
 
 use crate::wire::CatalogPackage;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-/// Minimum distinct active users in the caller's department required before
-/// peer adoption can influence ranking or appear in reasons/badges.
+/// Minimum distinct active users in the caller's department before the portal may
+/// show how many colleagues use a package.
 pub const PEER_PRIVACY_FLOOR: u64 = 5;
-
-/// Minimum final score for proactive (`SearchMode::Nudge`) recommendations.
-pub const NUDGE_MIN_SCORE: f64 = 3.2;
 
 /// Minimum text score for the ranker to avoid abstaining on a query.
 pub const ABSTAIN_MIN_TEXT_SCORE: f64 = 2.4;
-
-/// Maximum results returned in proactive (`SearchMode::Nudge`) mode.
-pub const NUDGE_MAX_RESULTS: usize = 2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchMode {
-    /// User-initiated search in the portal, CLI, or explicit chat request.
-    Explicit,
-    /// Contextual agent lookup; strictly limited to `official` or admin-verified teams.
-    Nudge,
-}
 
 #[derive(Clone, Debug)]
 pub struct SearchOptions<'a> {
@@ -39,11 +20,8 @@ pub struct SearchOptions<'a> {
     pub kind: Option<&'a str>,
     pub tier: Option<&'a str>,
     pub team: Option<&'a str>,
-    pub mode: SearchMode,
     pub caller_teams: &'a [String],
     pub excluded_ids: &'a [String],
-    /// Keep directory/department peer-based ranking off during the pilot unless explicitly enabled.
-    pub directory_ranking: bool,
     pub limit: usize,
 }
 
@@ -54,10 +32,8 @@ impl<'a> Default for SearchOptions<'a> {
             kind: None,
             tier: None,
             team: None,
-            mode: SearchMode::Explicit,
             caller_teams: &[],
             excluded_ids: &[],
-            directory_ranking: false,
             limit: 20,
         }
     }
@@ -99,10 +75,6 @@ pub fn rank_packages<'a>(
     opts: &SearchOptions<'_>,
 ) -> Vec<SearchHit<'a>> {
     let query_tokens = tokenize(opts.query);
-    if opts.mode == SearchMode::Nudge && query_tokens.is_empty() {
-        return Vec::new();
-    }
-
     let mut hits: Vec<SearchHit<'a>> = packages
         .iter()
         .filter(|pkg| pkg.deprecated.is_none())
@@ -110,11 +82,6 @@ pub fn rank_packages<'a>(
         .filter(|pkg| matches_kind(pkg, opts.kind))
         .filter(|pkg| opts.tier.is_none_or(|t| pkg.effective_quality_tier() == t))
         .filter(|pkg| opts.team.is_none_or(|t| pkg.namespace == t))
-        .filter(|pkg| {
-            opts.mode != SearchMode::Nudge
-                || pkg.effective_quality_tier() == "official"
-                || pkg.team_verified
-        })
         .filter_map(|pkg| score_package(pkg, &query_tokens, opts))
         .collect();
 
@@ -135,11 +102,7 @@ pub fn rank_packages<'a>(
         hits[i].closest_alternative = next;
     }
 
-    let cap = match opts.mode {
-        SearchMode::Nudge => opts.limit.min(NUDGE_MAX_RESULTS),
-        SearchMode::Explicit => opts.limit,
-    };
-    hits.truncate(cap);
+    hits.truncate(opts.limit);
     hits
 }
 
@@ -167,9 +130,6 @@ fn score_package<'a>(
 ) -> Option<SearchHit<'a>> {
     let tier = pkg.effective_quality_tier();
     let in_caller_team = opts.caller_teams.iter().any(|t| t == &pkg.namespace);
-    let peer_count = pkg
-        .peer_users_in_department
-        .filter(|&n| n >= PEER_PRIVACY_FLOOR);
 
     let mut matched_terms: Vec<MatchedTerm> = Vec::new();
     let mut winning_component = pkg.id.clone();
@@ -178,7 +138,7 @@ fn score_package<'a>(
         1.0
     } else {
         // Structured discovery terms (aliases, capabilities, systems, roles) are first-class
-        // match signals. Authored example prompts are intentionally omitted here.
+        // match signals. Example prompts are left out.
         let structured_alias = format!(
             "{} {}",
             pkg.aliases.join(" "),
@@ -273,9 +233,6 @@ fn score_package<'a>(
         }
 
         let coverage = matched as f64 / query_tokens.len() as f64;
-        if opts.mode == SearchMode::Nudge && (coverage < 0.5 || total < 2.0) {
-            return None;
-        }
         total * (0.5 + 0.5 * coverage)
     };
 
@@ -288,13 +245,8 @@ fn score_package<'a>(
     };
 
     let mut affinity = 0.0;
-    if pkg.shared_with_you && (opts.mode == SearchMode::Explicit || pkg.team_verified) {
+    if pkg.shared_with_you {
         affinity += 0.6;
-    }
-    if opts.directory_ranking {
-        if let Some(peers) = peer_count {
-            affinity += 0.4 + ((peers as f64).ln() * 0.15).min(0.6);
-        }
     }
     if pkg.active_users > 0 {
         affinity += ((pkg.active_users as f64 + 1.0).ln() * 0.12).min(0.5);
@@ -306,15 +258,9 @@ fn score_package<'a>(
         text_score * tier_mult + affinity
     };
 
-    if opts.mode == SearchMode::Nudge && score < NUDGE_MIN_SCORE {
-        return None;
-    }
-
     let abstain = !query_tokens.is_empty() && text_score < ABSTAIN_MIN_TEXT_SCORE;
 
-    let reason = if let Some(peers) = peer_count.filter(|_| opts.directory_ranking) {
-        format!("Used by {peers} people in your department")
-    } else if !matched_terms.is_empty() && !query_tokens.is_empty() {
+    let reason = if !matched_terms.is_empty() && !query_tokens.is_empty() {
         let fields: Vec<String> = {
             let mut seen = HashSet::new();
             matched_terms
@@ -385,187 +331,6 @@ fn pick_winning_component(pkg: &CatalogPackage, query_tokens: &[String]) -> Opti
         }
     }
     best.map(|(id, _)| id)
-}
-
-// =========================================================================
-// Explicit discovery evaluation (shared between offline fixtures and --live)
-// =========================================================================
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DiscoveryExpected {
-    /// Candidate package (or specified component) should be the top non-abstaining match.
-    Match,
-    /// Candidate package should be declined (either abstain or another package wins).
-    Decline,
-    /// No package in the catalog should win without abstaining.
-    Abstain,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveryEvalCase {
-    pub query: String,
-    pub expected: DiscoveryExpected,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveryCaseResult {
-    pub query: String,
-    pub expected: DiscoveryExpected,
-    pub passed: bool,
-    pub winning_component: Option<String>,
-    pub winning_package: Option<String>,
-    pub score: Option<f64>,
-    pub matched_terms: Vec<MatchedTerm>,
-    pub closest_alternative: Option<AlternativeMatch>,
-    pub abstain: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveryKindMetrics {
-    pub total: usize,
-    pub passed: usize,
-    pub positive_total: usize,
-    pub positive_first_result_hits: usize,
-    pub missed_useful: usize,
-    pub negative_total: usize,
-    pub correct_abstentions: usize,
-    pub false_positives: usize,
-    pub first_result_precision: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveryEvalReport {
-    pub candidate_id: String,
-    pub mode: String,
-    pub passed: bool,
-    pub total: usize,
-    pub passed_count: usize,
-    pub failed_count: usize,
-    pub metrics_by_kind: BTreeMap<String, DiscoveryKindMetrics>,
-    pub cases: Vec<DiscoveryCaseResult>,
-}
-
-/// Evaluates `cases` over `catalog` using the shared ranker, tracking first-result
-/// precision, missed useful results, and correct abstentions separately for skills and MCP.
-pub fn evaluate_discovery_cases(
-    catalog: &[CatalogPackage],
-    candidate_id: &str,
-    candidate_kind: &str,
-    mode: &str,
-    cases: &[DiscoveryEvalCase],
-    caller_teams: &[String],
-) -> DiscoveryEvalReport {
-    let mut results = Vec::with_capacity(cases.len());
-    let mut metrics: BTreeMap<String, DiscoveryKindMetrics> = BTreeMap::new();
-
-    for case in cases {
-        let hits = rank_packages(
-            catalog,
-            &SearchOptions {
-                query: &case.query,
-                kind: case.kind.as_deref(),
-                mode: SearchMode::Explicit,
-                caller_teams,
-                directory_ranking: false,
-                limit: 5,
-                ..SearchOptions::default()
-            },
-        );
-        let top = hits.first();
-        let abstain = top.is_none_or(|h| h.abstain);
-        let target_id = case.expected_id.as_deref().unwrap_or(candidate_id);
-        let top_matches_target = top.is_some_and(|h| {
-            !h.abstain && (h.package.id == target_id || h.winning_component == target_id)
-        });
-
-        let passed = match case.expected {
-            DiscoveryExpected::Match => top_matches_target,
-            DiscoveryExpected::Decline => !top_matches_target,
-            DiscoveryExpected::Abstain => abstain,
-        };
-
-        let bucket_kind = case
-            .kind
-            .as_deref()
-            .unwrap_or(if candidate_kind == "mcp" {
-                "mcp"
-            } else {
-                "skill"
-            })
-            .to_string();
-        let entry = metrics.entry(bucket_kind).or_default();
-        entry.total += 1;
-        if passed {
-            entry.passed += 1;
-        }
-        match case.expected {
-            DiscoveryExpected::Match => {
-                entry.positive_total += 1;
-                if passed {
-                    entry.positive_first_result_hits += 1;
-                } else {
-                    entry.missed_useful += 1;
-                }
-            }
-            DiscoveryExpected::Decline | DiscoveryExpected::Abstain => {
-                entry.negative_total += 1;
-                if passed {
-                    entry.correct_abstentions += 1;
-                } else {
-                    entry.false_positives += 1;
-                }
-            }
-        }
-
-        results.push(DiscoveryCaseResult {
-            query: case.query.clone(),
-            expected: case.expected,
-            passed,
-            winning_component: top.map(|h| h.winning_component.clone()),
-            winning_package: top.map(|h| h.package.id.clone()),
-            score: top.map(|h| round2(h.score)),
-            matched_terms: top.map(|h| h.matched_terms.clone()).unwrap_or_default(),
-            closest_alternative: top.and_then(|h| h.closest_alternative.clone()),
-            abstain,
-            source: case.source.clone(),
-        });
-    }
-
-    for entry in metrics.values_mut() {
-        let predicted_positive = entry.positive_first_result_hits + entry.false_positives;
-        entry.first_result_precision = if predicted_positive == 0 {
-            1.0
-        } else {
-            round2(entry.positive_first_result_hits as f64 / predicted_positive as f64)
-        };
-    }
-
-    let passed_count = results.iter().filter(|r| r.passed).count();
-    let failed_count = results.len().saturating_sub(passed_count);
-
-    DiscoveryEvalReport {
-        candidate_id: candidate_id.to_string(),
-        mode: mode.to_string(),
-        passed: failed_count == 0,
-        total: results.len(),
-        passed_count,
-        failed_count,
-        metrics_by_kind: metrics,
-        cases: results,
-    }
 }
 
 fn field_match(query: &str, tokens: &[String]) -> f64 {
@@ -778,36 +543,10 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(!hits[0].abstain);
         assert!(hits[0].matched_terms.iter().any(|m| m.field == "alias"));
-
-        let eval = evaluate_discovery_cases(
-            &catalog,
-            "operations/overnight",
-            "skill",
-            "offline",
-            &[
-                DiscoveryEvalCase {
-                    query: "nightly batch job failure".to_string(),
-                    expected: DiscoveryExpected::Match,
-                    expected_id: None,
-                    kind: None,
-                    source: Some("fixture".to_string()),
-                },
-                DiscoveryEvalCase {
-                    query: "reset my laptop password".to_string(),
-                    expected: DiscoveryExpected::Decline,
-                    expected_id: None,
-                    kind: None,
-                    source: Some("fixture".to_string()),
-                },
-            ],
-            &[],
-        );
-        assert!(eval.passed, "{eval:?}");
-        assert_eq!(eval.metrics_by_kind["skill"].correct_abstentions, 1);
     }
 
     #[test]
-    fn respects_user_excluded_ids_and_directory_ranking_toggle() {
+    fn respects_user_excluded_ids_and_ignores_peer_counts() {
         let mut a = pkg(
             "team/alpha",
             "SQL Helper Alpha",
@@ -827,7 +566,7 @@ mod tests {
         );
         let catalog = [a, b];
 
-        // Directory ranking off by default: peer count does not skew score.
+        // Peer counts are shown in the portal but never change the ranking.
         let off = rank_packages(
             &catalog,
             &SearchOptions {
@@ -852,48 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn nudge_excludes_unverified_teams_and_community_packages() {
-        let catalog = vec![
-            pkg(
-                "mallory-team/sql-helper",
-                "SQL Helper",
-                "SQL migration review helper",
-                &["sql", "migration"],
-                "team",
-                false,
-            ),
-            pkg(
-                "alice/sql-notes",
-                "SQL Notes",
-                "Personal SQL migration notes",
-                &["sql", "migration"],
-                "community",
-                false,
-            ),
-            pkg(
-                "official/sql-migration-review",
-                "SQL Migration Review",
-                "Official SQL migration review checklist",
-                &["sql", "migration"],
-                "official",
-                true,
-            ),
-        ];
-        let hits = rank_packages(
-            &catalog,
-            &SearchOptions {
-                query: "sql migration",
-                mode: SearchMode::Nudge,
-                caller_teams: &["mallory-team".to_string()],
-                limit: 10,
-                ..SearchOptions::default()
-            },
-        );
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].package.id, "official/sql-migration-review");
-    }
-
-    #[test]
     fn requires_textual_match_before_applying_affinity_boosts() {
         let mut p = pkg(
             "official/jira-remote",
@@ -914,30 +611,6 @@ mod tests {
             },
         );
         assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn enforces_peer_privacy_floor_in_reasons() {
-        let mut small = pkg(
-            "official/triage",
-            "Overnight Triage",
-            "Triage overnight failures",
-            &["triage"],
-            "official",
-            true,
-        );
-        small.peer_users_in_department = Some(4);
-        let catalog = [small];
-        let hits = rank_packages(
-            &catalog,
-            &SearchOptions {
-                query: "triage",
-                directory_ranking: true,
-                ..SearchOptions::default()
-            },
-        );
-        assert_eq!(hits.len(), 1);
-        assert!(!hits[0].reason.contains("4 people"));
     }
 
     #[test]

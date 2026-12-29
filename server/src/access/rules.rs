@@ -570,17 +570,11 @@ pub(crate) fn validate_stored_listing_for_shared(
             aliases: Some(norm.aliases.clone()),
             examples: Some(norm.examples.clone()),
             negative_examples: Some(norm.negative_examples.clone()),
-            prerequisites: norm
-                .prerequisites_explicit
-                .then(|| norm.prerequisites.clone()),
+            prerequisites: Some(norm.prerequisites.clone()),
         }),
         dependencies: Some(ListingDependencies {
-            required: norm
-                .required_dependencies_explicit
-                .then(|| norm.required_dependencies.clone()),
-            optional: norm
-                .optional_dependencies_explicit
-                .then(|| norm.optional_dependencies.clone()),
+            required: Some(norm.required_dependencies.clone()),
+            optional: Some(norm.optional_dependencies.clone()),
         }),
         behavior: Some(ListingBehavior {
             side_effects: (!norm.declared_side_effects.is_empty())

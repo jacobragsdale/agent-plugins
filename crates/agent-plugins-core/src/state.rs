@@ -18,7 +18,7 @@
 //! - `events_outbox(id, body JSON)`: telemetry waiting to be posted.
 //!
 //! Every write is one transaction. Mutations of installations and settings
-//! bump `meta.revision`, which the desktop app polls to know when to reload.
+//! bump `meta.revision`, so another process can tell that something changed.
 //! Telemetry writes do not bump it: nothing on screen depends on them.
 
 use crate::ledger::{BindingRecord, InstallationLedger, InstallationRecord, ResourceRecord};
@@ -176,8 +176,7 @@ pub(crate) fn quietly<T>(
 }
 
 /// A number that grows with every committed change to installations or
-/// settings, from any process. The desktop app polls it to know when to
-/// reload. 0 when the database cannot be read.
+/// settings, from any process. 0 when the database cannot be read.
 pub fn state_revision(paths: &SystemPaths) -> u64 {
     connect(paths)
         .and_then(|connection| meta_get(&connection, "revision"))

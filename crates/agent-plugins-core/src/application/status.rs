@@ -1,4 +1,4 @@
-//! What the window shows for each package and component.
+//! The status of each package and component.
 //!
 //! A changed copy of a managed skill is not a status of its own: the next sync
 //! backs it up and restores the published version (Always in Sync).

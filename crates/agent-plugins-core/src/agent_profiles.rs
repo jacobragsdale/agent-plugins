@@ -39,7 +39,7 @@ pub enum TargetId {
 }
 
 impl TargetId {
-    /// The Tier-1 targets come first; the window lists apps in this order.
+    /// The Tier-1 targets come first; setup lists agents in this order.
     pub const ALL: [Self; 8] = [
         Self::Cursor,
         Self::GrokBuild,
@@ -130,8 +130,6 @@ pub struct AgentProfileState {
     pub detected: bool,
     pub detected_version: Option<String>,
     pub detection_message: Option<String>,
-    pub verification_guidance: String,
-    pub reload_guidance: String,
     pub skill_directory: String,
     pub skill_directory_shared: bool,
 }
@@ -317,44 +315,11 @@ pub fn states(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
                 detection_message: detection
                     .message
                     .filter(|_| profile.enabled || !detection.inconclusive),
-                verification_guidance: verification_guidance(profile.target_id).to_string(),
-                reload_guidance: reload_guidance(profile.target_id).to_string(),
                 skill_directory: crate::adapters::skill_display_root(profile.target_id).to_string(),
                 skill_directory_shared: crate::adapters::reads_shared_agents(profile.target_id),
             })
         })
         .collect()
-}
-
-fn verification_guidance(target: TargetId) -> &'static str {
-    match target {
-        TargetId::Cursor => "Inspect the Plugins and MCP settings surfaces.",
-        TargetId::ClaudeCode => {
-            "Run `claude mcp list` and inspect the effective user instructions."
-        }
-        TargetId::Codex => "Inspect configured MCP servers and the effective instruction chain.",
-        TargetId::OpenCode => "Run `opencode mcp list` and inspect loaded skills and instructions.",
-        TargetId::GrokBuild => "Inspect the configured skills and MCP servers in Grok Build.",
-        TargetId::GithubCopilot => {
-            "Inspect Copilot skills in VS Code, Visual Studio, JetBrains, or Copilot CLI."
-        }
-        TargetId::Chatgpt => "Open ChatGPT, switch to Codex, and check its skills and MCP servers.",
-        TargetId::Pi => "Start pi and type `/skill:` to list the skills it found.",
-    }
-}
-
-fn reload_guidance(target: TargetId) -> &'static str {
-    match target {
-        TargetId::Cursor => "Reload the Cursor window after configuration changes.",
-        TargetId::GithubCopilot => {
-            "Reload the IDE window or start a fresh Copilot session after configuration changes."
-        }
-        TargetId::ClaudeCode | TargetId::Codex | TargetId::OpenCode | TargetId::GrokBuild => {
-            "Start a fresh client session after configuration changes."
-        }
-        TargetId::Pi => "Start a new pi session, or run /reload in the current one.",
-        TargetId::Chatgpt => "Quit and reopen the agent after configuration changes.",
-    }
 }
 
 #[derive(Clone)]
@@ -368,9 +333,8 @@ struct Detection {
 }
 
 /// Detection runs `<agent> --version` for most targets, and under antivirus
-/// each launch can take seconds. What it found is kept until a sync, a window
-/// focus, or diagnostics looks again, so reloading the window's state after a
-/// click never launches a process.
+/// each launch can take seconds. What it found is kept until a sync or
+/// diagnostics looks again.
 fn detection_cache() -> &'static Mutex<BTreeMap<TargetId, (Instant, Detection)>> {
     static CACHE: OnceLock<Mutex<BTreeMap<TargetId, (Instant, Detection)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -383,8 +347,8 @@ pub fn clear_detection_cache() {
     }
 }
 
-/// Forgets detections older than a minute. A sync right after the window
-/// opened or regained focus reuses what that just found instead of launching
+/// Forgets detections older than a minute. A sync right after
+/// another command reuses what that just found instead of launching
 /// every agent a second time.
 pub fn expire_detection_cache() {
     if let Ok(mut cache) = detection_cache().lock() {

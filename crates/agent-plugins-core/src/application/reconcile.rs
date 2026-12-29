@@ -202,14 +202,11 @@ fn update_unpinned(
                 Some(&candidate.selected),
             )
         } else {
-            let requests = group
+            let packages = group
                 .iter()
-                .map(|candidate| crate::executor::BatchInstall {
-                    package: candidate.package,
-                    replace_unmanaged: false,
-                })
+                .map(|candidate| candidate.package)
                 .collect::<Vec<_>>();
-            crate::executor::install_batch(paths, &requests, false)
+            crate::executor::install_batch(paths, &packages, false)
         };
         match result {
             Ok(_) => report

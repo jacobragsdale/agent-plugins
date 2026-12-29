@@ -5,7 +5,7 @@ use super::setup::WizardInput;
 use crate::cli::HandleLinkArgs;
 use crate::error::CliError;
 use crate::output::Report;
-use agent_plugins_core::app_state::{BulkAction, CatalogItemState};
+use agent_plugins_core::app_state::CatalogItemState;
 use agent_plugins_core::application::{self, RuntimeState, Shown};
 use agent_plugins_core::env::user_env;
 use agent_plugins_core::{
@@ -207,7 +207,6 @@ pub(super) fn approval(
                 let bulk = super::block_on(application::run_items(
                     &runtime,
                     members,
-                    BulkAction::Install,
                     true,
                     Some(&shown),
                 ))

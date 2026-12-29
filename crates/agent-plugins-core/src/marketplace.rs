@@ -3,7 +3,7 @@
 //! Every request to a marketplace URL carries the caller's identity. On a
 //! domain-joined Windows host that is a Kerberos `Negotiate` token for
 //! `HTTP/<server host>`; otherwise the `X-Dev-User` header, which only a
-//! Development server trusts. See ADR 0004.
+//! Development server trusts.
 
 use crate::host_identity::{self, JoinState};
 use crate::locator::{self, is_marketplace_url};
@@ -472,21 +472,6 @@ pub fn fetch_download(path: &str, limit: u64) -> Result<Option<Vec<u8>>, String>
         return Err(format!("{url} is larger than expected."));
     }
     Ok(Some(bytes))
-}
-
-/// Best-effort display metadata for the setup wizard and MCP search. Keep
-/// these optional reads short and never retry while the user is waiting.
-pub fn optional_metadata<T: serde::de::DeserializeOwned>(path: &str) -> Option<T> {
-    let url = api_url(path).ok()?;
-    let request = client().ok()?.get(&url).timeout(Duration::from_secs(2));
-    authorize(request, &url)
-        .ok()?
-        .send()
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .ok()
 }
 
 /// The V2 API prefix every marketplace call but `/api/health` lives under.

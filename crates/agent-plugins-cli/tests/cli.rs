@@ -469,7 +469,7 @@ fn publishing_without_a_terminal_needs_yes_before_any_network_call() {
 }
 
 #[test]
-fn a_dry_run_publish_uploads_the_package_with_the_token() {
+fn a_preview_uploads_the_package_with_the_token() {
     let me = r#"{"account":"ci@contoso.com","namespace":"data-team","namespaces":["data-team"],"admin":false}"#;
     let dry_run = r#"{"version":"1.0.0","files":[{"path":"skills/hello-world/SKILL.md","status":"added"}],"warnings":[]}"#;
     let mock = Mock::start(vec![
@@ -487,7 +487,7 @@ fn a_dry_run_publish_uploads_the_package_with_the_token() {
         .command(&[
             "publish",
             hello.to_str().expect("path"),
-            "--dry-run",
+            "--preview",
             "--tags",
             "demo,greeting",
             "--json",
@@ -524,6 +524,7 @@ fn publish_repo_sends_ci_provenance_and_fails_with_exit_8_when_a_package_fails()
             examples.to_str().expect("path"),
             "--namespace",
             "data-team",
+            // The old name of --preview, which pipelines and older skill copies still pass.
             "--dry-run",
         ])
         .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url)
@@ -605,6 +606,46 @@ fn validate_passes_the_example_and_fails_a_secret_with_exit_8() {
         secrets.as_array().is_some_and(|list| !list.is_empty()),
         "{bad:?}"
     );
+}
+
+/// The pull request check has to refuse what the publish on `main` would refuse.
+#[test]
+fn a_repository_listing_is_held_to_the_shared_rules() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.path().join("team");
+    let skill = repo.join("skills").join("query");
+    std::fs::create_dir_all(&skill).expect("skill");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: query\ndescription: Query the warehouse.\n---\n\nRun it.\n",
+    )
+    .expect("skill md");
+    let repo = repo.to_str().expect("path");
+    let without = run(&mut sandbox.command(&["validate", "--repo", repo, "--json"]));
+    assert_eq!(without.code, 0, "{without:?}");
+
+    std::fs::write(
+        skill.join("discovery.yaml"),
+        "version: 1\nsummary: Query the warehouse.\ncategory: data\ncapabilities: [query-data]\nsystems: []\naudience:\n  roles: [analyst]\nbehavior:\n  sideEffects: [read]\n",
+    )
+    .expect("listing");
+    let incomplete = run(&mut sandbox.command(&["validate", "--repo", repo, "--json"]));
+    let envelope = assert_error(&incomplete, "validation", 8);
+    assert!(
+        envelope["error"]["details"]["packages"][0]["errors"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("system")),
+        "{incomplete:?}"
+    );
+    let personal = run(&mut sandbox.command(&[
+        "validate",
+        "--repo",
+        repo,
+        "--audience",
+        "personal",
+        "--json",
+    ]));
+    assert_eq!(personal.code, 0, "{personal:?}");
 }
 
 #[test]
@@ -1305,23 +1346,37 @@ fn local_authoring_commands_never_send_http_and_produce_actionable_validation_er
     assert_eq!(schema.code, 0, "{schema:?}");
     assert_eq!(schema.json()["data"]["schemaVersion"], 1);
 
-    // 3. validate --audience shared passes on scaffolded skill, and --fields projects nested fields with unknown-field stderr warning.
+    // 3. The starter leaves the required fields empty, so it never validates untouched.
+    let validate = |extra: &[&str]| {
+        let path = skill_dir.display().to_string();
+        let mut args = vec!["validate", &path, "--namespace", "operations", "--json"];
+        args.extend_from_slice(extra);
+        run(sandbox
+            .command(&args)
+            .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url))
+    };
+    assert_error(&validate(&[]), "validation", 8);
+    assert_error(&validate(&["--audience", "shared"]), "validation", 8);
+
+    // Filled in without the fields that nothing requires, it passes for a team, and --fields
+    // projects nested fields with a warning on stderr for an unknown one.
+    let listing = |systems: &str| {
+        format!("version: 1\nsummary: Trace overnight batch failures.\ncategory: operations\ncapabilities: [diagnose-job]\n{systems}audience:\n  roles: [engineer]\nbehavior:\n  sideEffects: [read]\n")
+    };
+    std::fs::write(
+        skill_dir.join("discovery.yaml"),
+        listing("systems: [batch]\n"),
+    )
+    .unwrap();
     let report_path = sandbox.path().join("validation-report.json");
-    let valid = run(sandbox
-        .command(&[
-            "validate",
-            &skill_dir.display().to_string(),
-            "--namespace",
-            "operations",
-            "--audience",
-            "shared",
-            "--output",
-            &report_path.display().to_string(),
-            "--fields",
-            "valid,packages.packageId,packages.valid,bogusField",
-            "--json",
-        ])
-        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
+    let valid = validate(&[
+        "--audience",
+        "shared",
+        "--output",
+        &report_path.display().to_string(),
+        "--fields",
+        "valid,packages.packageId,packages.valid,bogusField",
+    ]);
     assert_eq!(valid.code, 0, "{valid:?}");
     assert_eq!(valid.json()["data"]["valid"], true);
     assert_eq!(
@@ -1334,50 +1389,27 @@ fn local_authoring_commands_never_send_http_and_produce_actionable_validation_er
     );
     assert!(report_path.is_file(), "expected --output report file");
 
-    // 4. discovery test runs offline on the scaffolded skill.
-    let disc = run(sandbox
-        .command(&[
-            "discovery",
-            "test",
-            &skill_dir.display().to_string(),
-            "--namespace",
-            "operations",
-            "--json",
-        ])
-        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
-    assert_eq!(disc.code, 0, "{disc:?}");
-    assert_eq!(disc.json()["data"]["mode"], "offline");
-
-    // 5. Removing one negativeExample triggers structured exit-8 validation error matching publishing-plan.md.
-    std::fs::write(
-        skill_dir.join("discovery.yaml"),
-        "version: 1\nsummary: Trace overnight batch failures.\ncategory: operations\ncapabilities:\n  - diagnose-job\nsystems:\n  - batch\naudience:\n  roles:\n    - engineer\ndiscovery:\n  examples:\n    - Why did overnight fail?\n    - Check batch status\n    - Locate failed job owner\n  negativeExamples:\n    - Restart the batch job\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n",
-    )
-    .unwrap();
-    let missing_neg = run(sandbox
-        .command(&[
-            "validate",
-            &skill_dir.display().to_string(),
-            "--namespace",
-            "operations",
-            "--audience",
-            "shared",
-            "--json",
-        ])
-        .env("AGENT_PLUGINS_MARKETPLACE_URL", &mock.url));
-    let env = assert_error(&missing_neg, "validation", 8);
-    assert_eq!(
-        env["error"]["details"]["field"],
-        "discovery.negativeExamples"
-    );
-    assert_eq!(env["error"]["details"]["required"], 2);
-    assert_eq!(env["error"]["details"]["found"], 1);
+    // 4. A missing required field names itself and how to check again.
+    std::fs::write(skill_dir.join("discovery.yaml"), listing("")).unwrap();
+    let env = assert_error(&validate(&["--audience", "shared"]), "validation", 8);
+    assert_eq!(env["error"]["details"]["field"], "systems");
     assert!(env["error"]["hint"]
         .as_str()
         .unwrap_or_default()
         .contains("validate"));
 
-    // 6. publish without --dry-run or --yes fails fast with exit 2 BEFORE sending any HTTP request!
+    // 5. A listing the marketplace cannot read fails for every audience, named or not.
+    for broken in [
+        "version: 1\nsummary: [unclosed\n",
+        "version: 9\nsummary: From the future.\n",
+        "summary: No version.\n",
+        "version: 1\ndiscovery:\n  examples: [Check the batch]\n  negativeExamples: [Check the batch]\nbehavior:\n  sideEffects: [read]\n",
+    ] {
+        std::fs::write(skill_dir.join("discovery.yaml"), broken).unwrap();
+        assert_error(&validate(&[]), "validation", 8);
+    }
+
+    // 6. publish without --preview or --yes fails fast with exit 2 BEFORE sending any HTTP request!
     let unconfirmed = run(sandbox
         .command(&[
             "publish",
@@ -1402,18 +1434,23 @@ fn publish_repo_stages_narrow_archive_handles_plan_status_and_accurate_partial_f
     let sandbox = Sandbox::new();
     let repo_dir = sandbox.path().join("team-repo");
 
-    // Scaffold full repo layout (including AGENTS.md, azure-pipelines.yml, evals/example.yaml).
-    let init = run(&mut sandbox.command(&[
-        "author",
-        "init",
-        "--kind",
-        "repo",
-        "--namespace",
-        "operations",
-        &repo_dir.display().to_string(),
-        "--json",
-    ]));
-    assert_eq!(init.code, 0, "{init:?}");
+    for (path, content) in [
+        ("AGENTS.md", "# Team plugins\n"),
+        ("azure-pipelines.yml", "trigger: none\n"),
+        ("evals/example.yaml", "cases: []\n"),
+        (
+            "plugins/skills/example/SKILL.md",
+            "---\nname: example\ndescription: Check the overnight batch.\n---\n\nBody\n",
+        ),
+        (
+            "plugins/mcp/warehouse.json",
+            r#"{"mcpServers":{"warehouse":{"type":"streamable-http","url":"https://mcp.contoso.internal/warehouse"}}}"#,
+        ),
+    ] {
+        let path = repo_dir.join(path);
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        std::fs::write(path, content).expect("file");
+    }
     let plugins_dir = repo_dir.join("plugins");
 
     let plan_id = "11111111-2222-3333-4444-555555555555";
@@ -1521,7 +1558,7 @@ fn publish_repo_stages_narrow_archive_handles_plan_status_and_accurate_partial_f
 }
 
 #[test]
-fn setup_ships_bundled_cli_and_publish_skills_and_migrates_legacy_publish_skill() {
+fn setup_ships_bundled_skills_and_keeps_edited_ones() {
     let sandbox = Sandbox::new();
     let res =
         run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
@@ -1546,37 +1583,16 @@ fn setup_ships_bundled_cli_and_publish_skills_and_migrates_legacy_publish_skill(
     assert!(publish_content.contains("name: publish"));
     assert!(publish_content.contains("disable-model-invocation: true"));
     assert!(!publish_content.contains("agent-plugins withdraw"));
-    assert!(!publish_content.contains("agent-plugins deprecate"));
 
-    // Simulate an unmodified legacy official-publish/SKILL.md matching the stored digest
-    // plus a user-edited agent-plugins/SKILL.md.
-    let legacy_publish = skills_root.join("official-publish/SKILL.md");
-    std::fs::create_dir_all(legacy_publish.parent().unwrap()).unwrap();
-    std::fs::write(&legacy_publish, &publish_content).unwrap();
     std::fs::write(&cli_skill, "# user customized cli skill\n").unwrap();
 
     let rerun =
         run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
     assert_eq!(rerun.code, 0, "{rerun:?}");
-    assert!(
-        !legacy_publish.exists(),
-        "unmodified legacy official-publish should be migrated away"
-    );
     assert_eq!(
         std::fs::read_to_string(&cli_skill).unwrap(),
         "# user customized cli skill\n",
         "user-edited bundled skill must be preserved"
-    );
-
-    // A user-edited legacy official-publish/SKILL.md is never deleted.
-    std::fs::create_dir_all(legacy_publish.parent().unwrap()).unwrap();
-    std::fs::write(&legacy_publish, "# user customized legacy publish\n").unwrap();
-    let rerun2 =
-        run(&mut sandbox.command(&["setup", "--non-interactive", "--apps", "cursor", "--json"]));
-    assert_eq!(rerun2.code, 0, "{rerun2:?}");
-    assert_eq!(
-        std::fs::read_to_string(&legacy_publish).unwrap(),
-        "# user customized legacy publish\n"
     );
 }
 

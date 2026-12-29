@@ -3,7 +3,6 @@
 mod author;
 mod author_tools;
 mod discover;
-mod discovery;
 mod effects;
 mod handle_link;
 mod install;
@@ -46,7 +45,6 @@ pub fn dispatch(command: Command, session: &Session) -> Result<Report, CliError>
         Command::Config(args) => install::config(args.command, session),
         Command::Mcp(args) => mcp::mcp(args.command, session),
         Command::Author(args) => author_tools::dispatch(args.command, session),
-        Command::Discovery(args) => discovery::dispatch(args.command, session),
         Command::Validate(args) => author::validate(&args, session),
         Command::Publish(args) => author::publish(&args, session),
         Command::PublishRepo(args) => author::publish_repo(&args, session),

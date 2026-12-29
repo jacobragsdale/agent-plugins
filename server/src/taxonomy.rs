@@ -1,8 +1,4 @@
 //! Curated system taxonomy directory and per-user discovery preferences.
-//!
-//! Raw AD/Entra group IDs in `TaxonomySystems.ApprovedGroups` are kept strictly
-//! server-side (admin view only) and never exposed on `/api/v2/taxonomy`, in
-//! packages, prompts, or CI reports.
 
 use agent_plugins_package::listing::{is_slug, TaxonomySnapshot, TaxonomySystem};
 use axum::extract::{Path, State};
@@ -47,7 +43,6 @@ struct SystemRow {
     display_name: String,
     aliases: Vec<String>,
     owning_team: Option<String>,
-    approved_groups: Vec<String>,
     updated_by: String,
     updated_at: DateTime<Utc>,
 }
@@ -63,7 +58,7 @@ async fn load_taxonomy_rows(db: &PgPool) -> Result<(MetaRow, Vec<SystemRow>)> {
     .await?;
     let systems: Vec<SystemRow> = sqlx::query_as(
         r#"SELECT "Id" AS id, "DisplayName" AS display_name, "Aliases" AS aliases,
-                  "OwningTeam" AS owning_team, "ApprovedGroups" AS approved_groups,
+                  "OwningTeam" AS owning_team,
                   "UpdatedBy" AS updated_by, "UpdatedAt" AS updated_at
            FROM "TaxonomySystems"
            ORDER BY "Id""#,
@@ -73,7 +68,7 @@ async fn load_taxonomy_rows(db: &PgPool) -> Result<(MetaRow, Vec<SystemRow>)> {
     Ok((meta, systems))
 }
 
-/// Loads the public (group-free) taxonomy snapshot for validation and CLI export.
+/// Loads the taxonomy for validation and for `agent-plugins author taxonomy`.
 pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
     let (meta, systems) = load_taxonomy_rows(db).await?;
     Ok(TaxonomySnapshot {
@@ -93,7 +88,7 @@ pub async fn load_snapshot(db: &PgPool) -> Result<TaxonomySnapshot> {
     })
 }
 
-/// `GET /api/v2/taxonomy` — public curated taxonomy without AD group IDs.
+/// `GET /api/v2/taxonomy` — the curated taxonomy.
 async fn get_taxonomy(State(state): State<AppState>) -> Result<Json<TaxonomySnapshot>> {
     Ok(Json(load_snapshot(&state.db).await?))
 }
@@ -105,7 +100,6 @@ struct AdminTaxonomySystem {
     name: String,
     aliases: Vec<String>,
     owning_team: Option<String>,
-    approved_groups: Vec<String>,
     updated_by: String,
     updated_at: DateTime<Utc>,
 }
@@ -120,7 +114,7 @@ struct AdminTaxonomyView {
     systems: Vec<AdminTaxonomySystem>,
 }
 
-/// `GET /api/v2/admin/taxonomy` — admin-only full directory including approved AD/Entra groups.
+/// `GET /api/v2/admin/taxonomy` — the same directory with who changed each system last.
 async fn get_admin_taxonomy(
     State(state): State<AppState>,
     Extension(user): Extension<Identity>,
@@ -141,7 +135,6 @@ async fn get_admin_taxonomy(
                 name: row.display_name,
                 aliases: row.aliases,
                 owning_team: row.owning_team,
-                approved_groups: row.approved_groups,
                 updated_by: row.updated_by,
                 updated_at: row.updated_at,
             })
@@ -155,7 +148,6 @@ struct UpsertSystemRequest {
     name: String,
     aliases: Vec<String>,
     owning_team: Option<String>,
-    approved_groups: Vec<String>,
 }
 
 /// `PUT /api/v2/admin/taxonomy/systems/{id}`
@@ -181,7 +173,6 @@ async fn upsert_system(
         ));
     }
     let aliases = clean_terms(&req.aliases);
-    let groups = clean_terms(&req.approved_groups);
     let owning = req
         .owning_team
         .as_deref()
@@ -191,13 +182,12 @@ async fn upsert_system(
 
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        r#"INSERT INTO "TaxonomySystems" ("Id", "DisplayName", "Aliases", "OwningTeam", "ApprovedGroups", "UpdatedBy", "UpdatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, now())
+        r#"INSERT INTO "TaxonomySystems" ("Id", "DisplayName", "Aliases", "OwningTeam", "UpdatedBy", "UpdatedAt")
+           VALUES ($1, $2, $3, $4, $5, now())
            ON CONFLICT ("Id") DO UPDATE SET
                "DisplayName" = EXCLUDED."DisplayName",
                "Aliases" = EXCLUDED."Aliases",
                "OwningTeam" = EXCLUDED."OwningTeam",
-               "ApprovedGroups" = EXCLUDED."ApprovedGroups",
                "UpdatedBy" = EXCLUDED."UpdatedBy",
                "UpdatedAt" = now()"#,
     )
@@ -205,7 +195,6 @@ async fn upsert_system(
     .bind(name)
     .bind(&aliases)
     .bind(&owning)
-    .bind(&groups)
     .bind(&user.account)
     .execute(&mut *tx)
     .await?;

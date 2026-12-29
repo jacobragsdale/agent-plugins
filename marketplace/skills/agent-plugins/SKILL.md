@@ -1,6 +1,6 @@
 ---
 name: agent-plugins
-description: Find skills, MCP servers, and bundles in the company marketplace, check what is installed, manage MCP server settings, and troubleshoot agent-plugins setup or connectivity. Use when the user asks to find or install a plugin, check installed plugins, set MCP variables, or debug connection issues.
+description: Find skills, MCP servers, and bundles in the company marketplace, and manage the ones installed on this computer. Use when the user asks to find or install a plugin or skill, check what is installed or out of date, make an installed skill run on its own or only when named, fix an MCP server that is unauthorized or missing its token, or debug agent-plugins.
 ---
 
 # Agent Plugins CLI
@@ -39,6 +39,8 @@ agent-plugins show <ns>/<id> --json
   can open it and click **Install**.
 
 ## Check installed plugins and local settings
+
+Never edit an installed skill's files: the next sync restores them. Use the commands below.
 
 ```sh
 agent-plugins list --json
@@ -99,4 +101,4 @@ agent-plugins whoami --json
 
 Use the explicit `/publish` skill or run `agent-plugins --help` for the task
 index (`validate`, `author init`, `author schema`, `author taxonomy`,
-`discovery test`, `publish`, `publish-repo`, `publish-status`).
+`publish`, `publish-repo`, `publish-status`).

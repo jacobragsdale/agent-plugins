@@ -488,7 +488,8 @@ function DirectPublish({
                     Additional security groups (comma-separated)
                     {ns === me.namespace && (
                       <span className="block text-muted-foreground">
-                        Sharing a personal plugin requires a complete discovery.yaml listing.
+                        Sharing a personal plugin requires a discovery.yaml listing with its
+                        summary, category, capabilities, systems, roles and side effects.
                       </span>
                     )}
                     <Input

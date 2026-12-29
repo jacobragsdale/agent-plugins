@@ -13,7 +13,7 @@ servers, and team repositories. Two explicit publishing commands exist:
 - `agent-plugins publish-repo` reconciles a Git source with a team namespace (usually run by CI on `main`).
 
 Never silently transfer control between direct publishing and Git publishing,
-and never upload a draft without the user's permission.
+and never upload when the user only asked for a draft.
 
 ## Find the command
 
@@ -44,7 +44,7 @@ agent-plugins search "<topic>" --json
 
 Draft or update the files locally without contacting the marketplace:
 
-- Use `agent-plugins author init --kind skill <path> --json` (or `--kind mcp` / `--kind repo`) to create missing starter files without overwriting existing work.
+- Use `agent-plugins author init --kind skill <path> --json` (or `--kind mcp`) to create missing starter files without overwriting existing work, then fill in the empty fields.
 - Read the offline schema (`agent-plugins author schema --json`) and approved systems/categories (`agent-plugins author taxonomy --json`).
 - Keep portable instructions in `SKILL.md`, MCP connection settings in `<name>.json`, and discovery/review metadata in `discovery.yaml` (or `<name>.discovery.yaml`).
 - Remove transcripts, personal data, credentials, machine paths, and one-off workarounds. Reference secrets with `${ENV_VAR}` only.
@@ -52,26 +52,22 @@ Draft or update the files locally without contacting the marketplace:
 
 ### 3. Check locally (offline)
 
-Validate and run local discovery fixtures before uploading anything:
-
 ```sh
 agent-plugins validate <path> --namespace <ns> --audience shared --json
-agent-plugins discovery test <path> --json
 ```
 
 - Use `--audience personal` only when the package will be private under the user's personal namespace ("just me").
-- Inspect `stagedFiles`, `installedFiles`, `rolledUpSideEffects`, `contradictions`, `warnings`, and `proposedFixes`.
-- Fix every validation error or secret finding locally. Never bypass the secret scan.
-- Optional: with the user's permission, run `agent-plugins discovery test <path> --live --json` to compare the draft in memory against their visible catalog (never publishes or logs draft prompts).
+- Fix every error it lists. Never bypass the secret scan.
+- `capabilities` and `systems` are free-form IDs: when no approved one fits, write your own, such as `postgres`.
 - If the user only asked for a draft, stop here and keep everything local.
 
 ### 4. Preview and approve
 
-**`--dry-run` uploads files** to check server state without publishing. Obtain
-permission to send the candidate to the marketplace first, then run:
+`--preview` uploads the files and returns a plan, without publishing. A request to
+publish covers this upload; a request for a draft does not.
 
 ```sh
-agent-plugins publish <path> --namespace <ns> --visibility private --dry-run --json
+agent-plugins publish <path> --namespace <ns> --visibility private --preview --json
 ```
 
 Show the user:
@@ -80,18 +76,20 @@ Show the user:
 - File diff (`files`), `sideEffects`, `contradictions`, review state (`approval`), and who controls the next edit (`nextEditControl`)
 - The bound `planId` and `expiresAt`
 
-Stop if the requested audience cannot be represented.
+**Then stop and wait for the user's answer, even when they already asked you to
+publish.** Stop for good if the requested audience cannot be represented.
 
 ### 5. Release and report
 
-Only after the user explicitly approves that preview, apply with `--if-plan`:
+Only in a later turn, after the user has seen that preview and approved it, apply
+with `--if-plan`:
 
 ```sh
 agent-plugins publish <path> --namespace <ns> --visibility private --if-plan <PLAN_ID> --yes --json
 ```
 
 - Report the marketplace URL (`url`), `version`, `listingRevision`, `metadataOnly`, effective visibility, and whether an admin still has to approve its MCP servers (`approval` is `pending`).
-- If the plan drifted or expired (exit 6), run `--dry-run --json` again for a fresh `planId` and re-confirm.
+- If the plan drifted or expired (exit 6), run `--preview --json` again for a fresh `planId` and re-confirm.
 - If the request times out, check the recorded outcome before retrying:
 
 ```sh
@@ -100,21 +98,37 @@ agent-plugins publish-status <PLAN_ID> --json
 
 ## Git repositories and CI
 
-For a team repository, scaffold with `agent-plugins author init --kind repo <dir> --namespace <ns> --json`, check locally with:
+A team repository keeps its packages in one folder, and a pipeline publishes them:
 
-```sh
-agent-plugins validate --repo <dir> --namespace <ns> --audience shared --json
+```text
+azure-pipelines.yml                  from <marketplaceUrl>/ci/azure-pipelines.yml
+plugins/skills/<name>/SKILL.md       and discovery.yaml beside it
+plugins/mcp/<name>.json
 ```
 
-Show the local diff before creating a remote or opening a pull request. Let the
-protected `main` branch pipeline run `publish-repo --dry-run` and
-`publish-repo --if-plan <PLAN_ID>`. Never publish a second copy from the desktop.
+Move skills that are already in the repository into that folder; don't leave a
+second copy. Take `marketplaceUrl` from `agent-plugins whoami --json`, download the
+pipeline from there instead of writing one, and change the values it marks `PORT:`.
+Then check every package:
+
+```sh
+agent-plugins validate --repo <dir>/plugins --namespace <ns> --json
+```
+
+- Tell the user what a team owner does next in the portal: register the repository
+  under the team's CI bindings, and store its token as the pipeline secret
+  `AGENT_PLUGINS_TOKEN`.
+- To hand an existing package over to the repository, an owner uses **Move to Git**
+  on its page.
+- Show the local diff before creating a remote or opening a pull request. The
+  pipeline on the protected `main` branch previews and publishes; never publish a
+  second copy from the desktop.
 
 ## Portal actions (lifecycle and access)
 
-Manage package visibility/sharing, version withdrawal (yank), deprecation, Git
-adoption, Detach from Git, and team CI repository bindings in the marketplace
-web portal (`agent-plugins show <ns>/<id> --json` prints the package URL).
+Sharing, withdrawing a version, moving a package to Git or detaching it, and a
+team's CI repository bindings are in the marketplace web portal
+(`agent-plugins show <ns>/<id> --json` prints the package URL).
 
 ## Rules
 

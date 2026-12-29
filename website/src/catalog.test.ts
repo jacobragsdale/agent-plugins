@@ -90,7 +90,6 @@ describe("plugin discovery", () => {
       search: { q: "jira" },
       found: {
         query: "jira",
-        mode: "explicit",
         total: 1,
         countsByKind: { all: 1, mcp: 1, skill: 0 },
         results: [{ package: tool, reason: "name", score: 1 }],
@@ -150,7 +149,6 @@ describe("plugin discovery", () => {
     const serverData = await loadSearchPages(
       async (offset) => ({
         query: "warehouse",
-        mode: "explicit",
         total: 2,
         countsByKind: { all: 2, skill: 1, mcp: 1 },
         results: hits.slice(offset, offset + 1),
@@ -175,7 +173,6 @@ describe("plugin discovery", () => {
     expect(pending.results).toEqual([]);
     const found = {
       query: "warehouse",
-      mode: "explicit",
       total: 2,
       results: [tool, skill].map((pkg) => ({ package: pkg, score: 1, reason: "Match" })),
     };

@@ -400,8 +400,7 @@ pub(super) fn refresh(paths: &SystemPaths, exe: &std::path::Path) -> Result<(), 
 
 /// Ships the model-invocable `agent-plugins` CLI guide and the explicit-use
 /// `/publish` skill (`disable-model-invocation: true`) during standard setup
-/// for every selected skill-capable app, migrating unmodified legacy
-/// `official-publish` copies without overwriting local edits.
+/// for every selected skill-capable app, without overwriting local edits.
 fn install_bundled_skills(paths: &SystemPaths, selected: &[TargetId]) -> Result<(), String> {
     let roots: std::collections::BTreeSet<PathBuf> = selected
         .iter()
@@ -409,25 +408,6 @@ fn install_bundled_skills(paths: &SystemPaths, selected: &[TargetId]) -> Result<
         .collect();
     if roots.is_empty() {
         return Ok(());
-    }
-    let prev_publish_digest: Option<String> = kv_get(paths, BUNDLED_PUBLISH_SKILL_KV)?;
-    if let Some(prev) = prev_publish_digest.as_deref() {
-        for base in [".agents", ".claude"] {
-            let legacy_dir = paths
-                .home
-                .join(base)
-                .join("skills")
-                .join("official-publish");
-            let legacy_file = legacy_dir.join("SKILL.md");
-            if legacy_file.is_file()
-                && std::fs::read(&legacy_file)
-                    .ok()
-                    .is_some_and(|b| agent_plugins_core::ledger::bytes_digest(&b) == prev)
-            {
-                let _ = fs_retry::remove_file(&legacy_file);
-                let _ = std::fs::remove_dir(&legacy_dir);
-            }
-        }
     }
     for (folder, content, kv_key) in [
         ("agent-plugins", BUNDLED_CLI_SKILL_MD, BUNDLED_CLI_SKILL_KV),

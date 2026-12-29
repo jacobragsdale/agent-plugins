@@ -67,7 +67,7 @@ fn safe_recovery_hint(args: &[std::ffi::OsString]) -> String {
         let candidate = std::path::Path::new(first);
         if candidate.exists() {
             return format!(
-                "Check this folder locally first: `agent-plugins validate {first} --audience shared --json`."
+                "Check this folder locally first: `agent-plugins validate {first} --json`."
             );
         }
         return format!(
@@ -76,7 +76,7 @@ fn safe_recovery_hint(args: &[std::ffi::OsString]) -> String {
     }
     match first {
         "check" | "lint" | "inspect" => {
-            "Run `agent-plugins validate <path> --audience shared --json` for offline validation."
+            "Run `agent-plugins validate <path> --json` for offline validation."
                 .to_string()
         }
         "init" | "scaffold" | "new" => {
@@ -91,12 +91,12 @@ fn safe_recovery_hint(args: &[std::ffi::OsString]) -> String {
             "Run `agent-plugins publish-status <plan-id> --json` to inspect a publish plan."
                 .to_string()
         }
-        "withdraw" | "deprecate" | "share" | "detach" => {
-            "Manage package access, deprecation, version withdrawal, and Git detachment in the marketplace web portal (`agent-plugins show <ns>/<id> --json` prints its URL)."
+        "withdraw" | "share" | "detach" => {
+            "Manage package access, version withdrawal, and Git detachment in the marketplace web portal (`agent-plugins show <ns>/<id> --json` prints its URL)."
                 .to_string()
         }
         "publish" | "publish-repo" => {
-            "Run `agent-plugins validate <path> --audience shared --json` offline first, then `agent-plugins <command> --help`."
+            "Run `agent-plugins validate <path> --json` offline first, then `agent-plugins <command> --help`."
                 .to_string()
         }
         _ => "Run `agent-plugins --help` for the task index, or `agent-plugins validate <path> --json` / `agent-plugins search <query> --json`."

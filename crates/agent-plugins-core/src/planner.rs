@@ -232,7 +232,7 @@ pub fn preflight_installed_conflicts(
     item: &CatalogItem,
     plan: &OperationPlan,
 ) -> Result<(), String> {
-    // One sentence: the window shows the first sentence and folds the rest away.
+    // One sentence, so a short message area can show all of it.
     let incompatible = |installed: &str| {
         format!(
             "{} can't be installed while {installed} is installed; uninstall {installed} first.",

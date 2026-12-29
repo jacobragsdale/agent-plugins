@@ -75,8 +75,6 @@ pub enum Command {
 
     /// Authoring helpers: scaffold starter files, read the offline schema, and inspect taxonomy.
     Author(AuthorArgs),
-    /// Test how a draft listing matches example prompts offline or against your visible catalog.
-    Discovery(DiscoveryArgs),
     /// Check a package (or with --repo, a repository) offline the way the marketplace will.
     #[command(after_help = cli_meta::HELP_VALIDATE)]
     Validate(ValidateArgs),
@@ -119,7 +117,7 @@ pub enum SearchKind {
 
 #[derive(Debug, Args)]
 pub struct SearchArgs {
-    /// Words that must all appear in the id, name, description, tags, or publisher.
+    /// Words to look for in the id, name, description, tags, or publisher.
     pub query: Vec<String>,
     #[arg(long, value_enum)]
     pub kind: Option<SearchKind>,
@@ -177,7 +175,7 @@ pub struct InstallArgs {
     /// Install from the catalog saved at the last sync instead of syncing first.
     #[arg(long)]
     pub no_sync: bool,
-    /// Allow the MCP servers in it (remote URLs or programs run on this computer).
+    /// Allow the MCP servers in it (remote URLs).
     #[arg(long)]
     pub approve_mcp: bool,
     /// Back up and replace files or settings Agent Plugins didn't install.
@@ -332,12 +330,11 @@ pub struct AuthorArgs {
 pub enum ScaffoldKind {
     Skill,
     Mcp,
-    Repo,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum AuthorCommand {
-    /// Write missing starter files for a skill, MCP server, or team repository.
+    /// Write missing starter files for a skill or MCP server.
     #[command(after_help = cli_meta::HELP_AUTHOR_INIT)]
     Init(AuthorInitArgs),
     /// Return the versioned discovery.yaml schema, audience floors, allowed values, and examples offline.
@@ -345,61 +342,16 @@ pub enum AuthorCommand {
     Schema,
     /// Read approved system IDs, aliases, categories, capabilities, and roles with a revision.
     #[command(after_help = cli_meta::HELP_AUTHOR_TAXONOMY)]
-    Taxonomy(AuthorTaxonomyArgs),
+    Taxonomy,
 }
 
 #[derive(Debug, Args)]
 pub struct AuthorInitArgs {
-    /// What to scaffold: skill, mcp, or repo.
+    /// What to scaffold: skill or mcp.
     #[arg(long, value_enum)]
     pub kind: ScaffoldKind,
     /// Target directory (or MCP JSON file path for --kind mcp).
     pub path: PathBuf,
-    /// Team namespace placeholder when scaffolding a repo.
-    #[arg(long, value_name = "NS")]
-    pub namespace: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub struct AuthorTaxonomyArgs {
-    /// Read taxonomy from a local exported JSON snapshot instead of calling the marketplace.
-    #[arg(long, value_name = "FILE")]
-    pub snapshot: Option<PathBuf>,
-    /// Export the fetched taxonomy snapshot to a JSON file for offline CI.
-    #[arg(long, value_name = "FILE")]
-    pub export: Option<PathBuf>,
-}
-
-#[derive(Debug, Args)]
-pub struct DiscoveryArgs {
-    #[command(subcommand)]
-    pub command: DiscoveryCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum DiscoveryCommand {
-    /// Score local discovery examples and near misses offline, or against your visible catalog with --live.
-    #[command(after_help = cli_meta::HELP_DISCOVERY_TEST)]
-    Test(DiscoveryTestArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct DiscoveryTestArgs {
-    /// Path to a skill folder, MCP document, or source tree.
-    #[arg(default_value = ".")]
-    pub path: PathBuf,
-    /// Optional YAML fixture file containing additional positive/negative/abstain queries.
-    #[arg(long, value_name = "FILE")]
-    pub fixtures: Option<PathBuf>,
-    /// Compare the local candidate in memory against your visible marketplace catalog (never publishes or sends draft prompts to telemetry).
-    #[arg(long)]
-    pub live: bool,
-    /// Namespace used when constructing the local candidate's canonical ID.
-    #[arg(long, value_name = "NS")]
-    pub namespace: Option<String>,
-    /// Package ID when a source tree declares several packages.
-    #[arg(long, value_name = "ID")]
-    pub package_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -440,12 +392,9 @@ pub struct ValidateArgs {
     /// Which package of a source tree that declares several.
     #[arg(long, value_name = "ID")]
     pub package_id: Option<String>,
-    /// Enforce local listing checks for this intended reach (personal, shared, or official).
+    /// Enforce local listing checks for this intended reach (personal, shared, or official). With --repo, listings are checked as shared unless you say otherwise.
     #[arg(long, value_enum)]
     pub audience: Option<AudienceArg>,
-    /// Optional exported taxonomy snapshot JSON to check system IDs and categories offline.
-    #[arg(long, value_name = "FILE")]
-    pub taxonomy: Option<PathBuf>,
     /// Write the full redacted validation report as JSON to FILE while keeping stdout concise.
     #[arg(long, value_name = "FILE")]
     pub output: Option<PathBuf>,
@@ -491,11 +440,11 @@ pub struct PublishArgs {
     pub changelog: Option<String>,
     #[arg(long, value_name = "PATH")]
     pub changelog_file: Option<PathBuf>,
-    /// Upload files to check server state and get a bound planId, without publishing.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Bind this release to a server-issued planId returned by --dry-run.
-    #[arg(long, value_name = "PLAN_ID", conflicts_with = "dry_run")]
+    /// Upload the files, compare them with the marketplace, and return a planId without publishing.
+    #[arg(long, alias = "dry-run")]
+    pub preview: bool,
+    /// Publish exactly what --preview showed, by the planId it returned.
+    #[arg(long, value_name = "PLAN_ID", conflicts_with = "preview")]
     pub if_plan: Option<String>,
     /// Publish without asking.
     #[arg(long, short = 'y')]
@@ -508,11 +457,11 @@ pub struct PublishRepoArgs {
     pub path: PathBuf,
     #[arg(long, value_name = "NS")]
     pub namespace: String,
-    /// Stage narrow component inputs, upload preview, and get a bound planId without publishing.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Bind this release to a server-issued planId returned by --dry-run.
-    #[arg(long, value_name = "PLAN_ID", conflicts_with = "dry_run")]
+    /// Upload the packages, compare them with the marketplace, and return a planId without publishing.
+    #[arg(long, alias = "dry-run")]
+    pub preview: bool,
+    /// Publish exactly what --preview showed, by the planId it returned.
+    #[arg(long, value_name = "PLAN_ID", conflicts_with = "preview")]
     pub if_plan: Option<String>,
     /// Archive packages this repository published before and no longer holds (requires manifest).
     #[arg(long)]
@@ -529,9 +478,6 @@ pub struct PublishRepoArgs {
     /// Source root within the repository (for monorepos with disjoint team bindings).
     #[arg(long, value_name = "PATH")]
     pub source_root: Option<String>,
-    /// CI run URL recorded for provenance (defaults to CI environment variables).
-    #[arg(long, value_name = "URL")]
-    pub run_url: Option<String>,
     /// Write the full redacted repository publish report as JSON to FILE.
     #[arg(long, value_name = "FILE")]
     pub output: Option<PathBuf>,
@@ -539,7 +485,7 @@ pub struct PublishRepoArgs {
 
 #[derive(Debug, Args)]
 pub struct PublishStatusArgs {
-    /// The server-issued planId returned by --dry-run.
+    /// The planId returned by --preview.
     pub plan_id: String,
 }
 

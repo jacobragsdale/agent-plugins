@@ -663,62 +663,40 @@ async fn search_counts_by_kind_pre_limit_and_private_exclusion() {
 
     let _ = call(&app, "GET", "/api/v2/me", &admin, Value::Null).await;
 
-    // Member sees all 3 (1 skill + 2 MCP). Even with kind=mcp and limit=1, countsByKind reflects full set.
-    let member_mcp_limited = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=warehouse&kind=mcp&limit=1",
-        &member,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert_eq!(
-        member_mcp_limited["countsByKind"],
-        json!({ "all": 3, "skill": 1, "mcp": 2 })
-    );
-    assert_eq!(member_mcp_limited["total"], 2);
-    assert_eq!(member_mcp_limited["results"].as_array().unwrap().len(), 1);
-
-    assert_eq!(member_mcp_limited["nextOffset"], 1);
-    let second = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=warehouse&kind=mcp&limit=1&offset=1",
-        &member,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert_eq!(second["countsByKind"], member_mcp_limited["countsByKind"]);
-    assert_eq!(second["total"], 2);
-    assert_eq!(second["results"].as_array().unwrap().len(), 1);
-    assert_ne!(
-        second["results"][0]["package"]["id"],
-        member_mcp_limited["results"][0]["package"]["id"]
-    );
-    assert!(second["nextOffset"].is_null());
-
-    // Member with kind=skill returns 1 skill while countsByKind still shows all=3, skill=1, mcp=2.
-    let member_skill = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=warehouse&kind=skill",
-        &member,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert_eq!(
-        member_skill["countsByKind"],
-        json!({ "all": 3, "skill": 1, "mcp": 2 })
-    );
-    assert_eq!(member_skill["total"], 1);
-    assert_eq!(member_skill["results"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        member_skill["results"][0]["package"]["id"],
-        "official/sql-warehouse-review"
-    );
+    // Member sees all 3 (1 skill + 2 MCP), and every page counts the full set.
+    let mut seen = std::collections::BTreeSet::new();
+    for offset in 0..3 {
+        let page = doc(call(
+            &app,
+            "GET",
+            &format!("/api/v2/search?q=warehouse&limit=1&offset={offset}"),
+            &member,
+            Value::Null,
+        )
+        .await)
+        .await;
+        assert_eq!(
+            page["countsByKind"],
+            json!({ "all": 3, "skill": 1, "mcp": 2 })
+        );
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            page["nextOffset"],
+            if offset < 2 {
+                json!(offset + 1)
+            } else {
+                Value::Null
+            }
+        );
+        seen.insert(
+            page["results"][0]["package"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert_eq!(seen.len(), 3, "{seen:?}");
 
     // Outsider cannot see data-eng/analytics-warehouse-mcp -> excluded from results AND countsByKind!
     let outsider_all = doc(call(
@@ -820,7 +798,7 @@ async fn migration_merges_legacy_windows_vdi_heartbeats_into_windows() {
 }
 
 #[tokio::test]
-async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
+async fn unverified_team_pending_mcp_and_peer_privacy_floor() {
     let Some(h) = TestHarness::setup().await else {
         return;
     };
@@ -966,12 +944,11 @@ async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
     .await
     .unwrap();
 
-    // Check Alice's explicit search sees mallory-team/sql-helper with teamVerified == false,
-    // while mode=nudge NEVER surfaces mallory-team/sql-helper!
+    // Alice's search finds mallory-team/sql-helper and says that nobody verified the team.
     let explicit = doc(call(
         &app,
         "GET",
-        "/api/v2/search?q=sql+migration&mode=explicit",
+        "/api/v2/search?q=sql+migration",
         &alice,
         Value::Null,
     )
@@ -982,27 +959,9 @@ async fn unverified_team_nudge_pending_mcp_and_peer_privacy_floor() {
         .unwrap()
         .iter()
         .find(|r| r["package"]["id"] == "mallory-team/sql-helper")
-        .expect("explicit search includes mallory-team/sql-helper");
+        .expect("search includes mallory-team/sql-helper");
     assert_eq!(mallory_hit["package"]["teamVerified"], false);
     assert_eq!(mallory_hit["package"]["qualityTier"], "team");
-
-    let nudge = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=sql+migration&mode=nudge",
-        &alice,
-        Value::Null,
-    )
-    .await)
-    .await;
-    let nudge_ids: Vec<&str> = nudge["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["package"]["id"].as_str())
-        .collect();
-    assert!(!nudge_ids.contains(&"mallory-team/sql-helper"));
-    assert!(nudge_ids.contains(&"official/sql-review"));
 
     // Pending MCP version must NOT leak in outsider's search.
     let outsider_search = doc(call(
@@ -1349,7 +1308,7 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     .await;
     assert_eq!(publish_finops.status(), 201);
 
-    // Directory-linked team has directoryLinked=true, teamVerified=false -> excluded from nudge!
+    // A team linked to a directory group is still unverified until an admin verifies it.
     let cat = doc(call(&app, "GET", "/api/v2/catalog", &alice, Value::Null).await).await;
     let entry = cat["packages"]
         .as_array()
@@ -1360,25 +1319,6 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     assert_eq!(entry["directoryLinked"], true);
     assert_eq!(entry["teamVerified"], false);
 
-    let nudge_before = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=cloud+cost+audit&mode=nudge",
-        &alice,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert!(
-        !nudge_before["results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["package"]["id"] == "finops/cost-audit"),
-        "directory-linked-only team must NOT be nudged before admin verification: {nudge_before}"
-    );
-
-    // Admin verifies finops -> teamVerified=true -> now eligible for nudge!
     let verify = call(
         &app,
         "PUT",
@@ -1389,23 +1329,12 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     .await;
     assert_eq!(verify.status(), 204);
 
-    let nudge_after = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=cloud+cost+audit&mode=nudge",
-        &alice,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert!(
-        nudge_after["results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["package"]["id"] == "finops/cost-audit"),
-        "admin-verified team should appear in nudge: {nudge_after}"
-    );
+    let cat = doc(call(&app, "GET", "/api/v2/catalog", &alice, Value::Null).await).await;
+    assert!(cat["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "finops/cost-audit" && p["teamVerified"] == true));
 
     // 2. User decline preference hides finops/cost-audit from search even after new version!
     let decline = call(
@@ -1421,7 +1350,7 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     let search_declined = doc(call(
         &app,
         "GET",
-        "/api/v2/search?q=cloud+cost+audit&mode=explicit",
+        "/api/v2/search?q=cloud+cost+audit",
         &alice,
         Value::Null,
     )
@@ -1449,7 +1378,7 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     let search_restored = doc(call(
         &app,
         "GET",
-        "/api/v2/search?q=cloud+cost+audit&mode=explicit",
+        "/api/v2/search?q=cloud+cost+audit",
         &alice,
         Value::Null,
     )
@@ -1461,7 +1390,9 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
         .iter()
         .any(|r| r["package"]["id"] == "finops/cost-audit"));
 
-    // 3. Taxonomy: admin stores approvedGroups server-side; public /api/v2/taxonomy omits them.
+    // 3. Taxonomy: starts without sample systems, and shows what an admin adds.
+    let empty_tax = doc(call(&app, "GET", "/api/v2/taxonomy", &alice, Value::Null).await).await;
+    assert_eq!(empty_tax["systems"], json!([]));
     let put_tax = call(
         &app,
         "PUT",
@@ -1470,26 +1401,14 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
         json!({
             "name": "SAP Finance",
             "aliases": ["sap-fi"],
-            "owningTeam": "finops",
-            "approvedGroups": ["CN=GRP-FIN-SECRET,DC=contoso,DC=internal"]
+            "owningTeam": "finops"
         }),
     )
     .await;
     assert_eq!(put_tax.status(), 200);
 
     let public_tax = doc(call(&app, "GET", "/api/v2/taxonomy", &alice, Value::Null).await).await;
-    let public_str = serde_json::to_string(&public_tax).unwrap();
-    assert!(public_str.contains("sap-finance"));
-    assert!(
-        !public_str.contains("GRP-FIN-SECRET"),
-        "public taxonomy must never expose raw AD group IDs: {public_str}"
-    );
-
-    let admin_tax =
-        doc(call(&app, "GET", "/api/v2/admin/taxonomy", &admin, Value::Null).await).await;
-    assert!(serde_json::to_string(&admin_tax)
-        .unwrap()
-        .contains("GRP-FIN-SECRET"));
+    assert_eq!(public_tax["systems"][0]["id"], "sap-finance");
 
     // 4. Sharing a thin personal package via PUT /api/v2/access returns 422; completing discovery.yaml allows it.
     let thin_personal = make_zip_bytes(&[
@@ -1545,7 +1464,7 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     assert!(
         err_body["errors"]
             .as_array()
-            .is_some_and(|e| e.iter().any(|i| i["field"] == "discovery.examples")),
+            .is_some_and(|e| e.iter().any(|i| i["field"] == "summary")),
         "expected structured missing-field diagnostics: {err_body}"
     );
 
@@ -1780,7 +1699,7 @@ async fn findings_regression_rbac_atomic_groups_declines_mixed_and_bindings() {
     let search_skill = doc(call(
         &app,
         "GET",
-        "/api/v2/search?q=hybrid+ops&kind=skill&mode=explicit",
+        "/api/v2/search?q=hybrid+ops",
         &owner,
         Value::Null,
     )
@@ -1792,20 +1711,6 @@ async fn findings_regression_rbac_atomic_groups_declines_mixed_and_bindings() {
     );
     assert_eq!(
         search_skill["results"][0]["package"]["id"],
-        "alpha/hybrid-ops"
-    );
-
-    let search_mcp = doc(call(
-        &app,
-        "GET",
-        "/api/v2/search?q=hybrid+ops&kind=mcp&mode=explicit",
-        &owner,
-        Value::Null,
-    )
-    .await)
-    .await;
-    assert_eq!(
-        search_mcp["results"][0]["package"]["id"],
         "alpha/hybrid-ops"
     );
 

@@ -11,7 +11,7 @@ use crate::output::{plain, Report, Text};
 use crate::terminal::Session;
 use agent_plugins_core::catalog::read_manifest_catalog;
 use agent_plugins_core::inspection::inspect_with_options;
-use agent_plugins_core::listing::{AudienceFloor, TaxonomySnapshot};
+use agent_plugins_core::listing::{is_listing_path, AudienceFloor};
 use agent_plugins_core::marketplace::{self, ApiError};
 use agent_plugins_core::staging::{
     self, scan_for_secrets, stage_repository_narrow, stage_tree, zip_tree, StageRequest,
@@ -65,17 +65,6 @@ pub(crate) fn validation_namespace(path: &Path, given: Option<&str>) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-fn load_taxonomy_file(path: &Path) -> Result<TaxonomySnapshot, CliError> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| CliError::not_found(format!("{}: {e}", path.display())))?;
-    serde_json::from_str(&raw).map_err(|e| {
-        CliError::validation(format!(
-            "{} is not a valid taxonomy snapshot: {e}",
-            path.display()
-        ))
-    })
-}
-
 fn write_report_file(path: &Path, data: &Value) -> Result<(), CliError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -96,7 +85,6 @@ fn check_package(
     namespace: &str,
     package_id: Option<&str>,
     audience: Option<AudienceArg>,
-    taxonomy: Option<&TaxonomySnapshot>,
 ) -> Result<Value, CliError> {
     let staging = scratch_dir("validate")?;
     let checked = check_staged(
@@ -105,7 +93,6 @@ fn check_package(
         namespace,
         package_id,
         audience,
-        taxonomy,
         &staging,
     );
     let _ = std::fs::remove_dir_all(&staging);
@@ -118,7 +105,6 @@ fn check_staged(
     namespace: &str,
     package_id: Option<&str>,
     audience: Option<AudienceArg>,
-    taxonomy: Option<&TaxonomySnapshot>,
     staging: &Path,
 ) -> Result<Value, CliError> {
     let request = StageRequest {
@@ -148,7 +134,7 @@ fn check_staged(
         .map(AudienceArg::to_floor)
         .unwrap_or(AudienceFloor::Personal);
     // A definition the marketplace refuses, such as a local stdio server, leaves nothing to inspect.
-    let inspected = match inspect_with_options(&staged.root, floor, display_path, taxonomy) {
+    let inspected = match inspect_with_options(&staged.root, floor, display_path, None) {
         Ok(inspected) => inspected,
         Err(message) => return Ok(invalid(message)),
     };
@@ -175,7 +161,7 @@ fn check_staged(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut warnings = inspected["listingWarnings"]
+    let warnings = inspected["listingWarnings"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -184,32 +170,8 @@ fn check_staged(
         .cloned()
         .unwrap_or_default();
 
-    // When --audience was explicitly specified (shared/official), listing errors fail validation.
-    // When omitted, structural/syntax sidecar errors still fail, while backfill hints surface as warnings.
-    if audience.is_some() {
-        for err in &listing_errors {
-            errors.push(err.clone());
-        }
-    } else {
-        for err in &listing_errors {
-            let code = err["code"].as_str().unwrap_or_default();
-            if matches!(
-                code,
-                "invalid_yaml"
-                    | "unknown_key"
-                    | "invalid_version"
-                    | "duplicate_key"
-                    | "conflicting_example"
-                    | "invalid_side_effect"
-                    | "invalid_dependency_id"
-                    | "unknown_server_id"
-            ) {
-                errors.push(err.clone());
-            } else {
-                warnings.push(err.clone());
-            }
-        }
-    }
+    // The marketplace refuses these for every audience, so they always fail validation.
+    errors.extend(listing_errors.iter().cloned());
 
     let secrets = scan_for_secrets(&staged.root)
         .map_err(CliError::internal)?
@@ -337,10 +299,6 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
         .canonicalize()
         .map_err(|error| CliError::not_found(format!("{}: {error}", path.display())))?;
     let namespace = validation_namespace(&root, args.namespace.as_deref());
-    let taxonomy = match &args.taxonomy {
-        Some(tax_path) => Some(load_taxonomy_file(tax_path)?),
-        None => None,
-    };
 
     let mut errors = Vec::new();
     let mut packages = Vec::new();
@@ -368,14 +326,21 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
             } else {
                 relative.clone()
             };
-            packages.push(check_package(
-                &input,
-                &display,
-                &namespace,
-                Some(package_id),
-                args.audience,
-                taxonomy.as_ref(),
-            )?);
+            let check =
+                |audience| check_package(&input, &display, &namespace, Some(package_id), audience);
+            let mut package = check(args.audience)?;
+            // Repositories publish for teams. The marketplace takes a team's package without a
+            // listing, but holds a listing that is there to the shared rules.
+            let listed = package["stagedFiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(is_listing_path);
+            if args.audience.is_none() && listed {
+                package = check(Some(AudienceArg::Shared))?;
+            }
+            packages.push(package);
         }
     } else {
         let declared = std::fs::read(root.join(agent_plugins_core::manifest::SOURCE_MANIFEST_FILE))
@@ -403,7 +368,6 @@ pub fn validate(args: &ValidateArgs, session: &Session) -> Result<Report, CliErr
                 &namespace,
                 package_id.as_deref(),
                 args.audience,
-                taxonomy.as_ref(),
             )?);
         }
     }
@@ -624,7 +588,7 @@ fn archive_part(archive: Vec<u8>, name: &str) -> Result<Part, CliError> {
 
 pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError> {
     // Fail before any network or disk work when nobody can be asked.
-    if !args.dry_run && !args.yes && !session.interactive {
+    if !args.preview && !args.yes && !session.interactive {
         return Err(publish_needs_yes());
     }
     let changelog = match (&args.changelog, &args.changelog_file) {
@@ -730,7 +694,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     if let Some(changelog) = &changelog {
         preview.line(format!("  changelog {changelog}"));
     }
-    if !args.dry_run && !args.yes {
+    if !args.preview && !args.yes {
         eprint!("{}", preview.into_string());
         session.confirm("Publish?", publish_needs_yes)?;
     }
@@ -752,7 +716,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     }
 
     let endpoint = format!("packages/{id}/versions");
-    let upload_result = if args.dry_run {
+    let upload_result = if args.preview {
         PreviewUpload::new(session.timeout).upload_preview(&endpoint, form)
     } else {
         WriteClient::new(session.timeout).upload(&endpoint, form)
@@ -767,10 +731,10 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     data["id"] = json!(id);
     data["package"] = json!(id);
     data["url"] = json!(url);
-    data["dryRun"] = json!(args.dry_run);
+    data["dryRun"] = json!(args.preview);
 
     let mut text = Text::default();
-    if args.dry_run {
+    if args.preview {
         let files = data["files"].as_array().cloned().unwrap_or_default();
         let unchanged = files.iter().filter(|file| file["status"] == "same").count();
         for file in files.iter().filter(|file| file["status"] != "same") {
@@ -791,12 +755,12 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
         }
         if data["metadataOnly"] == true {
             text.line(format!(
-                "dry run: {id} {} would update listing metadata only (no reinstall); nothing was published",
+                "preview: {id} {} would update the listing only (no reinstall); nothing was published",
                 plain(&data["version"])
             ));
         } else {
             text.line(format!(
-                "dry run: {id} {} passed every check; nothing was published",
+                "preview: {id} {} passed every check; nothing was published",
                 plain(&data["version"])
             ));
         }
@@ -822,7 +786,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
     for warning in data["warnings"].as_array().into_iter().flatten() {
         text.line(format!("warning: {}", plain(warning)));
     }
-    if !args.dry_run {
+    if !args.preview {
         text.line(format!("  {url}"));
     }
     Report::new(data, text.into_string())
@@ -830,7 +794,7 @@ pub fn publish(args: &PublishArgs, session: &Session) -> Result<Report, CliError
 
 fn publish_needs_yes() -> CliError {
     CliError::usage("publish changes what people install, so it needs a confirmation.")
-        .with_hint("Preview with --dry-run --json, show the user, then run again with --if-plan <PLAN_ID> --yes.")
+        .with_hint("Preview with --preview --json, show the user, then run again with --if-plan <PLAN_ID> --yes.")
         .with_details(json!({ "flag": "--yes" }))
 }
 
@@ -992,12 +956,12 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         ),
         branch: clip(args.source_branch.clone().or(found.branch), 256),
         commit: clip(args.source_commit.clone().or(found.commit), 64),
-        run_url: clip(args.run_url.clone().or(found.run_url), 512),
+        run_url: clip(found.run_url, 512),
     };
     let mut form = Form::new()
         .part("archive", archive_part(archive, "repository.zip")?)
         .text("prune", args.prune.to_string());
-    if !args.dry_run {
+    if !args.preview {
         form = form.text("dryRun", "false");
     }
     for (field, value) in [
@@ -1021,7 +985,7 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
         "runUrl": provenance.run_url,
     });
     let path = format!("namespaces/{}/publish-repo", args.namespace);
-    let upload_result = if args.dry_run {
+    let upload_result = if args.preview {
         PreviewUpload::new(session.timeout).upload_preview(&path, form)
     } else {
         WriteClient::new(session.timeout).upload(&path, form)
@@ -1069,8 +1033,8 @@ pub fn publish_repo(args: &PublishRepoArgs, session: &Session) -> Result<Report,
             .filter(|p| p["action"] == "metadata-only")
             .count();
         let failed_count = packages.iter().filter(|p| p["action"] == "failed").count();
-        let message = if args.dry_run {
-            format!("{failed_count} package(s) failed (dry run); see the report.")
+        let message = if args.preview {
+            format!("{failed_count} package(s) failed the preview; see the report.")
         } else if published > 0 || meta_only > 0 {
             format!(
                 "Repository publish partially succeeded: published {published}, {meta_only} metadata-only, {failed_count} failed; see the report."
@@ -1095,7 +1059,7 @@ pub fn publish_status(args: &PublishStatusArgs, session: &Session) -> Result<Rep
     let plan_id = args.plan_id.trim();
     if plan_id.is_empty() || !plan_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err(CliError::usage(format!("Invalid plan ID `{plan_id}`."))
-            .with_hint("Pass the UUID planId returned by `publish --dry-run --json` or `publish-repo --dry-run --json`."));
+            .with_hint("Pass the UUID planId returned by `publish --preview --json` or `publish-repo --preview --json`."));
     }
     let reader = AuthenticatedRead::new(session.timeout);
     let data = reader.get_json(&format!("publish-plans/{plan_id}"))?;
@@ -1160,9 +1124,9 @@ fn repository_markdown(data: &Value) -> String {
         format!("{failed} of {} failed", packages.len())
     } else if dry_run {
         if metadata_only > 0 {
-            format!("{would} to publish, {metadata_only} metadata-only, {unchanged} unchanged (dry run)")
+            format!("{would} to publish, {metadata_only} metadata-only, {unchanged} unchanged (preview)")
         } else {
-            format!("{would} to publish, {unchanged} unchanged (dry run)")
+            format!("{would} to publish, {unchanged} unchanged (preview)")
         }
     } else if published == 0 && metadata_only == 0 {
         format!("nothing to publish, {unchanged} unchanged")

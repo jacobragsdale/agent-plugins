@@ -1,6 +1,6 @@
 //! Changes a person asks for: install, update to or pin a version,
-//! uninstall, app and invocation choices, local installs, Cowork exports,
-//! and reset.
+//! uninstall, app and invocation choices, local installs, and
+//! reset.
 
 use super::packages::{self, installed_package};
 use super::{locked, run_blocking, RuntimeState};
@@ -15,7 +15,7 @@ use crate::planner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// What the window's approval dialog showed: the digest of each package in
+/// What the approval prompt showed: the digest of each package in
 /// it (`digest` in the app state).
 pub type Shown = BTreeMap<String, String>;
 
@@ -381,7 +381,7 @@ pub async fn set_manual_invocation(
 
 /// Keeps a component out of some agents and applies it at once. Leaving an app
 /// only removes what it had; adding one back installs there, which for an MCP
-/// server needs the approval the window asked for.
+/// server needs the person's approval.
 pub async fn set_excluded_apps(
     runtime: &RuntimeState,
     id: &str,
@@ -399,7 +399,7 @@ pub async fn set_excluded_apps(
         let item = &package.item;
         check_shown(&package, trust_approved, shown.as_ref())?;
         planner::validate_component_id(item, &component_id)?;
-        // Skills share one folder across agents, so only a connector can be kept out of some (ADR 0008).
+        // Skills share one folder across agents, so only a connector can be kept out of some.
         if item.components.iter().any(|component| {
             component.id == component_id && component.kind != CatalogComponentKind::McpServer
         }) {
@@ -488,11 +488,7 @@ fn quick_status(
     super::status::package_status(paths, ledger, id, listed, package.as_ref(), None)
 }
 
-fn plan_entries(
-    paths: &SystemPaths,
-    ids: &[String],
-    action: BulkAction,
-) -> Result<Vec<BulkPlanEntry>, String> {
+fn plan_entries(paths: &SystemPaths, ids: &[String]) -> Result<Vec<BulkPlanEntry>, String> {
     let ledger = crate::executor::read_ledger(paths)?;
     let catalog = crate::delivery::cached_catalog(paths);
     let mut seen = BTreeSet::new();
@@ -509,45 +505,34 @@ fn plan_entries(
             let status = quick_status(paths, &ledger, catalog.as_ref(), id);
             BulkPlanEntry {
                 id: id.clone(),
-                will_run: match action {
-                    BulkAction::Install => matches!(
-                        status,
-                        ItemStatus::Available | ItemStatus::UpdateAvailable | ItemStatus::Missing
-                    ),
-                    BulkAction::Replace => status == ItemStatus::Conflict,
-                    BulkAction::Uninstall => {
-                        super::status::counts_as_installed(status) || status == ItemStatus::Removed
-                    }
-                },
+                will_run: matches!(
+                    status,
+                    ItemStatus::Available | ItemStatus::UpdateAvailable | ItemStatus::Missing
+                ),
             }
         })
         .collect())
 }
 
-/// What `action` does to each package in `ids`. Packages neither installed
+/// Which packages in `ids` an install would change. Packages neither installed
 /// nor in the catalog are left out.
-pub async fn plan_items(
-    runtime: &RuntimeState,
-    ids: &[String],
-    action: BulkAction,
-) -> Result<ItemsPlan, String> {
+pub async fn plan_items(runtime: &RuntimeState, ids: &[String]) -> Result<ItemsPlan, String> {
     let ids = ids.to_vec();
     locked(runtime, "Plan", move || {
         let paths = SystemPaths::from_system()?;
         Ok(ItemsPlan {
-            entries: plan_entries(&paths, &ids, action)?,
+            entries: plan_entries(&paths, &ids)?,
         })
     })
     .await
 }
 
-/// Applies `action` to every package in `ids` that it would change. Each
+/// Installs every package in `ids` that is not already current. Each
 /// package is its own transaction, so one that fails leaves the others to
 /// finish and reports its own message.
 pub async fn run_items(
     runtime: &RuntimeState,
     ids: &[String],
-    action: BulkAction,
     trust_approved: bool,
     shown: Option<&Shown>,
 ) -> Result<BulkResult, String> {
@@ -555,14 +540,10 @@ pub async fn run_items(
     let shown = shown.cloned();
     locked(runtime, "Batch", move || {
         let paths = SystemPaths::from_system()?;
-        let entries = plan_entries(&paths, &ids, action)?;
+        let entries = plan_entries(&paths, &ids)?;
         let mut result = BulkResult {
             completed: Vec::new(),
-            failures: Vec::new(),
-            backup_paths: Vec::new(),
-        };
-        if action != BulkAction::Uninstall {
-            result.failures = ids
+            failures: ids
                 .iter()
                 .filter(|id| !entries.iter().any(|entry| entry.id == **id))
                 .map(|id| BulkFailure {
@@ -571,32 +552,24 @@ pub async fn run_items(
                         "{id} isn't in the marketplace catalog on this computer. Refresh, then try again."
                     ),
                 })
-                .collect();
-        }
+                .collect(),
+            backup_paths: Vec::new(),
+        };
         for entry in entries.into_iter().filter(|entry| entry.will_run) {
-            let outcome = match action {
-                BulkAction::Install | BulkAction::Replace => {
-                    package_to_install(&paths, &entry.id).and_then(|package| {
-                        check_shown(&package, trust_approved, shown.as_ref())?;
-                        let selected = crate::executor::read_ledger(&paths)?
-                            .items
-                            .get(&entry.id)
-                            .map(|record| planner::selected_component_ids(record, &package.item));
-                        crate::executor::install_components(
-                            &paths,
-                            &package,
-                            action == BulkAction::Replace,
-                            trust_approved,
-                            selected.as_deref(),
-                        )
-                    })
-                }
-                BulkAction::Uninstall => {
-                    crate::executor::uninstall_components(&paths, &entry.id, None).inspect(|_| {
-                        forget_choices(&paths, &entry.id);
-                    })
-                }
-            };
+            let outcome = package_to_install(&paths, &entry.id).and_then(|package| {
+                check_shown(&package, trust_approved, shown.as_ref())?;
+                let selected = crate::executor::read_ledger(&paths)?
+                    .items
+                    .get(&entry.id)
+                    .map(|record| planner::selected_component_ids(record, &package.item));
+                crate::executor::install_components(
+                    &paths,
+                    &package,
+                    false,
+                    trust_approved,
+                    selected.as_deref(),
+                )
+            });
             match outcome {
                 Ok(outcome) => {
                     result.completed.push(entry.id);
@@ -608,7 +581,7 @@ pub async fn run_items(
                 }),
             }
         }
-        report_operation(&paths, action, &result.completed);
+        report_operation(&paths, BulkAction::Install, &result.completed);
         Ok(result)
     })
     .await

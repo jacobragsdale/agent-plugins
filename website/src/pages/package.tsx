@@ -13,6 +13,8 @@ import {
   CheckIcon,
   DateTime,
   ExternalLinkIcon,
+  NativeSelect,
+  NativeSelectOption,
   Page,
   Skeleton,
   Table,
@@ -33,11 +35,13 @@ import type { ReactElement } from "react";
 
 import {
   canManageNamespace,
+  useAdoptGit,
   useDeletePackage,
   useDetachGit,
   useMe,
   usePackage,
   useRevokePackage,
+  useTeamBindings,
   useYankVersion,
 } from "#api/client.ts";
 import type { Provenance } from "#api/client.ts";
@@ -89,6 +93,63 @@ function buildGitBrowseUrl(
   }
   const encodedPath = relPath ? `/${relPath.split("/").map(encodeURIComponent).join("/")}` : "";
   return `${repo}/tree/${encodeURIComponent(gitRef)}${encodedPath}`;
+}
+
+function MoveToGit({ ns, pkg }: { readonly ns: string; readonly pkg: string }) {
+  const bindings = useTeamBindings(ns).data?.filter((b) => !b.revokedAt) ?? [];
+  const adoptGit = useAdoptGit(ns, pkg);
+  const [chosen, setChosen] = useState("");
+  const binding =
+    bindings.length === 1 ? bindings[0] : bindings.find((b) => String(b.id) === chosen);
+  if (!bindings.length) return null;
+
+  const handleAdoptGit = async () => {
+    if (
+      !binding ||
+      !window.confirm(
+        `Move ${ns}/${pkg} to Git?\n\nRepository: ${binding.repoUrl}\nBranch: ${binding.protectedRef}\nFolder: ${binding.sourceRoot}\n\nFrom then on only this repository’s pipeline can publish it. Direct publishing stops.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await adoptGit.mutateAsync(binding.id);
+      toast.add({
+        title: `Moved ${ns}/${pkg} to Git. Only its pipeline can publish it now.`,
+        type: "success",
+      });
+    } catch (err) {
+      notifyError(err, "Could not move package to Git.");
+    }
+  };
+
+  return (
+    <>
+      {bindings.length > 1 && (
+        <NativeSelect
+          aria-label="Repository"
+          value={chosen}
+          onChange={(e) => setChosen(e.target.value)}
+        >
+          <NativeSelectOption value="">Choose a repository</NativeSelectOption>
+          {bindings.map((b) => (
+            <NativeSelectOption key={b.id} value={String(b.id)}>
+              {b.repoUrl}: {b.sourceRoot} ({b.protectedRef})
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => void handleAdoptGit()}
+        disabled={!binding || adoptGit.isPending}
+      >
+        Move to Git
+      </Button>
+    </>
+  );
 }
 
 export function PackagePage({
@@ -830,6 +891,10 @@ export function PackagePage({
                       >
                         Detach from Git
                       </Button>
+                    )}
+                    {/* Only a team can register a repository. */}
+                    {canManage && !detail.managedByGit && ns !== me?.namespace && (
+                      <MoveToGit ns={ns} pkg={pkg} />
                     )}
                     {canManage && (
                       <Button

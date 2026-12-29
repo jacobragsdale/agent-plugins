@@ -2,11 +2,11 @@
 //! `author init`, `author schema`, `author taxonomy`.
 
 use super::effects::AuthenticatedRead;
-use crate::cli::{AuthorCommand, AuthorInitArgs, AuthorTaxonomyArgs, ScaffoldKind};
+use crate::cli::{AuthorCommand, AuthorInitArgs, ScaffoldKind};
 use crate::error::CliError;
 use crate::output::{Report, Text};
 use crate::terminal::Session;
-use agent_plugins_core::listing::{author_schema_document, TaxonomySnapshot};
+use agent_plugins_core::listing::author_schema_document;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,7 @@ pub fn dispatch(command: AuthorCommand, session: &Session) -> Result<Report, Cli
     match command {
         AuthorCommand::Init(args) => init(&args),
         AuthorCommand::Schema => schema(),
-        AuthorCommand::Taxonomy(args) => taxonomy(&args, session),
+        AuthorCommand::Taxonomy => taxonomy(session),
     }
 }
 
@@ -85,9 +85,10 @@ fn skill_md_template(name: &str) -> String {
     )
 }
 
-fn skill_discovery_template(name: &str) -> String {
+/// The required fields are left empty, so an untouched starter never passes `validate`.
+fn discovery_template(invocation: &str) -> String {
     format!(
-        "version: 1\nsummary: Run the {name} workflow and checklist for your team.\ncategory: operations\ncapabilities:\n  - {name}\n  - {name}-status\n  - {name}-checklist\nsystems:\n  - internal-docs\naudience:\n  roles:\n    - engineer\ndiscovery:\n  aliases:\n    - {name}\n    - {name} report\n    - {name} checklist\n  examples:\n    - Run {name} report\n    - Check {name} status\n    - Walk through {name} checklist\n  negativeExamples:\n    - Reset my corporate password\n    - Provision a new production database\n  prerequisites: []\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n  invocation: manual\n"
+        "version: 1\n# One sentence: what it does, for whom.\nsummary:\n# Values: agent-plugins author taxonomy --json\ncategory:\n# What it can do, as short ids such as diagnose-job-failure.\ncapabilities: []\nsystems: []\naudience:\n  roles: []\ndiscovery:\n  # Other words people search for.\n  aliases: []\nbehavior:\n  # Any of: read, write, delete, execute.\n  sideEffects: []\n{invocation}"
     )
 }
 
@@ -97,40 +98,8 @@ fn mcp_json_template(server_id: &str) -> String {
     )
 }
 
-fn mcp_discovery_template(server_id: &str) -> String {
-    format!(
-        "version: 1\nsummary: Query records, status, and schema metadata from the {server_id} MCP service.\ncategory: data\ncapabilities:\n  - query-{server_id}\n  - inspect-{server_id}-schema\nsystems:\n  - {server_id}\naudience:\n  roles:\n    - engineer\ndiscovery:\n  aliases:\n    - {server_id} server\n    - {server_id} records\n    - {server_id} schema\n  examples:\n    - Query {server_id} records\n    - Check {server_id} status\n    - Inspect {server_id} schema metadata\n  negativeExamples:\n    - Edit local git branches\n    - Reset laptop VPN settings\n  prerequisites:\n    - Service token configured in SERVICE_API_TOKEN\ndependencies:\n  required: []\n  optional: []\nbehavior:\n  sideEffects:\n    - read\n"
-    )
-}
-
-fn repo_agents_md(ns: &str) -> String {
-    format!(
-        "# Team Plugins Repository (`{ns}`)\n\nThis repository is the single source of truth for packages published to the `{ns}` namespace.\n\n## Local checks before opening a PR\n\n```sh\nagent-plugins validate --repo plugins --namespace {ns} --audience shared --json\nagent-plugins discovery test plugins/skills/example --fixtures evals/example.yaml --json\n```\n\n## Rules\n\n- Keep skills and MCP documents under `plugins/`.\n- Update `plugins/agent-plugins.json` whenever adding or removing packages.\n- Never commit credentials, tokens, or personal transcripts. Reference secrets via environment variables.\n- Do not publish directly from a desktop checkout; merge a reviewed PR to `main` so CI publishes.\n"
-    )
-}
-
-fn repo_azure_pipeline(ns: &str) -> String {
-    let cli_version = env!("CARGO_PKG_VERSION");
-    format!(
-        "trigger:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\npr:\n  branches:\n    include: [main]\n  paths:\n    include: [plugins/**]\n\nvariables:\n  NAMESPACE: {ns}\n  PLUGINS_ROOT: plugins\n  CLI_VERSION: '{cli_version}'\n\nstages:\n  - stage: Validate\n    jobs:\n      - job: OfflineCheck\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --output validation-report.json --json\n            displayName: Validate plugins offline (no credentials)\n  - stage: Release\n    dependsOn: Validate\n    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))\n    jobs:\n      - job: PublishMain\n        pool:\n          vmImage: ubuntu-latest\n        steps:\n          - checkout: self\n            clean: true\n          - bash: |\n              set -euo pipefail\n              agent-plugins validate --repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --audience shared --json\n              PLAN_ID=$(agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --dry-run --json | jq -r '.data.planId')\n              agent-plugins publish-repo \"$PLUGINS_ROOT\" --namespace \"$NAMESPACE\" --source-root \"$PLUGINS_ROOT\" --if-plan \"$PLAN_ID\" --output release-report.json --json\n            displayName: Preview and publish changed packages\n            env:\n              AGENT_PLUGINS_MARKETPLACE_URL: $(AGENT_PLUGINS_MARKETPLACE_URL)\n              AGENT_PLUGINS_TOKEN: $(AGENT_PLUGINS_TOKEN)\n"
-    )
-}
-
-fn repo_eval_yaml(skill: &str) -> String {
-    format!(
-        "cases:\n  - query: Help me run {skill} for today's report\n    expected: match\n  - query: Walk through the {skill} checklist\n    expected: match\n  - query: Reset my corporate password\n    expected: decline\n  - query: Book a conference room on floor 4\n    expected: abstain\n"
-    )
-}
-
-fn repo_manifest_json(ns: &str, skill: &str) -> String {
-    format!(
-        "{{\n  \"version\": 2,\n  \"source\": {{\n    \"id\": \"{ns}\",\n    \"name\": \"{ns} plugins\",\n    \"description\": \"Team skills and MCP servers for {ns}.\"\n  }},\n  \"packages\": [\n    {{\n      \"id\": \"{skill}\",\n      \"name\": \"{skill}\",\n      \"description\": \"Starter skill package for {ns}.\",\n      \"components\": [\n        {{ \"kind\": \"skill\", \"id\": \"{skill}\", \"path\": \"skills/{skill}\" }}\n      ]\n    }},\n    {{\n      \"id\": \"warehouse\",\n      \"name\": \"Warehouse MCP\",\n      \"description\": \"Starter MCP server package for {ns}.\",\n      \"components\": [\n        {{ \"kind\": \"mcpServer\", \"id\": \"warehouse\", \"path\": \"mcp/warehouse.json\" }}\n      ]\n    }}\n  ]\n}}\n"
-    )
-}
-
-/// `agent-plugins author init --kind skill|mcp|repo <path>`
-/// Local-write only: creates missing starter files and never overwrites existing work,
-/// creates remotes, or grants access.
+/// `agent-plugins author init --kind skill|mcp <path>`: creates missing starter files and never
+/// overwrites existing work.
 fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
     let mut created = Vec::new();
     let mut skipped = Vec::new();
@@ -149,14 +118,11 @@ fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
             write_if_missing(
                 &root,
                 &root.join("discovery.yaml"),
-                &skill_discovery_template(&name),
+                &discovery_template("  invocation: manual\n"),
                 &mut created,
                 &mut skipped,
             )?;
-            let next = format!(
-                "agent-plugins validate {} --audience shared --json",
-                root.display()
-            );
+            let next = format!("agent-plugins validate {} --json", root.display());
             (root, "skill", next)
         }
         ScaffoldKind::Mcp => {
@@ -198,95 +164,12 @@ fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
             write_if_missing(
                 &root,
                 &sidecar_path,
-                &mcp_discovery_template(&server_id),
+                &discovery_template(""),
                 &mut created,
                 &mut skipped,
             )?;
-            let next = format!(
-                "agent-plugins validate {} --audience shared --json",
-                mcp_file.display()
-            );
+            let next = format!("agent-plugins validate {} --json", mcp_file.display());
             (root, "mcp", next)
-        }
-        ScaffoldKind::Repo => {
-            let root = args.path.clone();
-            let ns = args
-                .namespace
-                .clone()
-                .unwrap_or_else(|| "contoso".to_string());
-            let skill = "example";
-            write_if_missing(
-                &root,
-                &root.join("AGENTS.md"),
-                &repo_agents_md(&ns),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root.join("azure-pipelines.yml"),
-                &repo_azure_pipeline(&ns),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root.join("evals").join(format!("{skill}.yaml")),
-                &repo_eval_yaml(skill),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root.join("plugins").join("agent-plugins.json"),
-                &repo_manifest_json(&ns, skill),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root
-                    .join("plugins")
-                    .join("skills")
-                    .join(skill)
-                    .join("SKILL.md"),
-                &skill_md_template(skill),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root
-                    .join("plugins")
-                    .join("skills")
-                    .join(skill)
-                    .join("discovery.yaml"),
-                &skill_discovery_template(skill),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root.join("plugins").join("mcp").join("warehouse.json"),
-                &mcp_json_template("warehouse"),
-                &mut created,
-                &mut skipped,
-            )?;
-            write_if_missing(
-                &root,
-                &root
-                    .join("plugins")
-                    .join("mcp")
-                    .join("warehouse.discovery.yaml"),
-                &mcp_discovery_template("warehouse"),
-                &mut created,
-                &mut skipped,
-            )?;
-            let next = format!(
-                "agent-plugins validate --repo {} --namespace {ns} --audience shared --json",
-                root.join("plugins").display()
-            );
-            (root, "repo", next)
         }
     };
 
@@ -305,7 +188,9 @@ fn init(args: &AuthorInitArgs) -> Result<Report, CliError> {
     for file in &skipped {
         text.line(format!("  skipped  {file} (already exists)"));
     }
-    text.line(format!("Next: {next_cmd}"));
+    text.line(format!(
+        "Next: fill in the empty fields, then run {next_cmd}"
+    ));
     Report::new(data, text.into_string())
 }
 
@@ -322,53 +207,13 @@ fn schema() -> Result<Report, CliError> {
     Report::new(doc, text.into_string())
 }
 
-/// `agent-plugins author taxonomy` — reads curated taxonomy from the marketplace or a local snapshot.
-fn taxonomy(args: &AuthorTaxonomyArgs, session: &Session) -> Result<Report, CliError> {
-    let (mut data, source) = if let Some(snapshot_path) = &args.snapshot {
-        let raw = std::fs::read_to_string(snapshot_path)
-            .map_err(|e| CliError::not_found(format!("{}: {e}", snapshot_path.display())))?;
-        let parsed: TaxonomySnapshot = serde_json::from_str(&raw).map_err(|e| {
-            CliError::validation(format!(
-                "{} is not a valid taxonomy snapshot: {e}",
-                snapshot_path.display()
-            ))
-        })?;
-        let val = serde_json::to_value(parsed).map_err(|e| CliError::internal(e.to_string()))?;
-        (val, format!("snapshot:{}", snapshot_path.display()))
-    } else {
-        let reader = AuthenticatedRead::new(session.timeout);
-        let val = reader.get_json("taxonomy")?;
-        (val, "marketplace".to_string())
-    };
-
-    if let Some(export_path) = &args.export {
-        if let Some(parent) = export_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CliError::internal(format!("Could not create {}: {e}", parent.display()))
-            })?;
-        }
-        let pretty =
-            serde_json::to_string_pretty(&data).map_err(|e| CliError::internal(e.to_string()))?;
-        std::fs::write(export_path, pretty).map_err(|e| {
-            CliError::internal(format!("Could not write {}: {e}", export_path.display()))
-        })?;
-    }
-
-    if let Value::Object(ref mut map) = data {
-        map.insert("source".to_string(), json!(source));
-        if let Some(export_path) = &args.export {
-            map.insert(
-                "exportedTo".to_string(),
-                json!(export_path.display().to_string()),
-            );
-        }
-    }
-
+/// `agent-plugins author taxonomy`: the marketplace's approved systems, categories, and roles.
+fn taxonomy(session: &Session) -> Result<Report, CliError> {
+    let data = AuthenticatedRead::new(session.timeout).get_json("taxonomy")?;
     let mut text = Text::default();
     text.line(format!(
-        "Taxonomy {} ({})",
-        data["revision"].as_str().unwrap_or("unknown"),
-        source
+        "Taxonomy {}",
+        data["revision"].as_str().unwrap_or("unknown")
     ));
     let systems = data["systems"].as_array().cloned().unwrap_or_default();
     text.line(format!(

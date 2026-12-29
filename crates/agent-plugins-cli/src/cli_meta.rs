@@ -15,24 +15,23 @@ Tasks:
     agent-plugins list --json
     agent-plugins doctor --json
   Check locally (offline):
-    agent-plugins validate <path> --audience shared --json
-    agent-plugins discovery test <path> --json
+    agent-plugins validate <path> --json
   Start or fix a listing (offline):
     agent-plugins author init --kind skill <path>
     agent-plugins author schema --json
     agent-plugins author taxonomy --json
   Share or publish directly:
     agent-plugins whoami --json
-    agent-plugins publish <path> --namespace <ns> --visibility private --dry-run --json
+    agent-plugins publish <path> --namespace <ns> --visibility private --preview --json
     agent-plugins publish <path> --namespace <ns> --if-plan <PLAN_ID> --yes --json
   Publish from Git / CI:
-    agent-plugins validate --repo <dir> --namespace <ns> --audience shared --json
-    agent-plugins publish-repo <dir> --namespace <ns> --dry-run --json
+    agent-plugins validate --repo <dir> --namespace <ns> --json
+    agent-plugins publish-repo <dir> --namespace <ns> --preview --json
     agent-plugins publish-repo <dir> --namespace <ns> --if-plan <PLAN_ID> --json
     agent-plugins publish-status <PLAN_ID> --json
 
 Command groups:
-  Setup & discovery: setup, whoami, search, show, list, agents, doctor, discovery
+  Setup & discovery: setup, whoami, search, show, list, agents, doctor
   Install & runtime: install, update, uninstall, sync, export, config, mcp, handle-link
   Authoring & CI: author, validate, publish, publish-repo, publish-status
 
@@ -146,11 +145,11 @@ pub const HELP_VALIDATE: &str = "\
 Effect: local-only — never uploads files or contacts the marketplace.
 Returns: path, repo, namespace, audience, valid, total, omitted, truncated, packages[].{packageId,path,valid,stagedFiles,installedFiles,contentDigest,listingDigest,rolledUpSideEffects,contradictions,pendingDependencies,warnings,proposedFixes,errors}, errors[].
 Example:
-  agent-plugins validate examples/hello --namespace contoso --audience shared --json";
+  agent-plugins validate examples/hello --namespace contoso --json";
 
 pub const HELP_AUTHOR_INIT: &str = "\
 Effect: local-write — creates missing starter files only; never overwrites existing files, creates remotes, or grants access.
-Returns: kind, root, created[], skipped[].
+Returns: kind, root, created[], skipped[], nextStep.
 Example:
   agent-plugins author init --kind skill skills/overnight --json";
 
@@ -161,28 +160,22 @@ Example:
   agent-plugins author schema --json";
 
 pub const HELP_AUTHOR_TAXONOMY: &str = "\
-Effect: read (marketplace) by default, or local-only when --snapshot FILE is given. Never exposes raw AD group IDs.
-Returns: revision, categories[], capabilities[], roles[], systems[].{id,name,aliases,owningTeam}, source.
+Effect: read (marketplace).
+Returns: revision, categories[], capabilities[], roles[], systems[].{id,name,aliases,owningTeam}.
 Example:
   agent-plugins author taxonomy --json";
 
-pub const HELP_DISCOVERY_TEST: &str = "\
-Effect: local-only by default (scores local fixtures offline). With explicit --live, reads your visible catalog from the marketplace and evaluates the candidate in memory without publishing or sending draft prompts to telemetry.
-Returns: candidateId, mode, passed, totalCases, passedCount, failedCount, byKind, cases[].{query,kind,expect,passed,winningComponent,matchedTerms,closestAlternative,abstain}, note.
-Example:
-  agent-plugins discovery test examples/hello --json";
-
 pub const HELP_PUBLISH: &str = "\
-Effect: preview-upload with --dry-run (uploads files to check server state and returns a bound planId without publishing); write (marketplace) when applying with --yes or --if-plan ID.
+Effect: preview-upload with --preview (uploads the files, compares them with the marketplace and returns a planId without publishing); write (marketplace) when applying with --yes or --if-plan ID.
 Returns: id, package, version, url, dryRun, planId, expiresAt, effectiveReaders, nextEditControl, sideEffects, contentDigest, listingDigest, listingRevision, metadataOnly, warnings, files[].
 Example:
-  agent-plugins publish examples/hello --namespace contoso --visibility private --dry-run --json";
+  agent-plugins publish examples/hello --namespace contoso --visibility private --preview --json";
 
 pub const HELP_PUBLISH_REPO: &str = "\
-Effect: preview-upload with --dry-run (stages only declared component inputs and listing files, scans locally, uploads preview, returns planId without publishing); write (marketplace) when applying (pass --if-plan ID from preview).
+Effect: preview-upload with --preview (scans locally, uploads only the packages' own files, compares them with the marketplace and returns a planId without publishing); write (marketplace) when applying (pass --if-plan ID from preview).
 Returns: namespace, dryRun, planId, expiresAt, sourceRoot, provenanceMode, failed, packages[], removed[], provenance.
 Example:
-  agent-plugins publish-repo examples/hello --namespace contoso --dry-run --json";
+  agent-plugins publish-repo examples/hello --namespace contoso --preview --json";
 
 pub const HELP_PUBLISH_STATUS: &str = "\
 Effect: read (marketplace) — checks the recorded status of a server-issued publish plan after a timeout or retry.
@@ -222,19 +215,15 @@ pub const ALL_HELP_EXAMPLES: &[&str] = &[
     "agent-plugins config decline data-team/overnight-triage --undo --json",
     "agent-plugins mcp env official/warehouse --json",
     "agent-plugins mcp env set WAREHOUSE_TOKEN --prompt",
-    "agent-plugins validate examples/hello --namespace contoso --audience shared --json",
-    "agent-plugins validate --repo examples/hello --namespace contoso --audience shared --output report.json --json",
+    "agent-plugins validate examples/hello --namespace contoso --json",
+    "agent-plugins validate --repo examples/hello --namespace contoso --output report.json --json",
     "agent-plugins author init --kind skill skills/overnight --json",
     "agent-plugins author init --kind mcp mcp/warehouse.json --json",
-    "agent-plugins author init --kind repo team-plugins --json",
     "agent-plugins author schema --json",
     "agent-plugins author taxonomy --json",
-    "agent-plugins author taxonomy --snapshot taxonomy.json --json",
-    "agent-plugins discovery test examples/hello --json",
-    "agent-plugins discovery test examples/hello --live --json",
-    "agent-plugins publish examples/hello --namespace contoso --visibility private --dry-run --json",
+    "agent-plugins publish examples/hello --namespace contoso --visibility private --preview --json",
     "agent-plugins publish examples/hello --namespace contoso --if-plan 00000000-0000-0000-0000-000000000000 --yes --json",
-    "agent-plugins publish-repo examples/hello --namespace contoso --dry-run --json",
+    "agent-plugins publish-repo examples/hello --namespace contoso --preview --json",
     "agent-plugins publish-repo examples/hello --namespace contoso --if-plan 00000000-0000-0000-0000-000000000000 --json",
     "agent-plugins publish-status 00000000-0000-0000-0000-000000000000 --json",
     "agent-plugins setup --non-interactive --apps cursor --json",
