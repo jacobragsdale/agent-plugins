@@ -661,10 +661,13 @@ export function InstalledPage(): ReactElement {
       {me.isLoading ? (
         <Skeleton className="h-52" />
       ) : me.isError ? (
-        <div className="flex flex-wrap items-center gap-4">
-          <p role="alert">We couldn’t load your setup.</p>
-          <RefreshButton label="Try again" checks={{ connection: me.refetch }} />
-        </div>
+        <>
+          <h1 className="text-2xl font-bold">My setup</h1>
+          <div className="flex flex-wrap items-center gap-4">
+            <p role="alert">We couldn’t load your setup.</p>
+            <RefreshButton label="Try again" checks={{ connection: me.refetch }} />
+          </div>
+        </>
       ) : (activeDevice?.agents?.length || activeDevice?.setup) && !upgrade ? (
         <>
           {devices.length > 1 && (
@@ -704,7 +707,10 @@ export function InstalledPage(): ReactElement {
         </>
       )}
       {preferences.isError && (
-        <p role="alert">Couldn't load hidden plugins. Check your connection to retry.</p>
+        <div className="flex flex-wrap items-center gap-4">
+          <p role="alert">Couldn’t load your hidden plugins.</p>
+          <RefreshButton label="Try again" checks={{ "hidden plugins": preferences.refetch }} />
+        </div>
       )}
       {declinedPackages.length > 0 && (
         <section className="space-y-3">

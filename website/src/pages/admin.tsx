@@ -13,6 +13,7 @@ import {
   CheckIcon,
   DateTime,
   Input,
+  Page,
   Label,
   Num,
   SearchIcon,
@@ -414,22 +415,26 @@ export function AdminPage(): ReactElement {
 
   if (me.isError)
     return (
-      <div role="alert">
-        Couldn’t check your admin access.
-        <RefreshButton checks={{ account: me.refetch }} />
-      </div>
+      <Page title="Admin dashboard">
+        <div role="alert">
+          Couldn’t check your admin access.
+          <RefreshButton checks={{ account: me.refetch }} />
+        </div>
+      </Page>
     );
   if (!isAdmin) {
     return (
-      <Alert variant="destructive">
-        <AlertTitle>Admin access required</AlertTitle>
-        <AlertDescription>
-          You need administrator permissions to view this dashboard.{" "}
-          <Link to="/" className="underline">
-            Return to Discover
-          </Link>
-        </AlertDescription>
-      </Alert>
+      <Page title="Admin dashboard">
+        <Alert variant="destructive">
+          <AlertTitle>Admin access required</AlertTitle>
+          <AlertDescription>
+            You need administrator permissions to view this dashboard.{" "}
+            <Link to="/" className="underline">
+              Return to Discover
+            </Link>
+          </AlertDescription>
+        </Alert>
+      </Page>
     );
   }
 

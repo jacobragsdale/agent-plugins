@@ -275,11 +275,13 @@ function DirectPublish({
       ].map((queryKey) => qc.invalidateQueries({ queryKey })),
     );
     const pending = result.approval === "pending";
+    // One message. Only three fit on the screen, so a warning each would push out the result.
     toast.add({
       title: `${pending ? "Submitted for review" : "Published"} ${ns}/${id} ${result.version ?? ""}`,
-      type: pending ? "warning" : "success",
+      description: result.warnings?.join(" "),
+      timeout: result.warnings?.length ? 10000 : 5000,
+      type: pending || result.warnings?.length ? "warning" : "success",
     });
-    for (const warning of result.warnings ?? []) toast.add({ title: warning, type: "warning" });
     void navigate({
       params: { ns, pkg: id },
       to: "/p/$ns/$pkg",
