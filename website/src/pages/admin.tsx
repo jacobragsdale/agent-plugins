@@ -839,8 +839,8 @@ export function AdminPage(): ReactElement {
                 )}
               </CardTitle>
               <CardDescription>
-                Map stable system IDs to aliases, owning teams, and approved AD/Entra groups. Raw
-                group IDs remain server-side and are never returned by public taxonomy or packages.
+                The systems publishers can name in a listing, with other names people use and the team
+                that owns each.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
