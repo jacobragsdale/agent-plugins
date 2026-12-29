@@ -34,7 +34,7 @@ TEST_DATABASE_URL=postgres://marketplace:marketplace@127.0.0.1:5432/marketplace 
 TEST_DATABASE_URL=postgres://marketplace:marketplace@127.0.0.1:5432/marketplace \
   CARGO_BUILD_JOBS=4 cargo test --locked -p agent-plugins-server --features kerberos -- --test-threads=4
 
-# Web portal (expects packed @basis/ui at ../basis-ui-dist/basis-ui.tgz from website/.basis-ui-commit)
+# Web portal (needs the packed @basis/ui: README, "Porting to work", step 1)
 cd website
 pnpm install --frozen-lockfile --config.pnpmfile=../scripts/website-pnpmfile.cjs
 node_modules/.bin/tsc --noEmit

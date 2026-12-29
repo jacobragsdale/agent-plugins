@@ -43,7 +43,7 @@ An internal marketplace for AI agent skills and remote MCP servers.
 
 ## Run locally
 
-Build and run the local development stack (requires packed `@basis/ui` at `../basis-ui-dist/basis-ui.tgz`):
+Build and run the local development stack (needs the packed `@basis/ui`, [step 1 below](#porting-to-work)):
 
 ```sh
 docker compose -f server/compose.yaml up --build
@@ -86,14 +86,24 @@ Key environment variables (`Section__Key`):
 
 Replacing an earlier version that people already use? Start with [`docs/work-upgrade-handoff.md`](docs/work-upgrade-handoff.md).
 
-Search for `PORT:` in the repo before deploying internally:
+Every spot in the code that needs a company value is marked `PORT:`. In the order you will need them:
 
-1. [`crates/agent-plugins-core/src/locator.rs`](crates/agent-plugins-core/src/locator.rs) — Set `MARKETPLACE_URL` (or configure `HKLM\Software\Policies\AgentPlugins\MarketplaceUrl` via fleet policy).
-2. [`crates/agent-plugins-core/src/release.rs`](crates/agent-plugins-core/src/release.rs) — Set `UPDATE_PUBLIC_KEY` **before the first helper goes to users**, or they can never update themselves ([steps](docs/release-helper.md)).
-3. [`website/src/sign-in.ts`](website/src/sign-in.ts) — Adjust the Windows token endpoint if using a central issuer instead of `/api/v2/auth/token`.
-4. Archive storage — Set the `Storage__*` values for the corporate Blob container in the deployment configuration only, and follow the cutover runbook in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
-5. This repository's own CI — [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs only on GitHub, so rewrite it for the company's CI.
-6. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
+**To build it**
+
+1. **`@basis/ui`** is not on a package feed yet. Pack [basis-ui](https://github.com/jacobragsdale/basis-ui) at the commit in [`website/.basis-ui-commit`](website/.basis-ui-commit) into `../basis-ui-dist/basis-ui.tgz`. Two packs of one commit can differ, and then `pnpm install` and the image build stop at a checksum mismatch: put your tarball's checksum in `website/pnpm-lock.yaml` with the commands in the "Install portal dependencies" step of [`ci.yml`](.github/workflows/ci.yml), and commit that. Don't use `pnpm install --update-checksums`, which also upgrades other packages. Once the package is on the internal feed, drop [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) and the tarball steps in `ci.yml`, [`server/Dockerfile`](server/Dockerfile) and [`server/compose.yaml`](server/compose.yaml).
+2. **This repository's own CI** ([`ci.yml`](.github/workflows/ci.yml)) runs only on GitHub. Rewrite it for the company's CI.
+
+**Before the first helper goes to users**
+
+3. **Update key**: set `UPDATE_PUBLIC_KEY` in [`release.rs`](crates/agent-plugins-core/src/release.rs) ([steps](docs/release-helper.md)). A helper built without it can never update itself.
+4. **Marketplace address**: set `MARKETPLACE_URL` in [`locator.rs`](crates/agent-plugins-core/src/locator.rs), or the policy `HKLM\Software\Policies\AgentPlugins\MarketplaceUrl`.
+
+**To run the server**
+
+5. **Settings**: fill in the table under [Deploy](#deploy) in the deployment configuration only. For archives, follow [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
+6. **Sign-in**: change the token endpoint in [`sign-in.ts`](website/src/sign-in.ts) only if a central issuer replaces `/api/v2/auth/token`.
+7. **Team pipeline**: set the marketplace address and the agent pool in [`ci/azure-pipelines.yml`](ci/azure-pipelines.yml). The server hands this file to teams, so they get your values.
+8. **Systems**: add the company's systems under **Admin → Taxonomy**. The list starts empty. Until it has entries, publishers can name any system.
 
 ## License
 

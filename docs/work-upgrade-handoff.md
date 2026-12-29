@@ -61,6 +61,8 @@ Most of it was rehearsed in December 2026 in a lab: one Windows 11 computer in a
 and Defender attack surface rules on, a server and database filled by version 2.0.0, and the last Tauri desktop app,
 2.0.0, built from this repository without a signature. **None of it was tried on the company's network, with its
 installer, or on its data.** If people have an older version than 2.0.0, treat the rows about the old app as "Read".
+The code was cleaned up after the rehearsal. That changed publishing, downloads and which agents setup offers, but not
+how setup replaces the old app.
 
 ### What people see
 
@@ -101,10 +103,12 @@ installer, or on its data.** If people have an older version than 2.0.0, treat t
 | **That cannot be undone without a backup.** The old server refuses to start on an upgraded database ("Unrecognized or incomplete migration history"). Restoring the backup and starting the old server works. | Tested in the lab |
 | **`Client__LatestVersion` and `Client__MinimumVersion` survive the upgrade if the old deployment sets them.** The old release guide said to set them for each release. A leftover `Client__LatestVersion=2.x` means the old app never mentions 3.0. Remove both, and check that `/api/health` says `latestClientVersion` 3.0.0. | Tested in the lab |
 | The new server refuses clients below `Client__MinimumVersion` (default 2.0.0) and tells them where to download. | Tested |
+| Team pipelines copied from the 2.x templates keep working: every option they use still exists. One that sets `CLI_SHA256` stops at the switch, because the file it downloads changes. | Read |
+| The old app expected a package `official/publish`. The 3.0 helper brings its own `publish` skill, so people who have both see two. Revoke the package once nobody uses the old app: that removes it from every computer. | Read |
 | Keep that minimum at 2.0.0 or higher. Version 0.2 knows only the older API: with a lower minimum it fails later, and blames sign-in or the VPN. | Read |
 | Old 2.0.0 apps, command-line tools and scoped CI tokens keep working against the 3.0 server: browsing in the app; installing, publishing and exporting with the command-line tool. | Tested in the lab |
 | An old installer and `manifest.json` left in the downloads folder do no harm. The server no longer reads that file: the portal takes the helper's version from the signed `windows-x64/update.json`. | Tested in the lab; the change of file is covered by a test |
-| The upgrade also removes the four sample systems from the taxonomy (`TaxonomyCleanup`), so its list of systems starts empty. An admin adds the company's own under **Admin → Taxonomy**. | Tested on an empty database |
+| Added after the rehearsal: the upgrade also removes the four sample systems and the unused approved groups from the taxonomy (`TaxonomyCleanup`), so its list of systems starts empty. An admin adds the company's own under **Admin → Taxonomy**. | Tested on an empty database |
 | `copy-archives` moves archives between stores and checks every file. | Tested between disk and Azurite; never with Artifact Keeper |
 | The new server still runs on Artifact Keeper, so the archive move can wait. | Read; the code did not change |
 
@@ -177,8 +181,8 @@ These parts exist only for this move. Remove them in the public repository too, 
 | When | What |
 | --- | --- |
 | Nobody has the old app | `crates/agent-plugins-cli/src/commands/setup/desktop.rs`, `crates/agent-plugins-core/src/state/upgrade.rs`, and the setup steps that call them. Also `keep_installed` in `invocation.rs`, the import without a version in `reconcile.rs`, `directory_digest_with_leftovers` in `digest.rs`, and links that pass the address directly (`main.rs`) |
-| No pipeline or skill copy from before 3.0 is left | `--dry-run` as another name for `--preview` in `publish` and `publish-repo` (`cli.rs`) |
 | Same, and `Client__MinimumVersion` is 3.0.0 or higher | The portal's offers for older helpers (`isCurrentHelper` in `website/src/agent-choices.ts`) |
+| No pipeline or skill copy from before 3.0 is left | `--dry-run` as another name for `--preview` in `publish` and `publish-repo` (`cli.rs`) |
 | The archives are on Blob and the rollback window is over | The Artifact Keeper code in `server/src/storage.rs`, `copy-archives`, and their settings |
 | All of it is done | This file and the README line that points to it |
 

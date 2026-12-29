@@ -234,7 +234,7 @@ jobs:
           trap 'docker stop marketplace-api-ci' EXIT
           base=http://127.0.0.1:8080
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/api/health"
-          for file in / /schema/v2/source-manifest.schema.json /schema/v2/discovery.schema.json /downloads/linux-x64/agent-plugins /downloads/linux-x64/agent-plugins.tar.gz /downloads/windows-x64/agent-plugins.exe; do
+          for file in / /schema/v2/source-manifest.schema.json /schema/v2/discovery.schema.json /ci/azure-pipelines.yml /downloads/linux-x64/agent-plugins /downloads/linux-x64/agent-plugins.tar.gz /downloads/windows-x64/agent-plugins.exe; do
             curl -fsS -o /dev/null "$base$file"
           done
           docker exec marketplace-api-ci /app/downloads/linux-x64/agent-plugins --version
