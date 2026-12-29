@@ -264,7 +264,8 @@ describe("when the server fails", { concurrency: 4 }, () => {
     );
 });
 
-describe("tasks", { concurrency: 4 }, () => {
+// These count and search the whole catalog, so they come before the tasks that change it.
+describe("looking around", { concurrency: 4 }, () => {
   journey("find a plugin", "reader", "/", async (page) => {
     await button(page, "How it works").click();
     await says(dialog(page), "How plugins work");
@@ -332,11 +333,11 @@ describe("tasks", { concurrency: 4 }, () => {
     await screen(page, "sorted MCP servers");
   });
 
-  journey("hide a suggestion and bring it back", "reader", "/explore?q=notes", async (page) => {
+  journey("hide a suggestion and bring it back", "visitor", "/explore?q=notes", async (page) => {
     await button(page, /^Hide Meeting Notes/).click();
     await says(page, /^Hidden Meeting Notes/);
     await until(
-      () => server("reader", "preferences"),
+      () => server("visitor", "preferences"),
       (p) => p.exclusions.includes("developer/meeting-notes"),
       "Not hidden",
     );
@@ -345,7 +346,7 @@ describe("tasks", { concurrency: 4 }, () => {
     await screen(page, "a hidden plugin");
     await button(page, "Restore").click();
     await says(page, /^Restored Meeting Notes/);
-    assert.deepEqual((await server("reader", "preferences")).exclusions, []);
+    assert.deepEqual((await server("visitor", "preferences")).exclusions, []);
   });
 
   journey("jump with quick search", "reader", "/teams", async (page) => {
@@ -398,7 +399,9 @@ describe("tasks", { concurrency: 4 }, () => {
     await page.getByRole("menuitemradio", { name: "Dark" }).waitFor();
     await screen(page, "account menu");
   });
+});
 
+describe("tasks", { concurrency: 4 }, () => {
   journey("publish and look after a skill", "developer", "/publish", async (page) => {
     await text(page, "Prefer a standalone prompt instead of /publish?").click();
     await copies(button(page, "Copy standalone prompt"), /.{100}/s);
