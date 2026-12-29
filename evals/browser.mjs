@@ -29,7 +29,6 @@ const used = new Set();
 
 export async function start() {
   browser = await chromium.launch({
-    executablePath: process.env.CHROME_BIN || undefined,
     args: [
       "--disable-dev-shm-usage",
       "--renderer-process-limit=4",

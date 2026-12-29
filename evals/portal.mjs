@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   count,
   helper,
@@ -28,11 +29,15 @@ const field = (scope, name) =>
 const link = (scope, name) => scope.getByRole("link", { name, exact: typeof name === "string" });
 const text = (scope, words) =>
   scope.getByText(words, { exact: typeof words === "string" }).filter({ visible: true });
-const says = (scope, words) => text(scope, words).first().waitFor();
+/** Looks without waitFor, which would first close the notification that may hold these words. */
+async function says(scope, words) {
+  const shown = text(scope, words).first();
+  for (const end = Date.now() + 8000; !(await shown.isVisible()); await pause(50))
+    assert.ok(Date.now() < end, `The page never said ${words}`);
+}
 const gone = (locator) => locator.first().waitFor({ state: "hidden" });
 const dialog = (page) => page.getByRole("dialog");
 const row = (page, text) => page.getByRole("row").filter({ hasText: text });
-const copied = (page) => page.evaluate(() => navigator.clipboard.readText());
 const address = (page) => new URL(page.url()).pathname + new URL(page.url()).search;
 
 /** One person doing one thing. A failure leaves a picture of the page as it was. */
@@ -44,6 +49,7 @@ function journey(name, user, path, run) {
       assert.deepEqual(page.problems, [], "The page logged errors");
     } catch (error) {
       await picture(page, `FAILED ${name}`);
+      if (page.problems.length) console.log(`${name}, logged by the page:`, page.problems);
       throw error;
     } finally {
       await page.context().close();
@@ -57,9 +63,27 @@ async function until(read, accept, what) {
   for (let tries = 0; tries < 60; tries++) {
     value = await read();
     if (accept(value)) return value;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await pause(150);
   }
   assert.fail(`${what}: ${JSON.stringify(value)?.slice(0, 300)}`);
+}
+
+/** Uses a copy button, and waits for its text. The browser has one clipboard, so tests take turns with it. */
+let clipboard = Promise.resolve();
+async function copies(control, expected) {
+  const page = control.page();
+  await control.waitFor({ timeout: 25000 });
+  const turn = clipboard.then(async () => {
+    await page.evaluate(() => navigator.clipboard.writeText(""));
+    await control.click();
+    await until(
+      () => page.evaluate(() => navigator.clipboard.readText()),
+      (words) => (expected instanceof RegExp ? expected.test(words) : words === expected),
+      "Copied",
+    );
+  });
+  clipboard = turn.catch(() => {});
+  await turn;
 }
 
 /** Switches tabs. Both panels count as visible for a moment. */
@@ -377,8 +401,7 @@ describe("tasks", { concurrency: 4 }, () => {
 
   journey("publish and look after a skill", "developer", "/publish", async (page) => {
     await text(page, "Prefer a standalone prompt instead of /publish?").click();
-    await button(page, "Copy standalone prompt").click();
-    assert.ok((await copied(page)).length > 100);
+    await copies(button(page, "Copy standalone prompt"), /.{100}/s);
 
     await open(page, "Upload files");
     const wrong = join(skill("wrong"), "notes.md");
@@ -428,8 +451,7 @@ describe("tasks", { concurrency: 4 }, () => {
 
     await text(page, /^Preview files/).click();
     await says(page, "Report the code.");
-    await button(page, "Copy file content").click();
-    assert.match(await copied(page), /^---\nname/);
+    await copies(button(page, "Copy file content"), /^---\nname/);
     await button(page, /^check\.py/).click();
     await page.locator("[data-slot=code-editor]").getByText("print").first().waitFor();
     await screen(page, "a script");
@@ -443,7 +465,10 @@ describe("tasks", { concurrency: 4 }, () => {
     assert.equal(download.suggestedFilename(), "data.bin");
 
     await text(page, "About this plugin").click();
-    await button(page, "Copy /publish update data-team/build-log-codes").click();
+    await copies(
+      button(page, "Copy /publish update data-team/build-log-codes"),
+      "/publish update data-team/build-log-codes",
+    );
     await button(page, "Edit").click();
     await button(page, "Remove SG-Release").click();
     await field(page, "AD / Entra Security Groups").fill("SG-Reports");
@@ -508,8 +533,7 @@ describe("tasks", { concurrency: 4 }, () => {
   });
 
   journey("publish an MCP server and review it", "installer", "/publish", async (page) => {
-    await button(page, "Copy /publish").click();
-    assert.equal(await copied(page), "/publish");
+    await copies(button(page, "Copy /publish"), "/publish");
     await open(page, "Connect MCP server");
     await open(page, "Ask OpenCode");
     await open(page, "Connect MCP server");
@@ -539,8 +563,7 @@ describe("tasks", { concurrency: 4 }, () => {
     await send("1.0.0");
     await screen(page, "a server waiting for review");
     await text(page, "Preview server settings").click();
-    await button(page, "Copy mcp.json").click();
-    assert.match(await copied(page), /QUEUE_TOKEN/);
+    await copies(button(page, "Copy mcp.json"), /QUEUE_TOKEN/);
 
     const admin = await visit("developer", "/admin");
     await open(admin, /^Reviews/);
@@ -641,8 +664,7 @@ describe("tasks", { concurrency: 4 }, () => {
     const token = field(page, "New API token");
     await token.click();
     assert.match(await token.inputValue(), /^ap_read_/);
-    await button(page, "Copy API token").click();
-    assert.match(await copied(page), /^ap_read_/);
+    await copies(button(page, "Copy API token"), /^ap_read_/);
     await screen(page, "a new token");
     await button(page, "Done").click();
     await gone(token);
@@ -826,12 +848,17 @@ describe("tasks", { concurrency: 4 }, () => {
     assert.deepEqual(await has(), []);
     await button(page, "Install SQL Migration Review").click();
     await button(dialog(page), "Install for OpenCode").click();
-    await button(dialog(page), "Copy /official-sql-migration-review").click({ timeout: 25000 });
-    assert.equal(await copied(page), "/official-sql-migration-review");
+    await copies(
+      button(dialog(page), "Copy /official-sql-migration-review"),
+      "/official-sql-migration-review",
+    );
     await screen(page, "installed");
     await button(dialog(page), "Done").click();
     assert.deepEqual(await has(), [SQL]);
-    await button(page, "Copy /official-sql-migration-review").first().click();
+    await copies(
+      button(page, "Copy /official-sql-migration-review").first(),
+      "/official-sql-migration-review",
+    );
     await button(page, "Uninstall SQL Migration Review").click();
     await approve(page, "Uninstall plugin", { name: "reviewing an uninstall" });
     await button(page, "Install SQL Migration Review").waitFor();
@@ -847,8 +874,7 @@ describe("tasks", { concurrency: 4 }, () => {
 
     // A bundle with a server that needs a key.
     await page.goto(lab.url + "/bundles/data-team/starter-kit");
-    await button(page, "Copy share link").click();
-    assert.match(await copied(page), /\/bundles\/data-team\/starter-kit$/);
+    await copies(button(page, "Copy share link"), /\/bundles\/data-team\/starter-kit$/);
     await text(page, "About this bundle").click();
     await button(page, "Install Data Engineering Starter Kit").click();
     await dialog(page)
@@ -911,16 +937,20 @@ describe("tasks", { concurrency: 4 }, () => {
     await page.reload();
 
     await button(page, /Manage$/).click();
-    await button(page, "Copy diagnostics").click();
-    assert.match(await copied(page), /eval-desktop/);
+    await copies(button(page, "Copy diagnostics"), /eval-desktop/);
     await button(page, "Uninstall Agent Plugins").click();
     await dialog(page).getByText("Stays untouched").waitFor();
     // Only an installed helper may remove itself, and the lab runs one straight from the build folder.
     const refusal = dialog(page).getByText(/^Only the installed copy/);
     await refusal.waitFor({ timeout: 25000 });
     await screen(page, "a helper that refuses");
+    const asked = page.links.length;
     await button(dialog(page), "Try again").click();
-    await gone(refusal);
+    await until(
+      () => page.links.length,
+      (links) => links > asked,
+      "The helper was not asked again",
+    );
     await refusal.waitFor({ timeout: 25000 });
     await button(dialog(page), "Close").last().click();
     await gone(dialog(page));

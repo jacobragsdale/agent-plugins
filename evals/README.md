@@ -28,7 +28,7 @@ Every contract checks a normal case and a forced failure. `list` prints both.
 
 ## Portal
 
-Build `website/dist` ([how](../AGENTS.md)) and install the Chromium its Playwright version expects, or set `CHROME_BIN`. Then run:
+Build `website/dist` ([how](../AGENTS.md)) and install the small Chromium its Playwright version expects. Full Chrome opens helper links itself, so the tests don't use it. Then run:
 
 ```sh
 node website/node_modules/.pnpm/playwright-core@*/node_modules/playwright-core/cli.js install chromium-headless-shell
@@ -36,7 +36,7 @@ python3 -m evals portal --build
 python3 -m evals portal --only "publish"
 ```
 
-A headless browser uses the portal the way people do, against the real server and helper. It takes about a minute and a half.
+A headless browser uses the portal the way people do, against the real server and helper. It takes about a minute and a half. Run one at a time: a container that starts or stops nearby can make the browser drop a request.
 
 | Tests | What they check |
 |---|---|

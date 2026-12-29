@@ -48,7 +48,6 @@ def portal(only=None):
             PATH=os.environ["PATH"],
             HOME=str(l.root),
             PORTAL_LAB=str(config),
-            CHROME_BIN=os.environ.get("CHROME_BIN", ""),
             PLAYWRIGHT_BROWSERS_PATH=os.environ.get(
                 "PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright")
             ),

@@ -5,10 +5,8 @@ import http.client
 import json
 import re
 import secrets
-import shutil
 import ssl
 import urllib.parse
-from pathlib import Path
 
 from .lab import BUNDLE, ROOT, SQL, check, digest
 
@@ -663,35 +661,3 @@ def consume(p):
         "Portable export lost skill",
     )
     check(installed(user) == {pkg}, "Export changed local enrollment")
-
-
-def portal(p):
-    """Exercise the SPA with a detection stub, real Web Crypto and a real helper."""
-    import os
-
-    from .lab import run
-
-    check((ROOT / "website/dist/index.html").exists(), "Build website/dist first")
-    stub = p.root / "opencode"
-    stub.write_text('#!/bin/sh\ntest "$1" = --version && echo "opencode v2.6.6"\n')
-    stub.chmod(0o700)
-    p.env["PATH"] = str(p.root) + ":/usr/bin:/bin"
-    p.setup()
-    node = shutil.which("node")
-    check(node, "Node required")
-    env = dict(
-        p.env,
-        CHROME_BIN=os.environ.get("CHROME_BIN", ""),
-        PLAYWRIGHT_BROWSERS_PATH=os.environ.get(
-            "PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright")
-        ),
-    )
-    result = json.loads(
-        run([node, ROOT / "evals/portal.mjs", p.lab.url + "/p/" + SQL], env=env, cwd=p.root, timeout=65)
-    )
-    check(
-        result["dispatches"] == 2 and installed(p) == {SQL} and skill(p).exists(),
-        "Portal did not dispatch both reviews and install exactly once",
-    )
-    p.review(SQL, "uninstall")
-    check(not installed(p), "Portal cleanup failed")
