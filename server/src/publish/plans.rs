@@ -204,7 +204,7 @@ pub async fn supersede_older_repo_plans(
 pub fn parse_plan_id(raw: &str) -> Result<Uuid> {
     Uuid::parse_str(raw.trim()).map_err(|_| {
         Error::invalid(format!(
-            "{raw:?} is not a valid plan ID. Pass the planId returned by --dry-run."
+            "{raw:?} is not a valid plan ID. Pass the planId the preview returned."
         ))
     })
 }

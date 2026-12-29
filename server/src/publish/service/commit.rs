@@ -49,6 +49,59 @@ pub(super) async fn execute(
     Ok(publish.run(state, intent).await?)
 }
 
+/// A direct publish whose files match the live version: updates the listing and who may read it,
+/// under the same checks and plan as any other publish.
+pub(super) async fn execute_listing_only(
+    state: &AppState,
+    user: &Identity,
+    input: &PublishInput,
+    checked: CheckedArchive,
+) -> std::result::Result<PublishedVersion, CheckFailure> {
+    let publish = PreparedPublish::prepare(state, user, input, Some(checked)).await?;
+    let ns = &input.namespace;
+    let mut tx = state.db.begin().await.map_err(Error::from)?;
+    crate::db::lock(&mut tx, ns).await?;
+    if let Some(plan_id) = input.if_plan {
+        let existing = load_package(&mut tx, ns, &input.package_id).await?;
+        if let Some(replay) = publish
+            .verify_plan(&mut tx, state, plan_id, existing.as_ref())
+            .await?
+        {
+            return Ok(replay.version);
+        }
+    }
+    let (version, _) = update_listing_only(
+        &mut tx,
+        state,
+        user,
+        ns,
+        &input.package_id,
+        ListingChange {
+            checked: &publish.checked,
+            tags: &publish.tags,
+            provenance: None,
+            visibility: input.visibility,
+            groups: &input.groups,
+        },
+    )
+    .await?;
+    crate::access::rules::apply_publish_access(
+        &mut tx,
+        &publish.canonical_id,
+        input.visibility.map(Visibility::as_db),
+        &input.groups,
+        &user.account,
+    )
+    .await?;
+    if let Some(plan_id) = input.if_plan {
+        let recorded = serde_json::to_value(&version).unwrap_or(Value::Null);
+        plans::mark_applied(&mut tx, plan_id, "applied", &recorded).await?;
+    }
+    plans::invalidate_for_package(&mut tx, ns, &input.package_id).await?;
+    tx.commit().await.map_err(Error::from)?;
+    Ok(version)
+}
+
 /// Applies an audited listing-only revision update without bumping runtime version or reinstalling.
 pub(super) async fn apply_listing_only(
     state: &AppState,
@@ -60,22 +113,69 @@ pub(super) async fn apply_listing_only(
     dry_run: bool,
 ) -> std::result::Result<(PublishedVersion, i32), CheckFailure> {
     check_target(user, ns, package_id)?;
-    let enforce =
-        checked.has_sidecar || state.config.flag("Publishing__EnforceMetadataFloor", false);
-
     let mut tx = state.db.begin().await.map_err(Error::from)?;
     crate::db::lock(&mut tx, ns).await?;
-    let Some(mut pkg) = load_package(&mut tx, ns, package_id).await? else {
+    let updated = update_listing_only(
+        &mut tx,
+        state,
+        user,
+        ns,
+        package_id,
+        ListingChange {
+            checked,
+            tags: &checked.package.tags,
+            provenance,
+            visibility: None,
+            groups: &[],
+        },
+    )
+    .await?;
+    if dry_run {
+        tx.rollback().await.map_err(Error::from)?;
+    } else {
+        tx.commit().await.map_err(Error::from)?;
+    }
+    Ok(updated)
+}
+
+/// What a listing-only update writes, and the readers its audience floor must allow for.
+struct ListingChange<'a> {
+    checked: &'a CheckedArchive,
+    tags: &'a [String],
+    provenance: Option<&'a Provenance>,
+    visibility: Option<Visibility>,
+    groups: &'a [String],
+}
+
+async fn update_listing_only(
+    tx: &mut PgConnection,
+    state: &AppState,
+    user: &Identity,
+    ns: &str,
+    package_id: &str,
+    change: ListingChange<'_>,
+) -> std::result::Result<(PublishedVersion, i32), CheckFailure> {
+    let checked = change.checked;
+    let enforce =
+        checked.has_sidecar || state.config.flag("Publishing__EnforceMetadataFloor", false);
+    let Some(mut pkg) = load_package(&mut *tx, ns, package_id).await? else {
         return Err(Error::not_found(&format!("The package {ns}/{package_id}")).into());
     };
     let Some(live) = pkg.latest_version().cloned() else {
         return Err(Error::not_found(&format!("Live version of {ns}/{package_id}")).into());
     };
-    check_source_control(&pkg, provenance)?;
+    check_source_control(&pkg, change.provenance)?;
 
     if enforce {
-        let audience =
-            determine_audience_floor(state, ns, package_id, None, &[], Some(&pkg)).await?;
+        let audience = determine_audience_floor(
+            state,
+            ns,
+            package_id,
+            change.visibility,
+            change.groups,
+            Some(&pkg),
+        )
+        .await?;
         if audience != AudienceFloor::Personal {
             // Re-validate stored normalized metadata against the shared/official floor.
             let skills_val = serde_json::to_value(&checked.package.skills).ok();
@@ -118,7 +218,7 @@ pub(super) async fn apply_listing_only(
     }
 
     let next_rev = pkg.listing_revision + 1;
-    let tags = merge_tags(&[], &checked.package.tags);
+    let tags = merge_tags(&[], change.tags);
     let now = Utc::now();
     let allowed_domains = state.config.list("Mcp__AllowedRemoteDomains");
     let canonical_id = format!("{ns}/{package_id}");
@@ -136,66 +236,61 @@ pub(super) async fn apply_listing_only(
         .map(|n| clip_str(n, 120))
         .unwrap_or_else(|| pkg.name.clone());
 
-    if !dry_run {
-        sqlx::query(
-            r#"UPDATE "Packages"
-               SET "Name" = $1,
-                   "Description" = $2,
-                   "Tags" = $3,
-                   "ListingRevision" = $4,
-                   "ListingDigest" = $5,
-                   "ListingJson" = $6,
-                   "UpdatedAt" = $7
-               WHERE "Id" = $8"#,
-        )
-        .bind(&updated_name)
-        .bind(&updated_desc)
-        .bind(&tags)
-        .bind(next_rev)
-        .bind(&checked.listing_digest)
-        .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
-        .bind(now)
-        .bind(pkg.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(Error::from)?;
+    sqlx::query(
+        r#"UPDATE "Packages"
+           SET "Name" = $1,
+               "Description" = $2,
+               "Tags" = $3,
+               "ListingRevision" = $4,
+               "ListingDigest" = $5,
+               "ListingJson" = $6,
+               "UpdatedAt" = $7
+           WHERE "Id" = $8"#,
+    )
+    .bind(&updated_name)
+    .bind(&updated_desc)
+    .bind(&tags)
+    .bind(next_rev)
+    .bind(&checked.listing_digest)
+    .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
+    .bind(now)
+    .bind(pkg.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(Error::from)?;
 
-        sqlx::query(
-            r#"UPDATE "PackageVersions"
-               SET "ListingRevision" = $1,
-                   "ListingDigest" = $2,
-                   "ListingJson" = $3,
-                   "SkillsJson" = $4,
-                   "McpServersJson" = $5,
-                   "Tags" = $6
-               WHERE "Id" = $7"#,
-        )
-        .bind(next_rev)
-        .bind(&checked.listing_digest)
-        .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
-        .bind(sqlx::types::Json(&checked.package.skills))
-        .bind(sqlx::types::Json(&checked.package.mcp_servers))
-        .bind(&tags)
-        .bind(live.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(Error::from)?;
+    sqlx::query(
+        r#"UPDATE "PackageVersions"
+           SET "ListingRevision" = $1,
+               "ListingDigest" = $2,
+               "ListingJson" = $3,
+               "SkillsJson" = $4,
+               "McpServersJson" = $5,
+               "Tags" = $6
+           WHERE "Id" = $7"#,
+    )
+    .bind(next_rev)
+    .bind(&checked.listing_digest)
+    .bind(checked.package.listing.as_ref().map(sqlx::types::Json))
+    .bind(sqlx::types::Json(&checked.package.skills))
+    .bind(sqlx::types::Json(&checked.package.mcp_servers))
+    .bind(&tags)
+    .bind(live.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(Error::from)?;
 
-        crate::db::audit(
-            &mut tx,
-            &user.account,
-            "listing.update",
-            &canonical_id,
-            Some(&format!(
-                "v{} listing rev {} (metadata-only)",
-                live.version, next_rev
-            )),
-        )
-        .await?;
-        tx.commit().await.map_err(Error::from)?;
-    } else {
-        tx.rollback().await.map_err(Error::from)?;
-    }
+    crate::db::audit(
+        &mut *tx,
+        &user.account,
+        "listing.update",
+        &canonical_id,
+        Some(&format!(
+            "v{} listing rev {} (metadata-only)",
+            live.version, next_rev
+        )),
+    )
+    .await?;
 
     pkg.name = updated_name;
     pkg.description = updated_desc;
@@ -434,7 +529,7 @@ impl<'a> PreparedPublish<'a> {
     ) -> Result<Option<CommitResult>> {
         let Some(plan) = plans::load_plan(conn, plan_id).await? else {
             return Err(plans::plan_drift(format!(
-                "Publish plan {plan_id} was not found. Run --dry-run to generate a fresh plan."
+                "Publish plan {plan_id} was not found. Preview it again to get a new plan."
             )));
         };
         if plan.kind != plans::KIND_PACKAGE {
@@ -458,18 +553,18 @@ impl<'a> PreparedPublish<'a> {
                 }
             }
             return Err(plans::plan_drift(format!(
-                "Publish plan {plan_id} was already applied. Run --dry-run for a new release."
+                "Publish plan {plan_id} was already applied. Preview the next release first."
             )));
         }
         if plan.status != "pending" {
             return Err(plans::plan_drift(format!(
-                "Publish plan {plan_id} is no longer active (status: {}). Run --dry-run again.",
+                "Publish plan {plan_id} is no longer active (status: {}). Preview it again.",
                 plan.status
             )));
         }
         if plan.expires_at <= Utc::now() {
             return Err(plans::plan_drift(format!(
-                "Publish plan {plan_id} expired. Run --dry-run to preview again and re-approve."
+                "Publish plan {plan_id} expired. Preview it again and ask for approval."
             )));
         }
         if !plan.actor.eq_ignore_ascii_case(&self.user.account) {
@@ -489,18 +584,18 @@ impl<'a> PreparedPublish<'a> {
         }
         if plan.archive_digest != self.digest {
             return Err(plans::plan_drift(
-                "Package bytes changed since the preview. Run --dry-run again before releasing.",
+                "Package bytes changed since the preview. Preview it again before publishing.",
             ));
         }
         let requested_vis = self.input.visibility.map(|v| v.as_db().to_string());
         if plan.target_visibility != requested_vis {
             return Err(plans::plan_drift(
-                "Requested visibility differs from the previewed plan. Run --dry-run again.",
+                "Requested visibility differs from the previewed plan. Preview it again.",
             ));
         }
         if plan.policy_digest != policy_digest(state) {
             return Err(plans::plan_drift(
-                "Marketplace publishing policy changed since the preview. Run --dry-run again.",
+                "Marketplace publishing policy changed since the preview. Preview it again.",
             ));
         }
         if let Some(pkg) = existing {
@@ -511,7 +606,7 @@ impl<'a> PreparedPublish<'a> {
             });
             if plan.live_revisions_json.0 != current_rev {
                 return Err(plans::plan_drift(
-                    "The live package changed since the preview. Run --dry-run to inspect the updated diff.",
+                    "The live package changed since the preview. Preview it again to see the new difference.",
                 ));
             }
         }
@@ -858,12 +953,12 @@ fn check_source_control(pkg: &PackageRow, provenance: Option<&Provenance>) -> Re
             if !pkg.managed_by_git {
                 let reason = if pkg.detached_at.is_some() {
                     format!(
-                        "{}/{} was detached from Git and is now directly managed. A team owner must approve re-adoption before CI can publish it again.",
+                        "{}/{} was detached from Git and is now directly managed. An owner has to move it back to Git on its page before CI can publish it.",
                         pkg.namespace, pkg.package_id
                     )
                 } else {
                     format!(
-                        "{}/{} is directly managed and cannot be taken over silently by Git CI. A team owner must approve adoption first.",
+                        "{}/{} is directly managed, so CI can't publish it. An owner has to move it to Git on its page first.",
                         pkg.namespace, pkg.package_id
                     )
                 };
@@ -925,6 +1020,34 @@ fn check_source_control(pkg: &PackageRow, provenance: Option<&Provenance>) -> Re
     Ok(())
 }
 
+/// The access rules as they will be once this publish has applied its visibility and groups.
+pub(super) async fn rules_after_publish(
+    state: &AppState,
+    ns: &str,
+    package_id: &str,
+    requested_visibility: Option<Visibility>,
+    requested_groups: &[String],
+) -> Result<std::collections::HashMap<String, crate::access::Rule>> {
+    let mut rules = crate::access::load_rules(&state.db).await?;
+    if requested_visibility.is_some() || !requested_groups.is_empty() {
+        rules
+            .entry(format!("{ns}/{package_id}"))
+            .and_modify(|r| {
+                if let Some(vis) = requested_visibility {
+                    r.visibility = vis;
+                }
+                r.groups.extend(requested_groups.iter().cloned());
+            })
+            .or_insert(crate::access::Rule {
+                visibility: requested_visibility.unwrap_or(Visibility::Private),
+                user_ids: Vec::new(),
+                teams: Vec::new(),
+                groups: requested_groups.to_vec(),
+            });
+    }
+    Ok(rules)
+}
+
 async fn determine_audience_floor(
     state: &AppState,
     ns: &str,
@@ -944,24 +1067,14 @@ async fn determine_audience_floor(
     if kind.as_deref() == Some("Team") {
         return Ok(AudienceFloor::Shared);
     }
-    let mut rules = crate::access::load_rules(&state.db).await?;
-    if requested_visibility.is_some() || !requested_groups.is_empty() {
-        let target = format!("{ns}/{package_id}");
-        rules
-            .entry(target)
-            .and_modify(|r| {
-                if let Some(vis) = requested_visibility {
-                    r.visibility = vis;
-                }
-                r.groups.extend(requested_groups.iter().cloned());
-            })
-            .or_insert(crate::access::Rule {
-                visibility: requested_visibility.unwrap_or(Visibility::Private),
-                user_ids: Vec::new(),
-                teams: Vec::new(),
-                groups: requested_groups.to_vec(),
-            });
-    }
+    let rules = rules_after_publish(
+        state,
+        ns,
+        package_id,
+        requested_visibility,
+        requested_groups,
+    )
+    .await?;
     let (is_private, lists) = crate::access::effective(&rules, ns, Some(package_id));
     let personal_only = is_private
         && lists

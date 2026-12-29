@@ -194,6 +194,16 @@ pub async fn apply_listing_update(
     commit::apply_listing_only(state, user, ns, package_id, checked, provenance, dry_run).await
 }
 
+/// Publishes a listing change whose files match the live version. No new version is created.
+pub async fn publish_listing(
+    state: &AppState,
+    user: &Identity,
+    input: &PublishInput,
+    checked: CheckedArchive,
+) -> std::result::Result<PublishedVersion, CheckFailure> {
+    commit::execute_listing_only(state, user, input, checked).await
+}
+
 /// Publish only after validating the request and inspecting the archive.
 pub async fn publish_package(
     state: &AppState,
@@ -213,6 +223,9 @@ pub async fn dry_run_package(
     input: &PublishInput,
     pre_checked: Option<CheckedArchive>,
 ) -> std::result::Result<DryRunView, CheckFailure> {
+    // An archive is checked before the preview only when no version was asked for. Asking for one
+    // always creates it, even when only the listing changed.
+    let version_requested = pre_checked.is_none();
     let (result, previous) =
         commit::execute(state, user, input, pre_checked.clone(), Intent::Preview).await?;
     let files = compare_files(state, &input.archive, previous.as_deref()).await?;
@@ -230,7 +243,9 @@ pub async fn dry_run_package(
     };
     let digest_cmp = compare_digests(state, &input.namespace, &input.package_id, &checked).await?;
     let (metadata_only, display_version) = match digest_cmp {
-        DigestComparison::MetadataOnly { live_version, .. } => (true, live_version),
+        DigestComparison::MetadataOnly { live_version, .. } if !version_requested => {
+            (true, live_version)
+        }
         _ => (false, ver.version),
     };
     let side_effects: Vec<String> = checked
@@ -239,9 +254,14 @@ pub async fn dry_run_package(
         .iter()
         .map(|e| e.as_str().to_string())
         .collect();
-    let effective_readers =
-        describe_effective_readers(state, &input.namespace, &input.package_id, input.visibility)
-            .await?;
+    let effective_readers = describe_effective_readers(
+        state,
+        &input.namespace,
+        &input.package_id,
+        input.visibility,
+        &input.groups,
+    )
+    .await?;
     let next_edit_control = if input.provenance.is_some() {
         "git".to_string()
     } else {
@@ -310,25 +330,21 @@ async fn describe_effective_readers(
     ns: &str,
     package_id: &str,
     requested_visibility: Option<crate::publish::model::Visibility>,
+    requested_groups: &[String],
 ) -> Result<String> {
     let kind: Option<String> =
         sqlx::query_scalar(r#"SELECT "Kind" FROM "Publishers" WHERE "Namespace" = $1"#)
             .bind(ns)
             .fetch_optional(&state.db)
             .await?;
-    let mut rules = crate::access::load_rules(&state.db).await?;
-    if let Some(vis) = requested_visibility {
-        let target = format!("{ns}/{package_id}");
-        rules
-            .entry(target)
-            .and_modify(|r| r.visibility = vis)
-            .or_insert(crate::access::Rule {
-                visibility: vis,
-                user_ids: Vec::new(),
-                teams: Vec::new(),
-                groups: Vec::new(),
-            });
-    }
+    let rules = commit::rules_after_publish(
+        state,
+        ns,
+        package_id,
+        requested_visibility,
+        requested_groups,
+    )
+    .await?;
     let (is_private, lists) = crate::access::effective(&rules, ns, Some(package_id));
     if !is_private {
         return Ok("Everyone in the marketplace (public)".to_string());

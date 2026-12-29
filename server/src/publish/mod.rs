@@ -34,10 +34,10 @@ use model::{
     DeprecationRequest, PublishInput, ReviewRequest, Visibility, MAX_ARCHIVE_BYTES, MAX_FILES,
     MAX_UPLOAD_REQUEST_BYTES,
 };
-use repo::{publish_repository, render_markdown, RepositoryInput};
+use repo::{publish_repository, RepositoryInput};
 use service::{
-    adopt_git, apply_listing_update, compare_digests, decide_review, delete_package, detach_git,
-    dry_run_package, list_public_reviews, next_version, publish_package, purge_version,
+    adopt_git, compare_digests, decide_review, delete_package, detach_git, dry_run_package,
+    list_public_reviews, next_version, publish_listing, publish_package, purge_version,
     set_deprecation, set_revoked, set_yanked, DigestComparison,
 };
 
@@ -237,54 +237,6 @@ async fn publish_handler(
         None
     };
 
-    if !explicit_version && groups.is_empty() && dry_run_raw.as_deref() != Some("true") {
-        if let Some(checked) = &pre_checked {
-            if matches!(
-                compare_digests(&state, &ns, &package_id, checked).await?,
-                DigestComparison::MetadataOnly { .. }
-            ) {
-                let archive_digest = agent_plugins_package::hash::sha256_hex(&prepared_archive);
-                if let Some(plan_id) = if_plan {
-                    let mut conn = state.db.acquire().await?;
-                    let Some(plan) = plans::load_plan(&mut conn, plan_id).await? else {
-                        return Err(plans::plan_drift(format!(
-                            "Publish plan {plan_id} was not found. Run --dry-run again."
-                        )));
-                    };
-                    if plan.status == "applied"
-                        && plan.actor.eq_ignore_ascii_case(&user.account)
-                        && plan.namespace == ns
-                        && plan.package_id.as_deref() == Some(package_id.as_str())
-                        && plan.archive_digest == archive_digest
-                    {
-                        if let Some(recorded) = plan.result_json {
-                            if let Ok(ver) =
-                                serde_json::from_value::<model::PublishedVersion>(recorded.0)
-                            {
-                                return Ok((StatusCode::OK, Json(ver)).into_response());
-                            }
-                        }
-                    }
-                    if plan.status != "pending" || plan.archive_digest != archive_digest {
-                        return Err(plans::plan_drift(format!(
-                            "Publish plan {plan_id} no longer matches this upload. Run --dry-run again."
-                        )));
-                    }
-                }
-                let (ver, _) =
-                    apply_listing_update(&state, &user, &ns, &package_id, checked, None, false)
-                        .await
-                        .map_err(CheckFailure::into_error)?;
-                if let Some(plan_id) = if_plan {
-                    let mut conn = state.db.acquire().await?;
-                    let recorded = serde_json::to_value(&ver).unwrap_or(serde_json::Value::Null);
-                    plans::mark_applied(&mut conn, plan_id, "applied", &recorded).await?;
-                }
-                return Ok((StatusCode::OK, Json(ver)).into_response());
-            }
-        }
-    }
-
     let request = PublishInput {
         namespace: ns.clone(),
         package_id: package_id.clone(),
@@ -303,6 +255,18 @@ async fn publish_handler(
             .await
             .map_err(CheckFailure::into_error)?;
         return Ok((StatusCode::OK, Json(preview)).into_response());
+    }
+
+    if let Some(checked) = &pre_checked {
+        if matches!(
+            compare_digests(&state, &ns, &package_id, checked).await?,
+            DigestComparison::MetadataOnly { .. }
+        ) {
+            let version = publish_listing(&state, &user, &request, checked.clone())
+                .await
+                .map_err(CheckFailure::into_error)?;
+            return Ok((StatusCode::OK, Json(version)).into_response());
+        }
     }
 
     let committed = publish_package(&state, &user, request, pre_checked)
@@ -407,19 +371,6 @@ async fn publish_repo_handler(
     } else {
         StatusCode::OK
     };
-
-    if wants_markdown(&headers) {
-        let base_url = state
-            .config
-            .value("Server__PublicBaseUrl", "https://localhost:8080");
-        let markdown = render_markdown(&report, &base_url);
-        return Ok((
-            status,
-            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-            markdown,
-        )
-            .into_response());
-    }
 
     Ok((status, Json(report)).into_response())
 }
@@ -628,16 +579,4 @@ async fn read_bounded_text(mut field: axum::extract::multipart::Field<'_>) -> Re
 
 fn optional_field(text: String) -> Option<String> {
     blank(Some(&text))
-}
-
-fn wants_markdown(headers: &HeaderMap) -> bool {
-    headers.get_all(header::ACCEPT).iter().any(|value| {
-        value.to_str().ok().is_some_and(|text| {
-            text.split(',').any(|part| {
-                part.split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/markdown"))
-            })
-        })
-    })
 }

@@ -4,11 +4,9 @@ use super::archive::{
 };
 use super::model::{
     approval_text, is_internal_url, merge_tags, normalize_tags, trust_tier, DryRunFile,
-    McpServerFacts, PublishInput, RemovedPackage, RepositoryPackage, RepositoryPublish, SemVer,
-    ValidationError, Visibility, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED, APPROVAL_PENDING,
-    APPROVAL_REJECTED, MAX_FILES,
+    McpServerFacts, PublishInput, SemVer, Visibility, APPROVAL_APPROVED, APPROVAL_NOT_REQUIRED,
+    APPROVAL_PENDING, APPROVAL_REJECTED, MAX_FILES,
 };
-use super::repo::render_markdown;
 use super::routes;
 use super::service::publish_package;
 use crate::auth::Team;
@@ -440,7 +438,7 @@ async fn prepare_upload_and_inspect_validation_rules() {
 }
 
 #[test]
-fn markdown_rendering_and_diff_files_parity() {
+fn a_diff_names_each_file_as_same_changed_new_or_removed() {
     let mut live = BTreeMap::new();
     live.insert("a.md".to_string(), b"same".to_vec());
     live.insert("b.md".to_string(), b"old".to_vec());
@@ -472,87 +470,6 @@ fn markdown_rendering_and_diff_files_parity() {
             },
         ]
     );
-
-    let report = RepositoryPublish {
-        namespace: "repo".to_string(),
-        dry_run: false,
-        plan_id: None,
-        expires_at: None,
-        source_root: None,
-        provenance_mode: None,
-        packages: vec![
-            RepositoryPackage {
-                package_id: Some("notes".to_string()),
-                path: "skills/notes".to_string(),
-                action: "unchanged".to_string(),
-                version: Some("1.0.0".to_string()),
-                live_version: Some("1.0.0".to_string()),
-                listing_revision: None,
-                content_digest: None,
-                listing_digest: None,
-                tags: Vec::new(),
-                errors: Vec::new(),
-                files: Vec::new(),
-                warnings: Vec::new(),
-            },
-            RepositoryPackage {
-                package_id: Some("review".to_string()),
-                path: "skills/review".to_string(),
-                action: "published".to_string(),
-                version: Some("1.0.1".to_string()),
-                live_version: Some("1.0.0".to_string()),
-                listing_revision: None,
-                content_digest: None,
-                listing_digest: None,
-                tags: Vec::new(),
-                errors: Vec::new(),
-                files: vec![DryRunFile {
-                    path: "skills/review/checklist.md".to_string(),
-                    status: "changed".to_string(),
-                }],
-                warnings: Vec::new(),
-            },
-        ],
-        removed: vec![RemovedPackage {
-            package_id: "old".to_string(),
-            action: "reported".to_string(),
-        }],
-        failed: false,
-    };
-    let md = render_markdown(&report, "https://marketplace.test/");
-    assert!(md.starts_with("### repo: published 1, 1 unchanged\n"));
-    assert!(md.contains("[review](https://marketplace.test/p/repo/review)"));
-    assert!(md.contains("1.0.0 \u{2192} 1.0.1"));
-    assert!(md.contains("changed `skills/review/checklist.md`"));
-    assert!(md.contains("No longer in the repository (publish with prune to archive them): old."));
-
-    let failed_report = RepositoryPublish {
-        namespace: "repo".to_string(),
-        dry_run: false,
-        plan_id: None,
-        expires_at: None,
-        source_root: None,
-        provenance_mode: None,
-        packages: vec![RepositoryPackage {
-            package_id: None,
-            path: "skills/broken".to_string(),
-            action: "failed".to_string(),
-            version: None,
-            live_version: None,
-            listing_revision: None,
-            content_digest: None,
-            listing_digest: None,
-            tags: Vec::new(),
-            errors: vec![ValidationError::new("SKILL.md", "missing header")],
-            files: Vec::new(),
-            warnings: Vec::new(),
-        }],
-        removed: Vec::new(),
-        failed: true,
-    };
-    let failed_md = render_markdown(&failed_report, "https://marketplace.test");
-    assert!(failed_md.starts_with("### repo: 1 of 1 failed, so nothing was published\n"));
-    assert!(failed_md.contains("- `SKILL.md`: missing header"));
 }
 
 // =========================================================================
@@ -1377,7 +1294,7 @@ async fn pg_yank_revoke_deprecate_purge_and_delete() {
 }
 
 #[tokio::test]
-async fn pg_repository_publish_markdown_prune_and_detach_git() {
+async fn pg_repository_publish_prune_and_detach_git() {
     let Some(h) = TestHarness::setup().await else {
         return;
     };
@@ -1491,7 +1408,7 @@ async fn pg_repository_publish_markdown_prune_and_detach_git() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // 4. Rerun with review edited + notes removed -> Markdown response + reported; then prune -> archived.
+    // 4. Rerun with review edited + notes removed -> reported; then prune -> archived.
     let repo_zip_2 = make_zip(&[
         (
             "skills-main/skills/review/SKILL.md",
@@ -1524,21 +1441,25 @@ async fn pg_repository_publish_markdown_prune_and_detach_git() {
         .method(Method::POST)
         .uri("/namespaces/repo/publish-repo")
         .header(header::CONTENT_TYPE, ct)
-        .header(header::ACCEPT, "text/markdown")
         .body(Body::from(body))
         .unwrap();
-    let (status, headers, bytes) = h.send(&pipeline, req).await;
+    let (status, _, bytes) = h.send(&pipeline, req).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(headers
-        .get(header::CONTENT_TYPE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("text/markdown"));
-    let md = String::from_utf8(bytes).unwrap();
-    assert!(md.starts_with("### repo: published 1, 1 unchanged"), "{md}");
-    assert!(md.contains("1.0.0 \u{2192} 1.0.1"), "{md}");
-    assert!(md.contains("notes"), "{md}");
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    let package = |id: &str| {
+        report["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["packageId"] == id)
+            .unwrap_or_else(|| panic!("{id} in {report}"))
+    };
+    assert_eq!(package("review")["action"], "published");
+    assert_eq!(package("review")["liveVersion"], "1.0.0");
+    assert_eq!(package("review")["version"], "1.0.1");
+    assert_eq!(package("warehouse")["action"], "unchanged");
+    assert_eq!(report["removed"][0]["packageId"], "notes");
+    assert_eq!(report["removed"][0]["action"], "reported");
 
     // Prune without an explicit manifest is refused (422).
     let (ct, body) = build_multipart(&[
@@ -1945,7 +1866,7 @@ async fn pg_bound_plans_repo_bindings_adopt_collision_and_safe_detach() {
         takeover_report["packages"][0]["errors"][0]["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("adoption"),
+            .contains("move it to Git"),
         "expected adoption refusal: {takeover_report}"
     );
 

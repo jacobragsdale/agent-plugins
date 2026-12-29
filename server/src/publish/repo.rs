@@ -18,7 +18,6 @@ use agent_plugins_package::hash::sha256_hex;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -437,7 +436,7 @@ async fn verify_repo_plan(
 ) -> Result<()> {
     let Some(plan) = plans::load_plan(conn, plan_id).await? else {
         return Err(plans::plan_drift(format!(
-            "Repository plan {plan_id} was not found. Run publish-repo --dry-run again."
+            "Repository plan {plan_id} was not found. Preview the repository again."
         )));
     };
     if plan.kind != plans::KIND_REPO {
@@ -785,166 +784,6 @@ async fn list_removed_packages(
         .collect();
     gone.sort_by(|a, b| ordinal_cmp(a, b));
     Ok(gone)
-}
-
-/// Renders the repository publish report as Markdown for CI job summaries and logs.
-pub fn render_markdown(report: &RepositoryPublish, public_base_url: &str) -> String {
-    let base_url = public_base_url.trim_end_matches('/');
-    let failed = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_FAILED)
-        .count();
-    let going = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_WOULD_PUBLISH || p.action == ACTION_PUBLISHED)
-        .count();
-    let metadata_only = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_METADATA_ONLY)
-        .count();
-    let unchanged = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_UNCHANGED)
-        .count();
-    let published = report
-        .packages
-        .iter()
-        .filter(|p| p.action == ACTION_PUBLISHED)
-        .count();
-
-    let headline = if failed > 0 && (published > 0 || metadata_only > 0) {
-        let mut parts = Vec::new();
-        if published > 0 {
-            parts.push(format!("published {published}"));
-        }
-        if metadata_only > 0 {
-            parts.push(format!("{metadata_only} metadata-only"));
-        }
-        parts.push(format!("{failed} failed"));
-        parts.join(", ")
-    } else if failed > 0 && report.dry_run {
-        format!("{failed} of {} failed (dry run)", report.packages.len())
-    } else if failed > 0 {
-        format!(
-            "{failed} of {} failed, so nothing was published",
-            report.packages.len()
-        )
-    } else if going == 0 && metadata_only == 0 {
-        format!("nothing to publish, {unchanged} unchanged")
-    } else if report.dry_run {
-        if metadata_only > 0 {
-            format!("{going} to publish, {metadata_only} metadata-only, {unchanged} unchanged (dry run)")
-        } else {
-            format!("{going} to publish, {unchanged} unchanged (dry run)")
-        }
-    } else if metadata_only > 0 {
-        format!("published {published}, {metadata_only} metadata-only, {unchanged} unchanged")
-    } else {
-        format!("published {published}, {unchanged} unchanged")
-    };
-
-    let mut text = format!(
-        "### {}: {headline}\n\n| Package | Version | Change |\n| --- | --- | --- |\n",
-        report.namespace
-    );
-
-    for pkg in &report.packages {
-        let name = match &pkg.package_id {
-            Some(id) => format!("[{id}]({base_url}/p/{}/{id})", report.namespace),
-            None => format!("`{}`", pkg.path),
-        };
-        let version = match pkg.action.as_str() {
-            ACTION_WOULD_PUBLISH | ACTION_PUBLISHED => match (&pkg.live_version, &pkg.version) {
-                (None, Some(v)) => format!("{v} (new)"),
-                (Some(live), Some(v)) => format!("{live} \u{2192} {v}"),
-                _ => String::new(),
-            },
-            ACTION_METADATA_ONLY => match (&pkg.version, pkg.listing_revision) {
-                (Some(v), Some(rev)) => format!("{v} (listing rev {rev})"),
-                (Some(v), None) => v.clone(),
-                _ => String::new(),
-            },
-            ACTION_UNCHANGED => pkg.version.clone().unwrap_or_default(),
-            _ => pkg.live_version.clone().unwrap_or_default(),
-        };
-        let change = match pkg.action.as_str() {
-            ACTION_WOULD_PUBLISH | ACTION_PUBLISHED => {
-                if pkg.live_version.is_none() {
-                    format!("{} file(s)", pkg.files.len())
-                } else {
-                    pkg.files
-                        .iter()
-                        .filter(|f| f.status != "same")
-                        .map(|f| format!("{} `{}`", f.status, f.path))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }
-            }
-            ACTION_METADATA_ONLY => "metadata-only listing update".to_string(),
-            ACTION_UNCHANGED => "unchanged".to_string(),
-            _ => "**failed**, see below".to_string(),
-        };
-        let _ = writeln!(text, "| {name} | {version} | {change} |");
-    }
-
-    for pkg in report
-        .packages
-        .iter()
-        .filter(|p| !p.errors.is_empty() || !p.warnings.is_empty())
-    {
-        let label = pkg.package_id.as_deref().unwrap_or(&pkg.path);
-        let suffix = if !pkg.path.is_empty() && pkg.package_id.is_some() {
-            format!(" (`{}`)", pkg.path)
-        } else {
-            String::new()
-        };
-        let _ = write!(text, "\n**{label}**{suffix}\n\n");
-        for error in &pkg.errors {
-            if error.path.is_empty() {
-                let _ = writeln!(text, "- {}", error.message);
-            } else {
-                let _ = writeln!(text, "- `{}`: {}", error.path, error.message);
-            }
-        }
-        for warning in &pkg.warnings {
-            let _ = writeln!(text, "- Warning: {warning}");
-        }
-    }
-
-    if !report.removed.is_empty() {
-        let archived: Vec<&str> = report
-            .removed
-            .iter()
-            .filter(|r| r.action == "archived")
-            .map(|r| r.package_id.as_str())
-            .collect();
-        let reported: Vec<&str> = report
-            .removed
-            .iter()
-            .filter(|r| r.action == "reported")
-            .map(|r| r.package_id.as_str())
-            .collect();
-        if !archived.is_empty() {
-            let _ = writeln!(
-                text,
-                "\nArchived, because the repository no longer holds them: {}.",
-                archived.join(", ")
-            );
-        }
-        if !reported.is_empty() {
-            let _ = writeln!(
-                text,
-                "\nNo longer in the repository (publish with prune to archive them): {}.",
-                reported.join(", ")
-            );
-        }
-    }
-
-    text
 }
 
 fn display_folder(path: &str) -> &str {

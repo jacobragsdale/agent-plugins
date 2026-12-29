@@ -1522,6 +1522,142 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     h.cleanup().await;
 }
 
+/// A publish that changes only the listing used to skip the requested visibility and most of the
+/// plan's checks: the preview said "Only you" while everyone could still read the package.
+#[tokio::test]
+async fn a_listing_only_publish_applies_visibility_and_checks_its_plan() {
+    let Some(h) = TestHarness::setup().await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let alice = [
+        ("x-dev-user", r"TEST\alice"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let bob = [("x-dev-user", r"TEST\bob")];
+    let _ = call(&app, "GET", "/api/v2/me", &alice, Value::Null).await;
+    let _ = call(&app, "GET", "/api/v2/me", &bob, Value::Null).await;
+
+    let archive = |summary: &str| {
+        let listing = format!(
+            "version: 1\nsummary: {summary}\ncategory: docs\ncapabilities: [keep-notes]\nsystems: [wiki]\naudience:\n  roles: [engineer]\nbehavior:\n  sideEffects: [read]\n"
+        );
+        make_zip_bytes(&[
+            (
+                "agent-plugins.json",
+                br#"{
+                    "version": 2,
+                    "source": { "id": "alice", "name": "Alice", "description": "Personal" },
+                    "packages": [{
+                        "id": "notes",
+                        "name": "Notes",
+                        "description": "Keeps notes.",
+                        "components": [{ "kind": "skill", "path": "skills/notes" }]
+                    }]
+                }"#,
+            ),
+            (
+                "skills/notes/SKILL.md",
+                b"---\nname: notes\ndescription: Keeps notes.\n---\nBody.\n",
+            ),
+            ("skills/notes/discovery.yaml", listing.as_bytes()),
+        ])
+    };
+    let publish = |zip: Vec<u8>, fields: Vec<(&'static str, String)>| {
+        let app = app.clone();
+        async move {
+            let mut parts: Vec<(&str, Option<&str>, &[u8])> =
+                vec![("archive", Some("pkg.zip"), zip.as_slice())];
+            parts.extend(fields.iter().map(|(k, v)| (*k, None, v.as_bytes())));
+            let res = send_multipart(
+                &app,
+                "/api/v2/packages/alice/notes/versions",
+                &alice,
+                &parts,
+            )
+            .await;
+            let status = res.status().as_u16();
+            (status, doc(res).await)
+        }
+    };
+    let bob_reads = || async {
+        call(
+            &app,
+            "GET",
+            "/api/v2/packages/alice/notes",
+            &bob,
+            Value::Null,
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let public = || ("visibility", "public".to_string());
+    let private = || ("visibility", "private".to_string());
+
+    let (status, body) = publish(archive("One."), vec![public()]).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(bob_reads().await, 200);
+
+    // Only the summary changes, and the package becomes private.
+    let (status, preview) = publish(
+        archive("Two."),
+        vec![private(), ("dryRun", "true".to_string())],
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["metadataOnly"], true);
+    assert!(preview["effectiveReaders"]
+        .as_str()
+        .is_some_and(|readers| readers.starts_with("Only you")));
+    assert_eq!(bob_reads().await, 200, "a preview changes nothing");
+    let plan = preview["planId"].as_str().expect("plan").to_string();
+
+    // The plan covers the visibility it was previewed with.
+    let (status, body) = publish(archive("Two."), vec![public(), ("ifPlan", plan.clone())]).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["planInvalidated"], true, "{body}");
+
+    let apply = || vec![private(), ("ifPlan", plan.clone())];
+    let (status, applied) = publish(archive("Two."), apply()).await;
+    assert_eq!(status, 200, "{applied}");
+    assert_eq!(applied["metadataOnly"], true);
+    assert_eq!(applied["version"], preview["version"]);
+    assert_eq!(bob_reads().await, 404, "the package is private now");
+
+    // Sending the same plan again returns what it did instead of doing it twice.
+    let (status, replayed) = publish(archive("Two."), apply()).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["listingRevision"], applied["listingRevision"]);
+
+    // A plan that something else overtook is refused.
+    let (_, stale) = publish(
+        archive("Three."),
+        vec![private(), ("dryRun", "true".to_string())],
+    )
+    .await;
+    let stale = stale["planId"].as_str().expect("plan").to_string();
+    let (status, _) = publish(archive("Four."), vec![private()]).await;
+    assert_eq!(status, 200);
+    let (status, body) = publish(archive("Three."), vec![private(), ("ifPlan", stale)]).await;
+    assert_eq!(status, 409, "{body}");
+
+    // Asking for a version creates it, even when only the listing changed, and the preview says so.
+    let version = || ("version", "1.1.0".to_string());
+    let (_, preview) = publish(
+        archive("Five."),
+        vec![version(), ("dryRun", "true".to_string())],
+    )
+    .await;
+    assert_eq!(preview["metadataOnly"], false, "{preview}");
+    assert_eq!(preview["version"], "1.1.0");
+    let (status, body) = publish(archive("Five."), vec![version()]).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(bob_reads().await, 404);
+
+    h.cleanup().await;
+}
+
 #[tokio::test]
 async fn findings_regression_rbac_atomic_groups_declines_mixed_and_bindings() {
     let Some(h) = TestHarness::setup().await else {
