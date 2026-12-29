@@ -11,7 +11,11 @@
 | `website/` | `@basis/ui` + React 19 + TanStack Router/Query web portal (Node 26, pnpm 12, Vite+), embedded into `/app/wwwroot` by `server/Dockerfile`. |
 | `schemas/v2/` | JSON Schemas generated from Rust types (`source-manifest.schema.json`, `discovery.schema.json`). |
 | `marketplace/skills/` | Bundled `official` skills (`agent-plugins`, `publish`) embedded into the CLI. |
-| `ci/`, `examples/hello/` | Team CI pipeline templates and sample package used by CLI help and tests. |
+| `ci/azure-pipelines.yml` | The pipeline a **team** copies to publish its plugins, served at `/ci/azure-pipelines.yml`. This repository's own CI is `.github/workflows/ci.yml`. |
+| `evals/` | End-to-end contract tests that run a real server, database, and helper ([README](evals/README.md)). |
+| `docs/` | Helper releases, Blob Storage, and the move of an existing deployment to 3.0. |
+| `examples/hello/` | Sample package used by CLI help and tests. |
+| `scripts/website-pnpmfile.cjs` | Points the portal's install at the packed `@basis/ui` tarball. |
 
 ## Verification
 
@@ -32,9 +36,14 @@ TEST_DATABASE_URL=postgres://marketplace:marketplace@127.0.0.1:5432/marketplace 
 
 # Web portal (expects packed @basis/ui at ../basis-ui-dist/basis-ui.tgz from website/.basis-ui-commit)
 cd website
+pnpm install --frozen-lockfile --config.pnpmfile=../scripts/website-pnpmfile.cjs
 node_modules/.bin/tsc --noEmit
 node_modules/.bin/vp build
-BASIS_TEST_DOM=node node_modules/.bin/vp test run --maxWorkers=2
+BASIS_TEST_DOM=node node_modules/.bin/vp test run --maxWorkers=2 # leaves out *.browser.test.tsx
+
+# End-to-end contracts (Docker)
+python3 -m unittest discover -s evals/tests
+python3 -m evals smoke --build
 ```
 
 Without `TEST_DATABASE_URL`, PostgreSQL integration tests return early. Set `TEST_STORAGE__*` (for example the Azurite settings in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md)) to run the store contract and integration tests against Azure Blob Storage instead of disk. A tracked pre-commit hook lives in `.githooks/pre-commit` (`git config --local core.hooksPath .githooks`).
@@ -53,11 +62,11 @@ Use `AGENT_PLUGINS_MARKETPLACE_URL` and `AGENT_PLUGINS_DEV_USER` (plus optional 
 
 - **Schemas and validation**: Rust types in `crates/agent-plugins-package/src/{manifest.rs,listing.rs}` are authoritative. After changing them, run `cargo run -p agent-plugins-cli --bin generate-schema` — golden tests enforce schema parity. Fetched manifests parse tolerantly; publishing and validation are strict.
 - **Transactional writes**: Only `crates/agent-plugins-core/src/executor/` writes managed skills and agent settings (stage -> journal -> activate, rollback on failure; AST edits via `managed_documents.rs`). Adapters in `adapters.rs` are pure planners.
-- **Windows link launcher**: `crates/agent-plugins-cli/build.rs` compiles and embeds `windows_link.rs` (windowless `agent-plugins://` dispatcher). For signed releases, compile and sign `windows_link.rs` first and pass its absolute path in `AGENT_PLUGINS_SIGNED_LAUNCHER`.
-- **Self-update**: `commands/self_update.rs` runs before anything else in `sync`, so a helper whose sync is broken can still be replaced. Keep it that way, and keep `/downloads/<platform>/{update.json,agent-plugins[.exe]}` reachable without signing in. Changing the signed text in `release.rs` strands every installed helper. A new helper must leave its local database readable by the previous one, which comes back if the new one crashes. See [`docs/release-helper.md`](docs/release-helper.md).
+- **Windows link launcher**: `crates/agent-plugins-cli/build.rs` compiles and embeds `windows_link.rs` (windowless `agent-plugins://` dispatcher).
+- **Self-update**: Read ["Rules for changing the update code"](docs/release-helper.md#rules-for-changing-the-update-code) before touching `self_update.rs`, `release.rs`, or the local database. A mistake there strands every installed helper.
 - **Database migrations**: Never edit applied scripts in `server/migrations/`. Add new migrations sequentially and register them in `server/src/db.rs::MIGRATIONS`.
 - **API parity**: Keep `website/src/api/client.ts` aligned with server routes in `server/src/`.
-- **Single-replica device reviews**: In-browser install/uninstall reviews (`POST /api/v2/device-review`) are stored in process memory with Web Crypto AES-GCM verification.
+- **One server replica**: Device reviews (`POST /api/v2/device-review`) and rate limits live in process memory, so a second replica breaks installs from the portal.
 
 ## Rules
 

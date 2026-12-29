@@ -159,29 +159,17 @@ source. Packages deleted outright while on Blob have no database rows left, so t
 orphans. Remove those separately if erasure requires it. Rehearse this path in staging before the production
 cutover.
 
-## Status
+## Before the production cutover
 
-Verified on 2026-12-20 against Azurite 3.38.0 and PostgreSQL 16, outside the corporate network:
+The store and `copy-archives` are tested against disk and Azurite. Try these on the corporate network first, because
+nothing has:
 
-- the store contract on disk and on Blob (Shared Key);
-- the full server suite (51 tests, Kerberos feature on) on disk and on Blob;
-- `copy-archives` in both directions between disk and Blob: dry run, apply, resume, conflicts left unchanged, missing
-  sources, purge erasure and failed-purge warnings;
-- a rehearsal with the server binary: legacy disk configuration, then copy, then `Storage__Provider=Blob`, after which
-  every seeded release downloaded with a matching digest.
+- workload identity or managed identity against real Entra ID;
+- RBAC scope, private endpoint, proxy and TLS inspection;
+- `copy-archives` with Artifact Keeper as source and as target.
 
-Not verified yet:
+Decide these with the owner:
 
-- workload identity and managed identity against real Entra ID and IMDS (tested only against mocks);
-- RBAC scope, private endpoint, proxy and TLS inspection on the corporate network;
-- `If-None-Match`, soft delete, versioning and immutability behaviour on a real account;
-- `copy-archives` with Artifact Keeper as either source or target (the Keeper adapter is unchanged);
-- `docker compose up` with `MARKETPLACE_STORAGE=Blob`, and the ADO pipeline port of the Azurite CI step.
-
-Outstanding decisions:
-
-- whether the corporate deployment already holds archives, or can start on Blob directly;
-- retention features on the container (soft delete, versioning, immutability, backup) against the purge promise;
-- what replaces any Keeper scanning, quarantine or audit policy;
-- whether to pause writes with downtime or add a read-only mode for cutover and rollback;
-- how long to keep the Keeper repository and the Keeper adapter after cutover.
+- soft delete, versioning, immutability and backup on the container, against the promise that a purge erases;
+- what replaces any scanning, quarantine or audit that Artifact Keeper did;
+- how long to keep the Artifact Keeper repository and its adapter afterwards.

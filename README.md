@@ -1,6 +1,6 @@
 # Agent Plugins
 
-An internal marketplace for AI agent skills, remote MCP servers, and curated starter bundles.
+An internal marketplace for AI agent skills and remote MCP servers.
 
 ## Parts
 
@@ -18,25 +18,25 @@ An internal marketplace for AI agent skills, remote MCP servers, and curated sta
 
 ### Supported AI agents
 
-| Tier | Agent | Skills | Remote MCP servers |
-| --- | --- | --- | --- |
-| 1 | Cursor | `~/.agents/skills` | `~/.cursor/mcp.json` |
-| 1 | Grok Build | `~/.agents/skills` | `~/.grok/config.toml` |
-| 1 | GitHub Copilot | `~/.agents/skills` | `~/.copilot/mcp-config.json` and VS Code user `mcp.json` |
-| Long tail | Claude Code | `~/.claude/skills` | `~/.claude.json` |
-| Long tail | OpenCode | `~/.agents/skills` | `~/.config/opencode/opencode.jsonc` |
-| Long tail | pi | `~/.agents/skills` | — |
-| Long tail | Codex / ChatGPT | `~/.agents/skills` | `~/.codex/config.toml` |
+| Agent | Skills | Remote MCP servers |
+| --- | --- | --- |
+| Cursor | `~/.agents/skills` | `~/.cursor/mcp.json` |
+| Grok Build | `~/.agents/skills` | `~/.grok/config.toml` |
+| GitHub Copilot | `~/.agents/skills` | `~/.copilot/mcp-config.json` and VS Code user `mcp.json` |
+| Claude Code | `~/.claude/skills` | `~/.claude.json` |
+| OpenCode | `~/.agents/skills` | `~/.config/opencode/opencode.jsonc` |
+| pi | `~/.agents/skills` | — (skills only) |
+| Codex / ChatGPT | `~/.agents/skills` | `~/.codex/config.toml` |
 
 ### Authors, CI, and containers
 
-- **Desktop authoring**: Ask your agent to `/publish`, or use `agent-plugins author init`, `validate`, `discovery test`, `publish --dry-run`, and `publish --if-plan <PLAN_ID> --yes`. Run `agent-plugins --help` for the full command index.
-- **Git publishing**: Copy a template from [`ci/`](ci/) (`azure-pipelines.yml`, `github-actions.yml`, `gitlab-ci.yml`, `Jenkinsfile`) and register the team's repository binding in the portal. PRs run offline `validate --repo`; `main` runs `publish-repo --dry-run` followed by `publish-repo --if-plan`. A publish token restricted to a binding only works for that repository, folder and branch.
-- **Containers & WSL**: Download the static Linux binary from `/downloads/linux-x64/agent-plugins`, set `AGENT_PLUGINS_MARKETPLACE_URL` and `AGENT_PLUGINS_TOKEN` (scoped `ap_read_*` token or OIDC), and run `agent-plugins export <ns>/<pkg>@<ver> --out <dir>`.
+- **Desktop authoring**: Ask your agent to `/publish`, or use `agent-plugins author init`, `validate`, `publish --preview`, and `publish --if-plan <PLAN_ID> --yes`. Run `agent-plugins --help` for the full command index.
+- **Git publishing**: Copy [`ci/azure-pipelines.yml`](ci/azure-pipelines.yml) and register the team's repository binding in the portal. PRs run offline `validate --repo`; `main` runs `publish-repo --preview` followed by `publish-repo --if-plan`. **Move to Git** on a package's page hands an already published package to the repository. A publish token restricted to a binding only works for that repository, folder and branch.
+- **Containers & WSL**: Download the static Linux binary from `/downloads/linux-x64/agent-plugins`, set `AGENT_PLUGINS_MARKETPLACE_URL` and `AGENT_PLUGINS_TOKEN` (a scoped `ap_read_*` token), and run `agent-plugins export <ns>/<pkg>@<ver> --out <dir>`.
 
 ## Guardrails
 
-- **Identity & RBAC**: Windows Kerberos/Entra SSO for people; OIDC or hashed scoped team tokens (`ap_pub_*`, `ap_read_*`) for CI and containers. Teams (`Owner`, `Publisher`, `Member`) and AD/Entra group bindings control visibility and publishing.
+- **Identity & RBAC**: Windows Kerberos/Entra SSO for people; hashed scoped team tokens (`ap_pub_*`, `ap_read_*`) for CI and containers. The API also accepts OIDC pipeline identities, but the portal has no screen to set them up. Teams (`Owner`, `Publisher`, `Member`) and AD/Entra group bindings control visibility and publishing.
 - **Shared validation**: CLI and server run the same Rust validator (`agent-plugins-package`), refusing secrets, compiled binaries, and any MCP server that is not remote `streamable-http`.
 - **MCP review & auth**: Servers on `Mcp__AllowedRemoteDomains` are `internal-remote`; others wait for an admin's approval, and until then nobody can install them, the publishing team included. An approval covers the address, headers and variables, so changing any of them asks again. Each agent connects and signs in to a server by itself (OAuth, or a header such as `Bearer ${SERVICE_TOKEN}`), so secrets stay in the person's environment and never go into agent config files. `${NAME}` is the only expansion a definition may use.
 - **Lifecycle controls**: Revoke removes a package from every machine on next sync; yank withdraws a version; Git-managed packages refuse direct portal edits until detached.
@@ -52,7 +52,7 @@ curl -H 'X-Dev-User: CONTOSO\alice' http://127.0.0.1:8080/api/v2/me
 
 Development mode (`ASPNETCORE_ENVIRONMENT=Development`) seeds sample data and accepts `X-Dev-User` / `X-Dev-Groups`. Never enable it in production.
 
-Run the isolated workflow tests with `python3 -m evals smoke --build`. See [OpenCode smoke tests and agent evaluations](evals/README.md) for prerequisites, browser coverage, live sessions and grading.
+Run the isolated workflow tests with `python3 -m evals smoke --build`. See [`evals/README.md`](evals/README.md) for prerequisites and what it covers.
 
 ## Deploy
 
@@ -62,7 +62,7 @@ Build the single runtime container from the repo root:
 docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t marketplace-api .
 ```
 
-Production requirements: PostgreSQL 16 (migrations run automatically on startup unless `Database__MigrateOnStartup=false`), a private Azure Blob Storage container (or an Artifact Keeper generic repository), and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`.
+Production requirements: PostgreSQL 16 (migrations run automatically on startup unless `Database__MigrateOnStartup=false`), a private Azure Blob Storage container (or an Artifact Keeper generic repository), and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`. **Run exactly one replica**: device reviews and rate limits live in the server's memory.
 
 Key environment variables (`Section__Key`):
 
@@ -70,12 +70,15 @@ Key environment variables (`Section__Key`):
 | --- | --- |
 | `ConnectionStrings__Marketplace` (or `DATABASE_URL`) | PostgreSQL 16 connection string |
 | `Server__PublicBaseUrl` | External HTTPS origin (e.g. `https://marketplace.contoso.internal`) |
-| `Auth__UserJwt__SigningKey` | Random secret (>= 32 bytes) shared by replicas for portal JWTs |
+| `Auth__UserJwt__SigningKey` | Random secret (>= 32 bytes) that signs portal JWTs |
 | `Auth__LdapDomain`, `Auth__LdapServer` | Optional AD group lookup (SASL GSSAPI or LDAPS machine account) |
 | `Auth__AdminGroup` / `Auth__AdminAccounts__0` | Marketplace administrators |
 | `Storage__Provider` | Archive store: `Blob`, `ArtifactKeeper` or `Disk`. Unset keeps the earlier rule: `ArtifactKeeper__LocalPath` means disk, otherwise Artifact Keeper |
 | `Storage__AccountUrl`, `Container`, `Credential`, `Prefix` | Azure Blob Storage: account endpoint, private container, `WorkloadIdentity` / `ManagedIdentity` / `SharedKey`, optional path prefix ([details](docs/azure-blob-storage.md)) |
-| `ArtifactKeeper__BaseUrl`, `Repository`, `Username`, `Password` | Artifact Keeper archive storage (or `Storage__LocalPath` / `ArtifactKeeper__LocalPath` for local disk) |
+| `ArtifactKeeper__BaseUrl`, `Repository`, `Username`, `Password` | Artifact Keeper archive storage |
+| `Storage__LocalPath` | Folder for archives with `Storage__Provider=Disk` |
+| `Server__DownloadsPath` | Folder with the signed Windows helper and its `update.json` ([how to release it](docs/release-helper.md)). Image: `/srv/downloads` |
+| `Client__MinimumVersion` | Oldest helper the server still answers (default `2.0.0`). `Client__LatestVersion` defaults to the server's own version, so leave it unset |
 | `Mcp__AllowedRemoteDomains__0` | Internal HTTPS domains for `internal-remote` trust tier |
 | `Mcp__AutoApproveInternalRemote` | Auto-approve `internal-remote` MCP servers (default `true`) |
 
@@ -89,7 +92,8 @@ Search for `PORT:` in the repo before deploying internally:
 2. [`crates/agent-plugins-core/src/release.rs`](crates/agent-plugins-core/src/release.rs) — Set `UPDATE_PUBLIC_KEY` **before the first helper goes to users**, or they can never update themselves ([steps](docs/release-helper.md)).
 3. [`website/src/sign-in.ts`](website/src/sign-in.ts) — Adjust the Windows token endpoint if using a central issuer instead of `/api/v2/auth/token`.
 4. Archive storage — Set the `Storage__*` values for the corporate Blob container in the deployment configuration only, and follow the cutover runbook in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md).
-5. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
+5. This repository's own CI — [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs only on GitHub, so rewrite it for the company's CI.
+6. [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`server/Dockerfile`](server/Dockerfile), [`server/compose.yaml`](server/compose.yaml), [`scripts/website-pnpmfile.cjs`](scripts/website-pnpmfile.cjs) — Switch `@basis/ui` from the local tarball to the internal npm feed and drop `scripts/website-pnpmfile.cjs`.
 
 ## License
 

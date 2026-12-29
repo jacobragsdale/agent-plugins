@@ -48,8 +48,10 @@ All of this is read-only. Write the answers in the private copy.
    restore has ever been tried. Note whether the deployment sets `Client__LatestVersion` or `Client__MinimumVersion`.
 7. **Where are the package archives?** Usually Artifact Keeper. How many packages and versions, and are there any MCP
    servers?
-8. **Which agents do people use, and do they share computers?** Setup and sync are per Windows user. Look for people who
-   use only pi: they cannot finish setup.
+8. **Which agents do people use, and do they share computers?** Setup and sync are per Windows user.
+9. **What builds the company copy?** This repository's own CI (`.github/workflows/ci.yml`) only runs on GitHub. On Azure
+   DevOps it has to be rewritten, and the lab's PostgreSQL and Azurite steps with it. `ci/azure-pipelines.yml` is not it:
+   teams copy that one to publish their plugins.
 
 ## What is already known
 
@@ -80,7 +82,7 @@ installer, or on its data.** If people have an older version than 2.0.0, treat t
 | MSI, installed for everyone or for one person: Windows asks "Are you sure you want to uninstall this product?" without naming it, then wants an **administrator's password** for a program from an unknown publisher. Someone who cannot give one is stuck, with the old app still installed and their skills untouched. **Remove it first**, silently: `msiexec /x {product code} /qn`. IT runs that for an everyone install; for a one-person install the person's own account can, without admin rights. Setup then finishes normally and leaves a dead startup or PATH entry. | Tested in the lab |
 | All-users installer: setup changes nothing and asks the person to remove the app in Windows Settings. A person without admin rights cannot. **IT has to remove it first**; setup then finishes normally. The person's startup and PATH entries for the old app stay behind and do nothing. | Tested in the lab |
 | Installed skills keep the same names and the same bytes, and skills people wrote themselves are not touched. OpenCode, GitHub Copilot CLI and pi listed them all before and after. | Tested in the lab; Cursor was found by setup, but nobody looked inside it |
-| **Someone whose only agent is pi cannot move.** Setup says "No supported agents found" and offers only Cancel and Scan again. People who also have Cursor, Copilot or OpenCode are fine: all of them read the same skills folder, so pi keeps seeing the skills. | Tested in the lab |
+| Setup offers pi like any other agent. **Build from a version that contains "Offer pi in setup"**: before it, someone whose only agent was pi could not finish setup. pi gets skills only, because it takes no MCP servers. | Read; the old limit was tested in the lab |
 | **Build from a version that contains "Keep installed skills working on their own after the upgrade" (`invocation.rs`, `keep_installed`).** Before it, the first sync changed every skill people already had to run only when asked for by name, without saying so. | Tested in the lab, before and after |
 | Skills installed **after** the upgrade run only when asked for by name. The old app followed the publisher's setting. `agent-plugins config invocation <team>/<package> --auto` changes it for one person; the portal does not offer it. | Tested in the lab |
 | Setup survives trouble. Stopped halfway, it finishes when opened again. With the server unreachable it still replaces the app, says the marketplace did not get the update, and the next sync catches up. Opening an old download again puts the older helper back until the next sync. | Tested in the lab |
@@ -101,7 +103,8 @@ installer, or on its data.** If people have an older version than 2.0.0, treat t
 | The new server refuses clients below `Client__MinimumVersion` (default 2.0.0) and tells them where to download. | Tested |
 | Keep that minimum at 2.0.0 or higher. Version 0.2 knows only the older API: with a lower minimum it fails later, and blames sign-in or the VPN. | Read |
 | Old 2.0.0 apps, command-line tools and scoped CI tokens keep working against the 3.0 server: browsing in the app; installing, publishing and exporting with the command-line tool. | Tested in the lab |
-| An old installer and `manifest.json` left in the downloads folder do no harm: the portal ignores versions below 3. | Tested in the lab |
+| An old installer and `manifest.json` left in the downloads folder do no harm. The server no longer reads that file: the portal takes the helper's version from the signed `windows-x64/update.json`. | Tested in the lab; the change of file is covered by a test |
+| The upgrade also removes the four sample systems from the taxonomy (`TaxonomyCleanup`), so its list of systems starts empty. An admin adds the company's own under **Admin → Taxonomy**. | Tested on an empty database |
 | `copy-archives` moves archives between stores and checks every file. | Tested between disk and Azurite; never with Artifact Keeper |
 | The new server still runs on Artifact Keeper, so the archive move can wait. | Read; the code did not change |
 
@@ -114,8 +117,8 @@ ran. **So "nothing was blocked" in the lab says nothing about a company computer
 ## Suggested route
 
 1. **Bring the private copy up to date** with this repository, keep the changes from step 3 above, and fill in the
-   `PORT:` values listed in the [README](../README.md#porting-to-work). Check that both commits named in the table above
-   are in it. If anyone uses only pi, ask the owner whether setup should accept pi before you go on.
+   `PORT:` values listed in the [README](../README.md#porting-to-work). Check that the commits named in the table above
+   are in it, and that the company's CI builds and tests it.
 2. **Create the update key** with the owner, before building any helper for users ([steps](release-helper.md)). A helper
    built without it can never update itself, and you would have to ask everyone to download again.
 3. **Rehearse the server.** Restore a copy of the real database into a separate PostgreSQL, point a 3.0 server at it on a
@@ -173,7 +176,8 @@ These parts exist only for this move. Remove them in the public repository too, 
 
 | When | What |
 | --- | --- |
-| Nobody has the old app | `crates/agent-plugins-cli/src/commands/setup/desktop.rs`, `crates/agent-plugins-core/src/state/upgrade.rs`, and the setup steps that call them |
+| Nobody has the old app | `crates/agent-plugins-cli/src/commands/setup/desktop.rs`, `crates/agent-plugins-core/src/state/upgrade.rs`, and the setup steps that call them. Also `keep_installed` in `invocation.rs`, the import without a version in `reconcile.rs`, `directory_digest_with_leftovers` in `digest.rs`, and links that pass the address directly (`main.rs`) |
+| No pipeline or skill copy from before 3.0 is left | `--dry-run` as another name for `--preview` in `publish` and `publish-repo` (`cli.rs`) |
 | Same, and `Client__MinimumVersion` is 3.0.0 or higher | The portal's offers for older helpers (`isCurrentHelper` in `website/src/agent-choices.ts`) |
 | The archives are on Blob and the rollback window is over | The Artifact Keeper code in `server/src/storage.rs`, `copy-archives`, and their settings |
 | All of it is done | This file and the README line that points to it |

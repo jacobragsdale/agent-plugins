@@ -21,8 +21,11 @@ Do this **before the first helper goes to users**. A helper built without a key 
 
 ## Every release
 
-1. Raise `version` in `Cargo.toml`, `server/releases/manifest.json` and `CLI_VERSION` in `ci/`.
-2. Build the Windows helper. If you have a code-signing certificate, sign the file now: signing it later changes it.
+1. Raise `version` in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`. Release builds refuse a lock file
+   that is behind.
+2. Build the Windows helper. If you have a code-signing certificate, sign the file now: signing it later changes it. The
+   link launcher inside it needs its own signature first: compile and sign `windows_link.rs`, and pass its absolute path
+   to the build in `AGENT_PLUGINS_SIGNED_LAUNCHER`.
 3. Sign the update from the same checkout. This writes `update.json` beside the file:
 
    ```sh
@@ -34,7 +37,7 @@ Do this **before the first helper goes to users**. A helper built without a key 
    online within about 15 minutes.
 5. Publish `agent-plugins.exe` and `update.json` together, in `windows-x64/` under `Server__DownloadsPath`, or in
    `server/releases/windows-x64/` before building the image. Copy the helper first and `update.json` last.
-6. Watch **My setup**: it shows each computer's version and marks the ones that are behind.
+6. Watch **My setup**: it shows each computer's version and marks the ones behind the version in `update.json`.
 
 Linux works the same way with `linux-x64/agent-plugins`. The image builds its own Linux helper, so publish a signed one
 under `Server__DownloadsPath` if people run the helper on Linux. Pipelines and containers use whatever file they
@@ -62,3 +65,11 @@ Windows can still refuse a new helper on its own. If Defender enforces the rule 
 Helpers never go back to a lower version. If a release starts but misbehaves, publish a fixed one with a higher
 version. The check runs before anything else in a sync, so a helper whose sync fails still gets the fix. Removing
 `update.json` stops the rollout for everyone who does not have it yet.
+
+## Rules for changing the update code
+
+- `commands/self_update.rs` runs before anything else in `sync`. Keep it that way, or a helper whose sync is broken can
+  never be replaced.
+- Never change the signed text in `release.rs`. Installed helpers would refuse every later release.
+- Keep `/downloads/<platform>/{update.json,agent-plugins[.exe]}` reachable without signing in.
+- A new helper must leave its local database readable by the previous one, which comes back if the new one crashes.
