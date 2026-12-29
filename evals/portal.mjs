@@ -637,7 +637,11 @@ describe("tasks", { concurrency: 4 }, () => {
     await open(page, "Upload files");
     await choose(page, "Choose folder", skill("own-codes"));
     await text(page, "Search details (optional)").click();
-    assert.equal(await field(page, "Summary").inputValue(), mine.listing.summary);
+    await until(
+      () => field(page, "Summary").inputValue(),
+      (summary) => summary === mine.listing.summary,
+      "Not filled in",
+    );
     await field(page, "Summary").fill("These words belong to this plugin.");
     await choose(page, "Choose folder", skill("own-codes", { "discovery.yaml": "version: 1\n" }));
     await gone(text(page, "Search details (optional)"));

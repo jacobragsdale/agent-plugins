@@ -92,7 +92,7 @@ function watchControls() {
       )
       .replace(/^Preview files .*/, "Preview files")
       .replace(/^Synced .*|^Sync .*/, "Manage")
-      .replace(/ \(\d+\)| \d+$/g, "")
+      .replace(/ \((\d+|…)\)| (\d+|…)$/g, "")
       .replace(/^v?\d+(\.\d+)+$/, "(version)")
       .slice(0, 60);
   }
