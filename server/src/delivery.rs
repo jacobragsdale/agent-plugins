@@ -28,17 +28,30 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
+/// The Windows helper people can download, from the signed note (`update.json`) that installed
+/// helpers update themselves by. Without one there is no newer version to offer.
 async fn manifest(State(s): State<AppState>) -> Json<Value> {
-    let mut doc = json!({"schemaVersion":1,"release":null});
-    if let Some(root) = s.config.get("Server__DownloadsPath") {
-        if let Ok(bytes) = tokio::fs::read(std::path::Path::new(root).join("manifest.json")).await {
-            if let Ok(mut parsed) = serde_json::from_slice::<Value>(&bytes) {
-                doc["schemaVersion"] = json!(parsed["schemaVersion"].as_u64().unwrap_or(1).max(1));
-                doc["release"] = parsed["release"].take();
-            }
+    let mut release = Value::Null;
+    for key in ["Server__DownloadsPath", "Server__CliDownloadsPath"] {
+        let Some(root) = s.config.get(key) else {
+            continue;
+        };
+        let note = std::path::Path::new(root).join("windows-x64/update.json");
+        let Ok(bytes) = tokio::fs::read(note).await else {
+            continue;
+        };
+        if let Some(version) = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|note| note["version"].as_str().map(str::to_string))
+        {
+            release = json!({
+                "version": version,
+                "platforms": [{ "id": "windows", "file": "windows-x64/agent-plugins.exe" }],
+            });
+            break;
         }
     }
-    Json(doc)
+    Json(json!({ "schemaVersion": 1, "release": release }))
 }
 
 #[derive(Deserialize)]

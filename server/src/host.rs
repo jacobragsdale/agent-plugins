@@ -176,10 +176,13 @@ async fn health(State(s): State<AppState>) -> Result<Json<Health>> {
         if let Some(record) = cached.filter(|v| v.0.elapsed() < Duration::from_secs(60)) {
             record
         } else {
-            let store = tokio::time::timeout(Duration::from_secs(5), s.store.healthy())
-                .await
-                .unwrap_or(false);
-            let ldap = crate::auth::directory_health(c).await;
+            // Both within the 5 seconds the image's health check allows.
+            let limit = Duration::from_secs(4);
+            let (store, ldap) = tokio::join!(
+                tokio::time::timeout(limit, s.store.healthy()),
+                tokio::time::timeout(limit, crate::auth::directory_health(c)),
+            );
+            let (store, ldap) = (store.unwrap_or(false), ldap.unwrap_or_default());
             let entry = (Instant::now(), store, ldap);
             *cached = Some(entry);
             entry
@@ -277,17 +280,8 @@ async fn files(State(s): State<AppState>, req: Request) -> Response {
     let immutable = "public, max-age=31536000, immutable";
     let serve = |dir: PathBuf| ServeDir::new(dir).precompressed_br().precompressed_gzip();
     let (mut response, cache) = if let Some(file) = path.strip_prefix("/downloads/") {
-        for (key, cache) in [
-            (
-                "Server__DownloadsPath",
-                if file.ends_with(".json") {
-                    "no-store"
-                } else {
-                    immutable
-                },
-            ),
-            ("Server__CliDownloadsPath", "no-cache"),
-        ] {
+        // A release replaces these files in place, so a browser must always ask for the current one.
+        for key in ["Server__DownloadsPath", "Server__CliDownloadsPath"] {
             if let Some(dir) = s.config.get(key) {
                 let Ok(uri) = format!("/{file}").parse() else {
                     return StatusCode::BAD_REQUEST.into_response();
@@ -298,7 +292,7 @@ async fn files(State(s): State<AppState>, req: Request) -> Response {
                 *request.headers_mut() = req.headers().clone();
                 if let Ok(res) = serve(dir.into()).try_call(request).await {
                     if res.status() != StatusCode::NOT_FOUND {
-                        return ([(header::CACHE_CONTROL, cache)], res).into_response();
+                        return ([(header::CACHE_CONTROL, "no-cache")], res).into_response();
                     }
                 }
             }

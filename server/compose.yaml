@@ -36,7 +36,7 @@ services:
       Auth__UserJwt__SigningKey: dev-only-local-compose-signing-key-not-for-production
     volumes:
       - artifacts:/app/data
-      # Installers for the download page: manifest.json plus releases/<version>/.
+      # Signed Windows helpers for the download page, in windows-x64/.
       - ./releases:/srv/downloads:ro
     ports:
       - "127.0.0.1:8080:8080"

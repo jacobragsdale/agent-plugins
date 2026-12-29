@@ -1522,6 +1522,58 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
     h.cleanup().await;
 }
 
+/// A release replaces the helper in place, so nothing may keep an old copy, and the portal learns the
+/// current version from the note that installed helpers update by.
+#[tokio::test]
+async fn helper_downloads_are_never_stale_and_name_their_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("windows-x64");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("agent-plugins.exe"), b"helper").unwrap();
+    let root = temp.path().to_str().unwrap();
+    let Some(h) = TestHarness::configured(&[("Server__DownloadsPath", root)]).await else {
+        return;
+    };
+    let app = router(h.state.clone());
+    let alice = [("x-dev-user", r"TEST\alice")];
+    let manifest = || async {
+        doc(call(
+            &app,
+            "GET",
+            "/api/v2/downloads/manifest",
+            &alice,
+            Value::Null,
+        )
+        .await)
+        .await
+    };
+
+    let helper = call(
+        &app,
+        "GET",
+        "/downloads/windows-x64/agent-plugins.exe",
+        &alice,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(helper.status(), 200);
+    assert_eq!(helper.headers()["cache-control"], "no-cache");
+    assert_eq!(manifest().await["release"], Value::Null);
+
+    std::fs::write(
+        folder.join("update.json"),
+        r#"{"version":"3.2.1","platform":"windows-x64","sha256":"00","signature":"00"}"#,
+    )
+    .unwrap();
+    assert_eq!(manifest().await["release"]["version"], "3.2.1");
+    assert_eq!(
+        manifest().await["release"]["platforms"],
+        json!([{ "id": "windows", "file": "windows-x64/agent-plugins.exe" }])
+    );
+
+    h.cleanup().await;
+}
+
 /// A publish that changes only the listing used to skip the requested visibility and most of the
 /// plan's checks: the preview said "Only you" while everyone could still read the package.
 #[tokio::test]
