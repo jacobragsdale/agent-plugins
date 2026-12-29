@@ -267,7 +267,17 @@ describe("background device review", () => {
     });
     try {
       const ready = controller.begin(target, draft);
-      await vi.advanceTimersByTimeAsync(45_000);
+      // A real browser needs actual time for its cryptography, which the fake clock would otherwise run past.
+      const breathe = () =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = resolve;
+          port2.postMessage(null);
+        });
+      for (let second = 0; second < 45; second++) {
+        await vi.advanceTimersByTimeAsync(1000);
+        await breathe();
+      }
       await ready;
       expect(screens.at(-1)?.phase).toBe("review");
       expect(screens.at(-1)?.result?.error).toBeUndefined();

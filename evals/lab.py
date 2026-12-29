@@ -195,7 +195,7 @@ class Gateway(Handler):
             }
             return self.reply(response.status, data, keep)
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = forward
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = forward
 
 
 class Queue(Handler):

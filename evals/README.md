@@ -1,6 +1,6 @@
 # Workflow tests and OpenCode sessions
 
-Run these from the repository root. CI runs the unit tests and all 22 contracts. The portal check and the OpenCode sessions are run by hand.
+Run these from the repository root. CI runs the unit tests, all 22 contracts and the portal tests. The OpenCode sessions are run by hand.
 
 You need Python 3.11+, Cargo, Docker, OpenSSL, Git and Node 26.
 
@@ -28,13 +28,26 @@ Every contract checks a normal case and a forced failure. `list` prints both.
 
 ## Portal
 
-Build `website/dist` ([how](../AGENTS.md)) and install Chromium for the website's Playwright version, or set `CHROME_BIN`. Then run:
+Build `website/dist` ([how](../AGENTS.md)) and install the Chromium its Playwright version expects, or set `CHROME_BIN`. Then run:
 
 ```sh
-python3 -m evals smoke --portal --case A5
+node website/node_modules/.pnpm/playwright-core@*/node_modules/playwright-core/cli.js install chromium-headless-shell
+python3 -m evals portal --build
+python3 -m evals portal --only "publish"
 ```
 
-A headless browser cancels one install review, approves the next, and waits for the page to show the skill as installed. The browser hands the link straight to the CLI, so test the Windows link handler separately.
+A headless browser uses the portal the way people do, against the real server and helper. It takes about a minute and a half.
+
+| Tests | What they check |
+|---|---|
+| Every page | Each page as an admin, a team member and someone new, in light, dark and a half-width window. Fails on errors, blank pages, sideways scrolling, controls that are cut off or covered, broken pictures and accessibility problems (WCAG A and AA). |
+| When the server fails | Each page says so, and recovers when the server is back. |
+| Tasks | Find, install, publish, review, share, withdraw and delete plugins; run teams, tokens and Git; manage a computer. Each result is checked on the server. |
+| No control was left untried | Fails when a button, field, tab or menu item appeared that no test used. |
+
+When you add a control, add it to the task it belongs to in `portal.mjs`. Pictures of every screen, and of the page at the moment a test failed, are in `target/portal/index.html`. CI keeps them for a week as `portal-screens`.
+
+The browser hands links straight to the CLI, so test the Windows link handler separately. The lab has no installer to download, and its helper refuses to remove itself.
 
 ## OpenCode sessions
 

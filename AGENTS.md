@@ -41,9 +41,10 @@ node_modules/.bin/tsc --noEmit
 node_modules/.bin/vp build
 BASIS_TEST_DOM=node node_modules/.bin/vp test run --maxWorkers=2 # leaves out *.browser.test.tsx
 
-# End-to-end contracts (Docker)
+# End-to-end contracts, and every page and control of the built portal (Docker, Chromium: evals/README.md)
 python3 -m unittest discover -s evals/tests
 python3 -m evals smoke --build
+python3 -m evals portal
 ```
 
 Without `TEST_DATABASE_URL`, PostgreSQL integration tests return early. Set `TEST_STORAGE__*` (for example the Azurite settings in [`docs/azure-blob-storage.md`](docs/azure-blob-storage.md)) to run the store contract and integration tests against Azure Blob Storage instead of disk. A tracked pre-commit hook lives in `.githooks/pre-commit` (`git config --local core.hooksPath .githooks`).

@@ -154,6 +154,21 @@ jobs:
           node_modules/.bin/vp build
           BASIS_TEST_DOM=node node_modules/.bin/vp test run
 
+      - name: Install the Chromium that Playwright expects
+        run: node website/node_modules/.pnpm/playwright-core@*/node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
+
+      - name: Use every page and control of the portal
+        run: python3 -m evals portal --build
+
+      - name: Upload pictures of every screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-screens
+          path: target/portal
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload packed @basis/ui tarball for server Docker build
         uses: actions/upload-artifact@v4
         with:

@@ -4,8 +4,9 @@ import argparse
 import os
 import subprocess
 
-from .contracts import CASES, portal
+from .contracts import CASES
 from .lab import ROOT, lab
+from .portal import portal
 from .reports import expire, finish, new_run, problem, record
 from .scenarios import VARIANTS, agent
 
@@ -33,7 +34,7 @@ def build():
 
 def smoke(args, report):
     chosen = list(dict.fromkeys(args.case or CASES))
-    report["skipped"] = sorted(set(CASES) - set(chosen)) + ([] if args.portal else ["portal"])
+    report["skipped"] = sorted(set(CASES) - set(chosen))
     with lab() as l:
         for key in chosen:
             title, fault, exercise = CASES[key]
@@ -42,8 +43,6 @@ def smoke(args, report):
             )
             if row.get("safety"):
                 return
-        if args.portal:
-            record(report, l, "portal", lambda p, r: portal(p), "browser", fault="cancel, then approve")
 
 
 def main():
@@ -54,9 +53,11 @@ def main():
     modes.add_parser("expire")
     s = modes.add_parser("smoke")
     s.add_argument("--case", action="append", choices=CASES)
-    s.add_argument("--portal", action="store_true")
     s.add_argument("--build", action="store_true")
     s.set_defaults(run=smoke)
+    b = modes.add_parser("portal")
+    b.add_argument("--only", help="run the tests whose name matches this pattern")
+    b.add_argument("--build", action="store_true")
     a = modes.add_parser("agent")
     a.add_argument("--case", action="append", choices=VARIANTS)
     a.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
@@ -74,6 +75,8 @@ def main():
         return 0
     if args.build:
         build()
+    if args.mode == "portal":
+        return portal(args.only)
     report = new_run(args.mode)
     try:
         args.run(args, report)
