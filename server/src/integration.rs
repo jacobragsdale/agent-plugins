@@ -1458,7 +1458,7 @@ async fn publishing_plan_audience_floor_team_verification_taxonomy_and_declines(
         err_body["title"]
             .as_str()
             .unwrap_or_default()
-            .contains("shared"),
+            .contains("search details"),
         "expected shared floor error: {err_body}"
     );
     assert!(
