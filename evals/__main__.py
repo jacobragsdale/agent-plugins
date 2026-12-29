@@ -3,15 +3,11 @@
 import argparse
 import os
 import subprocess
-from pathlib import Path
 
 from .contracts import CASES, portal
-from .grading import parsers
 from .lab import ROOT, lab
 from .reports import expire, finish, new_run, problem, record
-from .scenarios import VARIANTS, agent, paired
-from .summary import summary
-from .winbox import winbox
+from .scenarios import VARIANTS, agent
 
 
 def build():
@@ -61,33 +57,14 @@ def main():
     s.add_argument("--portal", action="store_true")
     s.add_argument("--build", action="store_true")
     s.set_defaults(run=smoke)
-    for mode in ("agent", "paired"):
-        a = modes.add_parser(mode)
-        a.add_argument("--case", action="append", choices=VARIANTS)
-        a.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
-        a.add_argument("--provider-port", type=int)
-        a.add_argument("--model")
-        if mode == "agent":
-            a.add_argument("--build", action="store_true")
-            a.set_defaults(run=agent)
-        else:
-            a.add_argument("--baseline", required=True, type=Path)
-            a.set_defaults(offline=paired)
-    w = modes.add_parser("winbox")
-    w.add_argument("--as", dest="account", required=True)
-    w.add_argument(
-        "--chat", choices=["normal", "blocked"], help="Run one supervised two-turn chat and model probe"
-    )
-    w.add_argument("--model")
-    w.set_defaults(run=winbox)
-    html = modes.add_parser("summary")
-    html.add_argument("output", type=Path)
-    html.add_argument("runs", nargs="+", type=Path)
-    html.set_defaults(offline=summary)
-    parsers(modes)
+    a = modes.add_parser("agent")
+    a.add_argument("--case", action="append", choices=VARIANTS)
+    a.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
+    a.add_argument("--provider-port", type=int)
+    a.add_argument("--model")
+    a.add_argument("--build", action="store_true")
+    a.set_defaults(run=agent)
     args = parser.parse_args()
-    if getattr(args, "offline", None):
-        return args.offline(args)
     if args.mode == "list":
         for key, (title, fault, _) in CASES.items():
             print(key, title, "|", fault)
@@ -95,7 +72,7 @@ def main():
     if args.mode == "expire":
         expire()
         return 0
-    if getattr(args, "build", False):
+    if args.build:
         build()
     report = new_run(args.mode)
     try:

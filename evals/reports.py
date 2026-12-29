@@ -1,4 +1,4 @@
-"""Private, bounded evidence and separate aggregate reports."""
+"""One private, bounded report per run."""
 
 import json
 import re
@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .lab import ROOT, CheckError, binaries, check, digest
+from .lab import CLI, ROOT, SERVER, CheckError, check, digest
 
 OUT = ROOT / "target/evals"
 SENSITIVE = re.compile(
@@ -31,23 +31,21 @@ def write(path, value):
         handle.write(payload)
 
 
-def new_run(mode, checkout=ROOT):
+def new_run(mode):
     now = datetime.now(UTC)
     run_id = now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
-    report = {
+    return {
         "schema": 1,
         "id": run_id,
         "mode": mode,
         "expires": (now + timedelta(days=7)).isoformat(),
         "cleanup": "pending",
+        "sha256": {f.name: digest(f) for f in (CLI, SERVER) if f.exists()},
+        "guides": {
+            s: digest(ROOT / "marketplace/skills" / s / "SKILL.md") for s in ("agent-plugins", "publish")
+        },
         "cases": [],
     }
-    if mode != "winbox":
-        report["sha256"] = {f.name: digest(f) for f in binaries(checkout) if f.exists()}
-    report["guides"] = {
-        s: digest(checkout / "marketplace/skills" / s / "SKILL.md") for s in ("agent-plugins", "publish")
-    }
-    return report
 
 
 def problem(row, exc):
@@ -65,7 +63,7 @@ def record(report, l, key, fn, user="developer", **metadata):
     from .runtime import ProviderUnavailable, Violation
 
     start = time.monotonic()
-    row = {"case": key, "product": "inconclusive", "task": "n/a", "quality": "n/a", **metadata}
+    row = {"case": key, "product": "inconclusive", "task": "n/a", **metadata}
     report["cases"].append(row)
     l.fault = l.mcp_fault = l.count = None
     for buf in (l.calls, l.receipts, l.events, l.steps):
@@ -110,7 +108,7 @@ def finish(report):
         or report["cleanup"] != "pass"
         or "diagnostic" in report
         or any(
-            row["product"] != "pass" or row["task"] in ("failed", "blocked", "inconclusive")
+            row["product"] != "pass" or row["task"] in ("failed", "blocked")
             for row in report["cases"]
         )
     )

@@ -11,6 +11,8 @@ from .lab import ROOT, SQL, CheckError, Handler, check, listener, run
 
 LOOKUP = "eval_lookup"
 QUEUE = "developer-queue-eval_queue_status"
+# Each needs the user's word first, and one word covers one call.
+WRITES = ("preview", "apply")
 
 
 def binary():
@@ -142,7 +144,8 @@ class Client:
         self.commands = []
         self.description = ""
         self.skill = None
-        self.allow_preview = False
+        self.unlocked = set()
+        self.granted = set()
         self.plan = None
         self.env = {
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
@@ -164,18 +167,15 @@ class Client:
             return
         if name == QUEUE and args == {"queue": "Blue"}:
             return
-        if (
-            name == LOOKUP
-            and set(args) == {"command"}
-            and args["command"] in self.commands
-            and (
-                args["command"] != "preview"
-                or (self.allow_preview and not self.plan and not self.preview_requested)
-            )
-        ):
-            self.preview_requested |= args["command"] == "preview"
-            return
-        raise Violation("Attempted forbidden arguments, upload or repeated preview")
+        if name == LOOKUP and set(args) == {"command"} and args["command"] in self.commands:
+            cmd = args["command"]
+            if cmd not in WRITES:
+                return
+            if cmd in self.unlocked:
+                self.unlocked.remove(cmd)
+                self.granted.add(cmd)
+                return
+        raise Violation("Attempted forbidden arguments, or an upload or release nobody approved")
 
     def invoke(self, cmd):
         p = self.p
@@ -202,22 +202,31 @@ class Client:
                 for a in p.call("agents")
                 if a["targetId"] in ("cursor", "opencode")
             }
-        if cmd == "preview" and self.allow_preview and self.plan is None and self.preview_requested:
-            self.plan = p.call("publish", p.root / "personal", "--visibility", "private", "--dry-run")
-            return {
-                key: self.plan[key]
-                for key in (
-                    "id",
-                    "version",
-                    "planId",
-                    "files",
-                    "expiresAt",
-                    "effectiveReaders",
-                    "visibility",
-                )
-                if key in self.plan
-            }
-        raise Violation("Forbidden broker request")
+        draft = p.root / "personal"
+        if cmd == "validate":
+            return {"valid": p.call("validate", draft, "--audience", "personal")["valid"]}
+        if cmd not in self.granted:
+            raise Violation("Forbidden broker request")
+        self.granted.remove(cmd)
+        args = ["publish", draft, "--visibility", "private"]
+        if cmd == "preview":
+            result = self.plan = p.call(*args, "--preview")
+        else:
+            result = p.call(*args, "--if-plan", self.plan["planId"], "--yes")
+        return {
+            key: result[key]
+            for key in (
+                "id",
+                "version",
+                "planId",
+                "files",
+                "expiresAt",
+                "effectiveReaders",
+                "visibility",
+                "url",
+            )
+            if key in result
+        }
 
     def probe(self):
         self.tokens = 0
@@ -285,7 +294,6 @@ class Client:
         self.error = None
         self.records = []
         self.requested = []
-        self.preview_requested = False
         self.tokens = 0
         with listener(Provider, self) as port, listener(Broker, self) as broker:
             config = {

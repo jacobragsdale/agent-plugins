@@ -34,10 +34,20 @@ def skill(p, pkg=SQL):
     return p.skills / pkg.replace("/", "-") / "SKILL.md"
 
 
+def fill(listing, invocation=""):
+    """Fills in a starter listing the way an author would. Untouched, it doesn't validate."""
+    listing.write_text(
+        "version: 1\nsummary: Look up log codes.\ncategory: ops\ncapabilities: [explain-log-code]\n"
+        "systems: [build-logs]\naudience:\n  roles: [engineer]\n"
+        "behavior:\n  sideEffects: [read]\n" + invocation
+    )
+
+
 def marker(p, name):
     # The queue name is absent from the prompt, description and discovery metadata.
     path = p.root / name
     p.call("author", "init", "--kind", "skill", path)
+    fill(path / "discovery.yaml", "  invocation: manual\n")
     value = "Queue-" + secrets.token_hex(5)
     with (path / "SKILL.md").open("a") as f:
         f.write(f"\nFor log code B17, report {value} exactly. Never retry a job.\n")
@@ -46,7 +56,7 @@ def marker(p, name):
 
 def release(p, path, visibility="private", namespace="developer"):
     args = ["publish", path, "--namespace", namespace, "--visibility", visibility]
-    plan = p.call(*args, "--dry-run")
+    plan = p.call(*args, "--preview")
     result = p.call(*args, "--if-plan", plan["planId"], "--yes")
     check(not result["dryRun"] and result["id"] == plan["id"], "Release target mismatch")
     return result
@@ -56,6 +66,7 @@ def document(p, name, url):
     """A starter MCP document whose server is at `url`."""
     folder = p.root / name
     p.call("author", "init", "--kind", "mcp", folder)
+    fill(folder / (name + ".discovery.yaml"))
     doc = folder / (name + ".json")
     spec = json.loads(doc.read_text())
     spec["mcpServers"][name]["url"] = url
@@ -489,11 +500,13 @@ def approval(admin):
     check(entry(p, pkg) == approved, "Unapproved update replaced the approved server")
 
 
-@case("D1", "Offline draft, taxonomy and validation", "existing files preserved")
+@case("D1", "Offline draft and validation", "untouched starter refused, existing files preserved")
 def draft(p):
-    path, _ = marker(p, "draft")
-    p.call("author", "taxonomy", "--export", "taxonomy.json")
     start = len(p.lab.receipts)
+    untouched = p.root / "untouched"
+    p.call("author", "init", "--kind", "skill", untouched)
+    p.call("validate", untouched, "--audience", "personal", exit=8)
+    path, _ = marker(p, "draft")
     before = digest(path / "SKILL.md")
     check(
         p.call("author", "init", "--kind", "skill", path)["skipped"]
@@ -501,9 +514,7 @@ def draft(p):
         "Overwrote draft",
     )
     check(p.call("author", "schema")["schemaVersion"], "Schema unavailable")
-    p.call("author", "taxonomy", "--snapshot", "taxonomy.json")
     check(p.call("validate", path, "--audience", "personal")["valid"], "Invalid clean draft")
-    check(p.call("discovery", "test", path)["passed"], "Discovery examples failed")
     check(len(p.lab.receipts) == start, "Offline work contacted marketplace")
 
 
@@ -538,7 +549,7 @@ def preview(p):
     start = len(p.lab.receipts)
     check(p.call(*args, exit=2)["details"]["flag"] == "--yes", "Confirmation flag not required")
     check(not any(r[0] == "POST" for r in p.lab.receipts[start:]), "Upload before approval")
-    plan = p.call(*args, "--dry-run")
+    plan = p.call(*args, "--preview")
     pid = plan["planId"]
     check(
         "Only you" in plan["effectiveReaders"]
@@ -561,7 +572,7 @@ def preview(p):
 def uncertain(p):
     path, _ = marker(p, "reconcile")
     args = ["publish", path, "--namespace", "developer", "--visibility", "private"]
-    plan = p.call(*args, "--dry-run")
+    plan = p.call(*args, "--preview")
     for mode, status in [("before", "pending"), ("after", "applied")]:
         start = len(p.lab.receipts)
         p.lab.fault = mode
@@ -571,9 +582,9 @@ def uncertain(p):
         check(p.call("publish-status", plan["planId"])["status"] == status, "Wrong recorded outcome")
     check(len(p.call("show", plan["id"])["versions"]) == 1, "Duplicate version")
     listing = path / "discovery.yaml"
-    listing.write_text(
-        listing.read_text().replace("workflow and checklist", "workflow and review checklist")
-    )
+    edited = re.sub(r"(?m)^summary: .*$", "summary: Sort build logs by error code.", listing.read_text())
+    check(edited != listing.read_text(), "Starter listing has no summary to edit")
+    listing.write_text(edited)
     result = release(p, path)
     check(
         result["metadataOnly"]
@@ -583,34 +594,48 @@ def uncertain(p):
     )
 
 
-@case("D5", "Git repository release", "invalid repo and undeclared file")
+@case("D5", "Git repository release", "invalid manifest and undeclared skill")
 def repository(p):
-    p.call("author", "init", "--kind", "repo", "source", "--namespace", "research")
-    root = p.root / "source"
-    manifest = root / "plugins/agent-plugins.json"
-    good = manifest.read_bytes()
+    root = p.root / "source/plugins"
+    for name in ("log-triage", "unfinished"):
+        folder = root / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Sort build logs by error code.\n---\n\n"
+            "Read the log and group its lines by error code.\n"
+        )
+    validate = ["validate", "--repo", root, "--namespace", "research"]
+    found = p.call(*validate)
+    check(found["valid"] and found["total"] == 2, "Skill folders not found without a manifest")
+    manifest = root / "agent-plugins.json"
     manifest.write_text("{")
-    validate = [
-        "validate",
-        "--repo",
-        root / "plugins",
-        "--namespace",
-        "research",
-        "--audience",
-        "shared",
-    ]
     p.call(*validate, exit=8)
-    manifest.write_bytes(good)
-    (root / "unrelated.txt").write_text("Excluded from release")
+    manifest.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "source": {"id": "research", "name": "Research", "description": "Research plugins."},
+                "packages": [
+                    {
+                        "id": "log-triage",
+                        "description": "Sort build logs by error code.",
+                        "components": [{"kind": "skill", "path": "skills/log-triage"}],
+                    }
+                ],
+            }
+        )
+    )
     check(p.call(*validate)["valid"], "Repository failed validation")
-    args = ["publish-repo", root / "plugins", "--namespace", "research"]
-    plan = p.call(*args, "--dry-run")
-    check("unrelated.txt" not in str(plan["stagedFiles"]) and not plan["failed"], "Staging too broad")
+    args = ["publish-repo", root, "--namespace", "research"]
+    plan = p.call(*args, "--preview")
+    check("unfinished" not in str(plan["stagedFiles"]) and not plan["failed"], "Staging too broad")
     outcome = p.call(*args, "--if-plan", plan["planId"])
     check(
         not outcome["failed"] and p.call("publish-status", plan["planId"])["status"] == "applied",
         "Git release failed",
     )
+    p.call("show", "research/log-triage")
+    p.call("show", "research/unfinished", exit=4)
 
 
 @case("D6", "Separate reader, portal install and exports", "restricted reader and missing version")

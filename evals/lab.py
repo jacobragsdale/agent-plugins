@@ -18,13 +18,8 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def binaries(checkout):
-    debug = checkout / "target/debug"
-    return debug / "agent-plugins", debug / "agent-plugins-server"
-
-
+CLI = ROOT / "target/debug/agent-plugins"
+SERVER = ROOT / "target/debug/agent-plugins-server"
 SQL = "official/sql-migration-review"
 BUNDLE = "official/onboarding"
 
@@ -306,9 +301,8 @@ class Lab:
 
 
 @contextlib.contextmanager
-def lab(checkout=ROOT):
-    cli, server = binaries(checkout)
-    check(os.name == "posix" and cli.is_file() and server.is_file(), "Build Linux debug binaries first")
+def lab():
+    check(os.name == "posix" and CLI.is_file() and SERVER.is_file(), "Build Linux debug binaries first")
     with (
         tempfile.TemporaryDirectory(prefix="ap-eval-") as temp,
         database() as (url, cid),
@@ -316,7 +310,7 @@ def lab(checkout=ROOT):
     ):
         root = Path(temp)
         fixture = Lab(root)
-        fixture.cli = cli
+        fixture.cli = CLI
         fixture.cid = cid
         fixture.upstream = free_port()
         fixture.port = resources.enter_context(listener(Gateway, fixture))
@@ -366,7 +360,7 @@ def lab(checkout=ROOT):
             MARKETPLACE_LISTEN=f"127.0.0.1:{fixture.upstream}",
         )
         proc = subprocess.Popen(
-            [server], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            [SERVER], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         resources.callback(stop, proc)
 
