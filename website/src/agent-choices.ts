@@ -22,6 +22,7 @@ const supported = [
   "opencode",
   "codex",
   "chatgpt",
+  "pi",
 ];
 
 export function detectedAgents(device: ConnectedDevice) {
@@ -39,7 +40,9 @@ export function connectedAgents(device?: ConnectedDevice | null) {
 // Mirrors SkillProjection::SharedAgents in the helper. A connector binding
 // alone never grants another agent access.
 export function sharedSkills(id: string) {
-  return ["cursor", "grok-build", "github-copilot", "opencode", "codex", "chatgpt"].includes(id);
+  return ["cursor", "grok-build", "github-copilot", "opencode", "codex", "chatgpt", "pi"].includes(
+    id,
+  );
 }
 
 export function installedFor(ids: readonly string[], hasSkills: boolean, agent: string) {

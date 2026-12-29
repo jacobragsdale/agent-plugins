@@ -59,7 +59,7 @@ describe("setup agents", () => {
           packages: {},
         },
       }),
-    ).toEqual(["cursor", "github-copilot"]);
+    ).toEqual(["cursor", "github-copilot", "pi"]);
   });
   it("drops retired selections with or without a setup report", () => {
     const agents = ["claude-desktop", "cursor", "claude-code"];
@@ -75,6 +75,7 @@ describe("setup agents", () => {
   it("shares skills across compatible agents without sharing connector access", () => {
     expect(installedFor(["cursor"], true, "github-copilot")).toBe(true);
     expect(installedFor(["cursor"], false, "github-copilot")).toBe(false);
+    expect(installedFor(["cursor"], true, "pi")).toBe(true);
     expect(installedFor(["cursor"], true, "claude-code")).toBe(false);
   });
 });

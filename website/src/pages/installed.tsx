@@ -130,7 +130,8 @@ function PluginDetails({
       {connector && manage && info && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">Connector access</span>
-          {connected.map((id) => {
+          {/* Pi takes no MCP servers. */}
+          {connected.filter((id) => id !== "pi").map((id) => {
             const allowed = info.connectors.includes(id);
             return (
               <Button

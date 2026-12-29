@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 fn app(id: &str) -> Result<TargetId, String> {
     TargetId::ALL
         .into_iter()
-        .find(|t| *t != TargetId::Pi && t.as_str() == id)
+        .find(|t| t.as_str() == id)
         .ok_or_else(|| "Unknown AI agent.".into())
 }
 fn same_product(a: TargetId, b: TargetId) -> bool {

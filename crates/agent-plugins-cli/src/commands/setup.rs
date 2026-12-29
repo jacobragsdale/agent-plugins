@@ -303,10 +303,6 @@ pub(super) fn wizard(
     Report::new(data, "")
 }
 
-fn supports_setup_app(id: TargetId) -> bool {
-    !matches!(id, TargetId::Pi)
-}
-
 fn setup_state(paths: &SystemPaths) -> Result<Value, String> {
     let saved = agent_profiles::setup_selection(paths)?;
     agent_profiles::clear_detection_cache();
@@ -478,7 +474,7 @@ fn apply_setup(
         .map(|id| {
             TargetId::ALL
                 .into_iter()
-                .find(|t| t.as_str() == id && supports_setup_app(*t))
+                .find(|t| t.as_str() == id)
                 .ok_or_else(|| format!("Unsupported AI agent: {id}"))
         })
         .collect::<Result<Vec<_>, _>>()?;

@@ -279,7 +279,7 @@ pub fn saved_setup_apps(paths: &SystemPaths) -> Vec<TargetId> {
 /// Preserve an existing selection, otherwise prefer the desktop adapter.
 pub fn setup_agents(paths: &SystemPaths) -> Result<Vec<AgentProfileState>, String> {
     let mut agents = states(paths)?;
-    agents.retain(|a| a.detected && a.target_id != TargetId::Pi);
+    agents.retain(|a| a.detected);
     let cursor = agents.iter().find(|a| a.target_id == TargetId::Cursor);
     let grok = agents.iter().find(|a| a.target_id == TargetId::GrokBuild);
     if let (Some(c), Some(g)) = (cursor, grok) {
