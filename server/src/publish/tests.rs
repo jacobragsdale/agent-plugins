@@ -411,6 +411,34 @@ async fn prepare_upload_and_inspect_validation_rules() {
         .expect("valid staged skill");
     assert_eq!(checked.package.package_id, "notes");
 
+    // An MCP document keeps the listing that came with it.
+    let listing = r#"{"version":1,"servers":{"queue":{"summary":"Reads queues.","behavior":{"sideEffects":["read"]}}}}"#;
+    let staged = prepare_upload(UploadData {
+        namespace: "alice".to_string(),
+        package_id: "queue".to_string(),
+        files: vec![
+            (
+                "mcp.discovery.yaml".to_string(),
+                listing.as_bytes().to_vec(),
+            ),
+            (
+                "mcp.json".to_string(),
+                br#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"queue":{"type":"streamable-http","url":"https://queue.contoso.test/mcp"}}}"#
+                    .to_vec(),
+            ),
+        ],
+        archive: None,
+        name: None,
+        description: None,
+    })
+    .await
+    .expect("stage MCP document with its listing");
+    let checked = inspect_archive("alice", "queue", staged)
+        .await
+        .expect("valid staged MCP server");
+    assert!(checked.has_sidecar);
+    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+
     // 3. Stdio MCP server is refused with 422.
     let stdio = make_mcp_package("alice", "localdb", STDIO);
     let err = inspect_archive("alice", "localdb", stdio)

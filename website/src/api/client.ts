@@ -445,6 +445,12 @@ export interface AdminTaxonomySystem {
   readonly updatedAt: string;
 }
 
+/** The categories and systems a listing can name. */
+export interface Taxonomy {
+  readonly categories: readonly string[];
+  readonly systems: readonly Pick<AdminTaxonomySystem, "id" | "name" | "aliases">[];
+}
+
 export interface AdminTaxonomyView {
   readonly revision: string;
   readonly categories: readonly string[];
@@ -571,6 +577,7 @@ export const keys = {
   preferences: ["preferences"] as const,
   recommendations: ["recommendations"] as const,
   search: ({ q, tier, team }: SearchQueryParams) => ["search", q, tier, team] as const,
+  taxonomy: ["taxonomy"] as const,
   team: (ns: string) => ["team", ns] as const,
   teams: ["teams"] as const,
   tokens: (ns: string) => ["tokens", ns] as const,
@@ -838,10 +845,10 @@ export async function publishPackageFiles(input: {
   if (input.tags) form.append("tags", input.tags);
   if (input.version) form.append("version", input.version);
   if (input.changelog) form.append("changelog", input.changelog);
-  const res = await apiFetch(
-    `/v2/packages/${enc(input.ns)}/${enc(input.packageId)}/versions`,
-    { body: form, method: "POST" },
-  );
+  const res = await apiFetch(`/v2/packages/${enc(input.ns)}/${enc(input.packageId)}/versions`, {
+    body: form,
+    method: "POST",
+  });
   return res.data as PublishedVersion;
 }
 
@@ -1092,6 +1099,10 @@ export function useVerifyTeam() {
   });
 }
 
+export function useTaxonomy() {
+  return useQuery({ queryFn: () => getJson<Taxonomy>("/v2/taxonomy"), queryKey: keys.taxonomy });
+}
+
 export function useAdminTaxonomy(enabled = true) {
   return useQuery({
     enabled,
@@ -1117,6 +1128,7 @@ export function useUpsertTaxonomySystem() {
     onSuccess: async () => {
       await Promise.all([
         qc.invalidateQueries({ queryKey: keys.adminTaxonomy }),
+        qc.invalidateQueries({ queryKey: keys.taxonomy }),
         qc.invalidateQueries({ queryKey: ["admin", "audit"] }),
       ]);
     },
@@ -1130,6 +1142,7 @@ export function useDeleteTaxonomySystem() {
     onSuccess: async () => {
       await Promise.all([
         qc.invalidateQueries({ queryKey: keys.adminTaxonomy }),
+        qc.invalidateQueries({ queryKey: keys.taxonomy }),
         qc.invalidateQueries({ queryKey: ["admin", "audit"] }),
       ]);
     },

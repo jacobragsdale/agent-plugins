@@ -126,6 +126,15 @@ async function choose(page, name, path) {
   ]);
   await chooser.setFiles(path);
 }
+/** Fills in what people search by. */
+async function describePlugin(page, summary) {
+  await field(page, "Summary").fill(summary);
+  await field(page, "Category").selectOption("operations");
+  await field(page, "Capabilities (comma-separated)").fill("Find stuck jobs, find-owner");
+  await field(page, "Systems it uses (comma-separated)").fill("job-queue");
+  await field(page, "Roles it’s for (comma-separated)").fill("support-analyst");
+  await field(page, "Reads data").check();
+}
 /** Publishes a skill through the page, for the tests that need one of their own. */
 async function publish(page, team, id, { version, visibility } = {}) {
   await page.goto(lab.url + "/publish");
@@ -134,7 +143,7 @@ async function publish(page, team, id, { version, visibility } = {}) {
   await field(page, "Publish as").selectOption(team);
   if (visibility) await field(page, "Who can use it?").selectOption(visibility);
   if (version) {
-    await text(page, "Listing details and version (optional)").click();
+    await text(page, "Name, tags and version (optional)").click();
     await field(page, "Version").fill(version);
   }
   await button(page, "Publish plugin").click();
@@ -427,7 +436,7 @@ describe("tasks", { concurrency: 4 }, () => {
     await field(page, "Who can use it?").selectOption("private");
     await field(page, /groups/i).fill("SG-Build, SG-Release");
     await field(page, /^Release notes/).fill("First version");
-    await text(page, "Listing details and version (optional)").click();
+    await text(page, "Name, tags and version (optional)").click();
     await field(page, "Display name").fill("Build Log Codes");
     await field(page, "Short description").fill("Look up build log codes.");
     await field(page, "Tags (comma-separated)").fill("builds, logs");
@@ -553,11 +562,19 @@ describe("tasks", { concurrency: 4 }, () => {
       await field(page, "Plugin ID").fill("queue");
       await field(page, "Who can use it?").selectOption("public");
       await field(page, /^Release notes/).fill("Reads queues");
-      await text(page, "Listing details and version (optional)").click();
+      await text(page, "Name, tags and version (optional)").click();
       await field(page, "Display name").fill("Contoso Queue");
       await field(page, "Short description").fill("Read how many jobs are stuck.");
       await field(page, "Tags (comma-separated)").fill("queues");
       await field(page, "Version").fill(version);
+      await text(page, "Search details (optional)").click();
+      if (version === "1.0.0") {
+        await field(page, "Summary").fill("Read how many jobs are stuck, by queue.");
+        await button(page, "Publish MCP server").click();
+        await says(page, /^Search details still need a category, a capability, a system, a role/);
+        await screen(page, "unfinished search details");
+      }
+      await describePlugin(page, "Read how many jobs are stuck, by queue.");
       if (version === "1.0.0") await screen(page, "an MCP server ready to publish");
       await button(page, "Publish MCP server").click();
       await says(page, `Submitted for review installer/queue ${version}`);
@@ -587,7 +604,68 @@ describe("tasks", { concurrency: 4 }, () => {
     await says(admin, "Approved installer/queue v1.0.1.");
     const live = await server("newcomer", "packages/installer/queue");
     assert.equal(live.version, "1.0.1");
+    assert.equal(live.listing.summary, "Read how many jobs are stuck, by queue.");
+    assert.deepEqual(live.listing.capabilities, ["find-stuck-jobs", "find-owner"]);
     await admin.context().close();
+  });
+
+  journey("share a plugin of your own", "reader", "/publish", async (page) => {
+    await publish(page, "reader", "own-codes", { visibility: "private" });
+    await says(page, "To help people find it, publish it again with search details.");
+    assert.equal(await text(page, /discovery\.yaml/).count(), 0);
+
+    await page.goto(lab.url + "/publish");
+    await open(page, "Upload files");
+    await choose(page, "Choose folder", skill("own-codes"));
+    await field(page, "Who can use it?").selectOption("private");
+    await field(page, /^Additional security groups/).fill("SG-Build");
+    await field(page, "Summary").waitFor();
+    await text(page, "Search details (needed to share with groups)").click();
+    await gone(field(page, "Summary"));
+    await button(page, "Publish new version").click();
+    await says(page, /^Search details still need a summary/);
+    await describePlugin(page, "Look up what a build log code means.");
+    await screen(page, "sharing a plugin of your own");
+    await button(page, "Publish new version").click();
+    await page.waitForURL("**/p/reader/own-codes");
+    const mine = await server("reader", "packages/reader/own-codes");
+    assert.equal(mine.listing.summary, "Look up what a build log code means.");
+    assert.deepEqual((await server("reader", "access/reader/own-codes")).groups, ["SG-Build"]);
+
+    // The form starts from what is there, and leaves a folder with its own listing alone.
+    await page.goto(lab.url + "/publish");
+    await open(page, "Upload files");
+    await choose(page, "Choose folder", skill("own-codes"));
+    await text(page, "Search details (optional)").click();
+    assert.equal(await field(page, "Summary").inputValue(), mine.listing.summary);
+    await field(page, "Summary").fill("These words belong to this plugin.");
+    await choose(page, "Choose folder", skill("own-codes", { "discovery.yaml": "version: 1\n" }));
+    await gone(text(page, "Search details (optional)"));
+
+    // One MCP file can hold several servers.
+    const servers = Object.fromEntries(
+      ["one", "two"].map((id) => [
+        id,
+        { type: "streamable-http", url: `https://${id}.contoso.test/mcp` },
+      ]),
+    );
+    const file = join(skill("servers"), "tools.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        mcpServers: servers,
+      }),
+    );
+    await choose(page, "Choose file", file);
+    assert.equal(await field(page, "Summary").inputValue(), "");
+    await describePlugin(page, "Read two queues.");
+    await field(page, "Not sure").check();
+    await field(page, "Not sure").uncheck();
+    await button(page, "Publish plugin").click();
+    await page.waitForURL("**/p/reader/tools");
+    const tools = await server("reader", "packages/reader/tools");
+    assert.equal(tools.listing.summary, "Read two queues.");
   });
 
   journey("create and run a team", "developer", "/teams", async (page) => {
@@ -849,12 +927,25 @@ describe("tasks", { concurrency: 4 }, () => {
     await button(dialog(page), "Cancel").click();
     await gone(dialog(page));
     assert.deepEqual(await has(), []);
+    // The connection drops twice while the helper works: the answer to the approval is lost, then a question.
+    const lost = [];
+    await page.route("**/api/v2/device-review", async (route) => {
+      const { op, phase } = route.request().postDataJSON();
+      const step = op === "wait" ? phase : op;
+      if (lost.includes(step) || !["approve", "applying"].includes(step)) return route.fallback();
+      lost.push(step);
+      if (step === "approve") await route.fetch();
+      return route.abort("internetdisconnected");
+    });
     await button(page, "Install SQL Migration Review").click();
     await button(dialog(page), "Install for OpenCode").click();
     await copies(
       button(dialog(page), "Copy /official-sql-migration-review"),
       "/official-sql-migration-review",
     );
+    assert.deepEqual(lost, ["approve", "applying"]);
+    // The approval had arrived, so the server refused it the second time.
+    assert.deepEqual(page.problems.splice(0), ["HTTP 409 POST /api/v2/device-review"]);
     await screen(page, "installed");
     await button(dialog(page), "Done").click();
     assert.deepEqual(await has(), [SQL]);

@@ -31,11 +31,15 @@ import {
   publishPackageFiles,
   useMe,
   useCatalog,
+  useTaxonomy,
 } from "#api/client.ts";
 import type { Visibility, Me } from "#api/client.ts";
 import { primaryDevice } from "#components/setup-banner.tsx";
 import { RefreshButton } from "#components/feedback.tsx";
 import { SlashCommandPill } from "#components/plugin-usage.tsx";
+import { SearchDetailsFields } from "#components/search-details.tsx";
+import { listingFile, missingDetails, savedDetails, slug } from "#search-details.ts";
+import type { SearchDetails } from "#search-details.ts";
 
 function publishError(error: unknown): string {
   if (isApiError(error)) {
@@ -81,7 +85,9 @@ function AgentDraft({ me }: { readonly me: Me }): ReactElement {
             <ul className="space-y-1.5 border-t border-border/60 pt-3 text-sm text-muted-foreground">
               <li className="flex items-start gap-2">
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-                <span>Drafts and validates the skill locally while scrubbing sensitive details</span>
+                <span>
+                  Drafts and validates the skill locally while scrubbing sensitive details
+                </span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
@@ -89,7 +95,9 @@ function AgentDraft({ me }: { readonly me: Me }): ReactElement {
               </li>
               <li className="flex items-start gap-2">
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-                <span>Asks for your approval to publish, or prepares a PR for Git-managed teams</span>
+                <span>
+                  Asks for your approval to publish, or prepares a PR for Git-managed teams
+                </span>
               </li>
             </ul>
 
@@ -112,13 +120,6 @@ function AgentDraft({ me }: { readonly me: Me }): ReactElement {
     </div>
   );
 }
-
-const slug = (value: string) =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .slice(0, 64)
-    .replace(/^-|-$/gu, "");
 
 type Upload = { archive?: File; files?: { path: string; content: File }[]; suggestion: string };
 export function parseSelection(files: File[]): Upload {
@@ -146,6 +147,16 @@ export function parseSelection(files: File[]): Upload {
   return { files: entries, suggestion: slug(folder || "") };
 }
 
+/** The server names in an MCP document. The server explains one it can't read. */
+async function mcpServers(document: Blob | string): Promise<string[]> {
+  try {
+    const text = typeof document === "string" ? document : await document.text();
+    return Object.keys(JSON.parse(text).mcpServers ?? {});
+  } catch {
+    return [];
+  }
+}
+
 function DirectPublish({
   me,
   remote,
@@ -157,6 +168,7 @@ function DirectPublish({
   const qc = useQueryClient();
   const navigate = useNavigate();
   const catalog = useCatalog();
+  const taxonomy = useTaxonomy();
   const namespaces = me.namespaces;
   const [ns, setNs] = useState(
     namespaces.includes(me.namespace) ? me.namespace : (namespaces[0] ?? ""),
@@ -166,19 +178,42 @@ function DirectPublish({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [visibility, setVisibility] = useState<Visibility | "">("");
+  const [groupList, setGroupList] = useState("");
+  const [edits, setEdits] = useState<SearchDetails | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [auth, setAuth] = useState("none");
   const file = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const id = pluginId.trim().toLowerCase();
   const canManageNs = canManageNamespace(me, ns);
   const existing = catalog.data?.packages.find((pkg) => pkg.id === `${ns}/${id}`);
+  const groups =
+    canManageNs && visibility === "private"
+      ? groupList
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  // A ZIP, a folder with a manifest and one with a listing of its own describe themselves.
+  const describesItself =
+    !!upload?.archive ||
+    !!upload?.files?.some((f) =>
+      /(^|\/)(agent-plugins\.json|(.+\.)?discovery\.yaml)$/iu.test(f.path),
+    );
+  const asksDetails = remote || (!!upload && !describesItself);
+  const details = edits ?? savedDetails(existing);
+  const hasDetails = Object.values(details).some((value) => value.length > 0);
+  const needsDetails = ns === me.namespace && groups.length > 0;
   function select(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     if (!files.length) return;
     e.target.value = "";
     setError("");
+    const before = upload?.suggestion;
     try {
       const next = parseSelection(files);
+      // Details typed for one plugin don't belong to another.
+      if (next.suggestion !== before) setEdits(null);
       setUpload(next);
       setPluginId(next.suggestion);
     } catch (err) {
@@ -195,6 +230,14 @@ function DirectPublish({
       return typeof field === "string" ? field.trim() : "";
     };
     setError("");
+    if (asksDetails && (hasDetails || needsDetails)) {
+      const missing = missingDetails(details);
+      if (missing.length) {
+        setDetailsOpen(true);
+        setError(`Search details still need ${new Intl.ListFormat("en").format(missing)}.`);
+        return;
+      }
+    }
     let source: Pick<Parameters<typeof publishPackageFiles>[0], "archive" | "files">;
     if (remote) {
       const endpoint = URL.parse(value("url"));
@@ -237,13 +280,21 @@ function DirectPublish({
       return;
     }
     setSubmitting(true);
-    const groups =
-      canManageNs && visibility === "private"
-        ? value("groups")
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
+    if (asksDetails && hasDetails && source.files) {
+      const document = source.files.some((f) => f.path === "SKILL.md")
+        ? undefined
+        : source.files[0];
+      source = {
+        files: [
+          ...source.files,
+          listingFile(
+            details,
+            taxonomy.data,
+            document && { path: document.path, servers: await mcpServers(document.content) },
+          ),
+        ],
+      };
+    }
     const payload = {
       ...source,
       ns,
@@ -275,12 +326,20 @@ function DirectPublish({
       ].map((queryKey) => qc.invalidateQueries({ queryKey })),
     );
     const pending = result.approval === "pending";
+    // The server's advice about a missing listing is for people who keep files. This form writes the file.
+    const skipped = asksDetails && !hasDetails;
+    const warnings = (result.warnings ?? []).filter(
+      (warning) => !skipped || !warning.includes("discovery.yaml"),
+    );
+    const notes = skipped
+      ? [...warnings, "To help people find it, publish it again with search details."]
+      : warnings;
     // One message. Only three fit on the screen, so a warning each would push out the result.
     toast.add({
       title: `${pending ? "Submitted for review" : "Published"} ${ns}/${id} ${result.version ?? ""}`,
-      description: result.warnings?.join(" "),
-      timeout: result.warnings?.length ? 10000 : 5000,
-      type: pending || result.warnings?.length ? "warning" : "success",
+      description: notes.join(" "),
+      timeout: notes.length ? 10000 : 5000,
+      type: pending || warnings.length ? "warning" : "success",
     });
     void navigate({
       params: { ns, pkg: id },
@@ -403,6 +462,7 @@ function DirectPublish({
                           variant="ghost"
                           onClick={() => {
                             setUpload(null);
+                            setEdits(null);
                             setPluginId("");
                             setError("");
                           }}
@@ -490,21 +550,39 @@ function DirectPublish({
                     Additional security groups (comma-separated)
                     {ns === me.namespace && (
                       <span className="block text-muted-foreground">
-                        Sharing a personal plugin requires a discovery.yaml listing with its
-                        summary, category, capabilities, systems, roles and side effects.
+                        {asksDetails
+                          ? "Sharing a personal plugin needs its search details, below."
+                          : "Sharing a personal plugin needs a discovery.yaml file in your upload."}
                       </span>
                     )}
                     <Input
                       id={`${prefix}-groups`}
-                      name="groups"
+                      value={groupList}
+                      onChange={(e) => {
+                        setGroupList(e.target.value);
+                        if (ns === me.namespace) setDetailsOpen(true);
+                      }}
                       placeholder="Existing grants stay in place"
                     />
                   </label>
                 )}
               </div>
+              {asksDetails && (
+                <SearchDetailsFields
+                  prefix={prefix}
+                  details={details}
+                  needed={needsDetails}
+                  open={detailsOpen}
+                  onOpenChange={setDetailsOpen}
+                  onChange={(next) => {
+                    setEdits(next);
+                    setError("");
+                  }}
+                />
+              )}
               <details>
                 <summary className="cursor-pointer text-sm font-medium">
-                  Listing details and version (optional)
+                  Name, tags and version (optional)
                 </summary>
                 <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
                   <label htmlFor={`${prefix}-name`}>

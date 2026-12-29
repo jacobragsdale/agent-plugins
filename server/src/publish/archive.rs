@@ -4,6 +4,7 @@ use super::model::{
     MAX_UNCOMPRESSED_BYTES,
 };
 use crate::{Error, Result};
+use agent_plugins_package::listing::mcp_listing_filename;
 use agent_plugins_package::staging::{stage_tree, zip_tree, StageRequest};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -386,15 +387,23 @@ fn prepare_upload_sync(upload: UploadData) -> Result<Vec<u8>> {
         written.push(target);
     }
 
-    // One uploaded .json is an MCP document to wrap on its own.
-    let stage_input = match written.as_slice() {
-        [only]
+    // One uploaded .json is an MCP document to wrap on its own, with its listing if that came along.
+    let document = written.iter().find(|path| {
+        path.to_str()
+            .is_some_and(|s| ends_with_ignore_ascii_case(s, ".json"))
+    });
+    let listing = document
+        .and_then(|path| mcp_listing_filename(path.file_name()?.to_str()?))
+        .zip(document)
+        .map(|(name, path)| path.with_file_name(name));
+    let stage_input = match document {
+        Some(document)
             if upload.archive.is_none()
-                && only
-                    .to_str()
-                    .is_some_and(|s| ends_with_ignore_ascii_case(s, ".json")) =>
+                && written
+                    .iter()
+                    .all(|path| path == document || Some(path) == listing.as_ref()) =>
         {
-            only.clone()
+            document.clone()
         }
         _ => input.clone(),
     };

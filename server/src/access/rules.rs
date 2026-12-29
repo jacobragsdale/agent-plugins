@@ -535,7 +535,7 @@ async fn check_package_shared_floor(
     if !issues.is_empty() {
         let first_msg = issues[0].message.clone();
         return Err(Error::invalid(format!(
-            "Cannot widen access for {ns}/{package_id} until shared listing metadata is complete: {first_msg}"
+            "Publish {ns}/{package_id} again with its search details (discovery.yaml) before you share it. {first_msg}"
         ))
         .with("errors", issues));
     }
