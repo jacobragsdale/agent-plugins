@@ -175,6 +175,35 @@ describe("background device review", () => {
     }
   });
 
+  it("asks again when the connection drops, and approves only once", async () => {
+    const { controller, operations, screens, ready, review } = startReview();
+    const answer = globalThis.fetch;
+    const lost = new Set<string>();
+    vi.stubGlobal("fetch", async (input: Request, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+      const step = body.op === "wait" ? body.phase : body.op;
+      if (step !== "approve" && step !== "applying") return answer(input, init);
+      if (lost.has(step)) {
+        // The first approval arrived. Only its answer was lost.
+        return step === "approve"
+          ? Response.json({ title: "Already approved" }, { status: 409 })
+          : answer(input, init);
+      }
+      lost.add(step);
+      throw new TypeError("Failed to fetch");
+    });
+    try {
+      await ready;
+      await controller.confirm(review, draft);
+      expect([...lost]).toEqual(["approve", "applying"]);
+      expect(operations).toEqual(["start", "wait", "wait", "wait"]);
+      expect(screens.at(-1)).toMatchObject({ phase: "done", result: { apps: ["Cursor"] } });
+      expect(screens.at(-1)?.result?.error).toBeUndefined();
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it.each([
     { apps: ["Cursor", "Codex"] },
     { sharedSkills: false },

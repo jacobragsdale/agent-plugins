@@ -7,6 +7,8 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  isApiError,
+  isNetworkError,
   Input,
   Label,
   MinusIcon,
@@ -346,9 +348,21 @@ export function createReviewController(
     });
   }
 
+  // The helper carries on when the browser loses its connection for a moment. Ask again before giving up on it.
+  async function ask<T>(review: Review, request: Record<string, string>): Promise<T> {
+    for (let left = 15; ; left--) {
+      try {
+        return await deviceReview<T>({ ...request, session: review.session });
+      } catch (error) {
+        if (!isNetworkError(error) || active !== review || !left) throw error;
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      }
+    }
+  }
+
   async function wait(review: Review, phase: Reply["phase"]): Promise<void> {
     if (active === review) {
-      const reply = await deviceReview<Reply>({ op: "wait", session: review.session, phase });
+      const reply = await ask<Reply>(review, { op: "wait", phase });
       if (active !== review) return;
       if (reply.phase === "done" && reply.result) {
         finish(review, reply.result);
@@ -471,7 +485,12 @@ export function createReviewController(
     try {
       const sealed = await sealApproval(review.rawKey, verified.text, settings);
       review.rawKey.fill(0);
-      await deviceReview({ op: "approve", session: review.session, sealed });
+      try {
+        await ask(review, { op: "approve", sealed });
+      } catch (error) {
+        // An approval counts once. It may have arrived even though its answer was lost.
+        if (!isApiError(error) || error.status !== 409) throw error;
+      }
       await wait(review, "applying");
     } catch {
       finish(review, { error: "Couldn’t confirm the result. Check My setup before trying again." });
