@@ -35,7 +35,7 @@ import {
 } from "#api/client.ts";
 import type { Visibility, Me } from "#api/client.ts";
 import { primaryDevice } from "#components/setup-banner.tsx";
-import { RefreshButton } from "#components/feedback.tsx";
+import { LoadError } from "#components/feedback.tsx";
 import { SlashCommandPill } from "#components/plugin-usage.tsx";
 import { SearchDetailsFields } from "#components/search-details.tsx";
 import { listingFile, missingDetails, savedDetails, slug } from "#search-details.ts";
@@ -655,10 +655,11 @@ export function PublishPage(): ReactElement {
         {me.isLoading ? (
           <Skeleton className="h-52" />
         ) : !me.data ? (
-          <div role="alert">
-            Couldn’t check your publishing access.
-            <RefreshButton checks={{ account: me.refetch }} />
-          </div>
+          <LoadError
+            title="Couldn’t check your publishing access"
+            error={me.error}
+            onRetry={me.refetch}
+          />
         ) : (
           <Tabs
             value={tab}

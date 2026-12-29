@@ -1,4 +1,15 @@
-import { DateTime, Button, RefreshCwIcon, toast } from "@basis/ui";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+  DateTime,
+  Button,
+  RefreshCwIcon,
+  describeError,
+  isApiError,
+  toast,
+} from "@basis/ui";
 import { useState } from "react";
 import type { ReactElement } from "react";
 
@@ -57,6 +68,36 @@ export function RefreshButton({
         {busy ? "Checking…" : label}
       </Button>
     </div>
+  );
+}
+
+/** Stands in for something that couldn't be loaded, and offers another try unless the server said no. */
+export function LoadError({
+  title,
+  error,
+  onRetry,
+}: {
+  readonly title: string;
+  /** Null while the browser is offline: the request is still waiting to go out. */
+  readonly error: unknown;
+  readonly onRetry: () => unknown;
+}): ReactElement {
+  const { title: reason, detail } = describeError(
+    error ?? new Error("Check your connection, then try again."),
+  );
+  const refused = isApiError(error) && (error.status === 403 || error.status === 404);
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription>{detail ?? reason}</AlertDescription>
+      {!refused && (
+        <AlertAction>
+          <Button type="button" size="xs" variant="outline" onClick={() => void onRetry()}>
+            Try again
+          </Button>
+        </AlertAction>
+      )}
+    </Alert>
   );
 }
 

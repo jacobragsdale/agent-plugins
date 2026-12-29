@@ -49,12 +49,12 @@ import {
 } from "#api/client.ts";
 import type { CreatedApiToken, Visibility } from "#api/client.ts";
 
-import { confirmRemoval, RefreshButton } from "#components/feedback.tsx";
+import { confirmRemoval, LoadError } from "#components/feedback.tsx";
 import { Link } from "@tanstack/react-router";
 
 export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
   const { data: me, isLoading: loadingRole } = useMe();
-  const { data: team, isLoading, error } = useTeam(ns);
+  const { data: team, isLoading, error, refetch } = useTeam(ns);
   const isOwner = team?.role.toLowerCase() === "owner" || Boolean(me?.admin);
   const tokenQuery = useTokens(ns, isOwner);
   const tokens = tokenQuery.data;
@@ -96,12 +96,7 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
   if (error || !team) {
     return (
       <Page title={ns}>
-        <Alert variant="destructive">
-          <AlertTitle>Team unavailable</AlertTitle>
-          <AlertDescription>
-            {error instanceof Error ? error.message : "Could not load this team."}
-          </AlertDescription>
-        </Alert>
+        <LoadError title="Team unavailable" error={error} onRetry={refetch} />
       </Page>
     );
   }
@@ -517,10 +512,11 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
                   new items default to team-private.
                 </p>
                 {bindingQuery.isError && (
-                  <div role="alert">
-                    Couldn't load repositories.
-                    <RefreshButton checks={{ repositories: bindingQuery.refetch }} />
-                  </div>
+                  <LoadError
+                    title="Couldn’t load repositories"
+                    error={bindingQuery.error}
+                    onRetry={bindingQuery.refetch}
+                  />
                 )}
                 <form
                   onSubmit={handleCreateBinding}
@@ -683,16 +679,18 @@ export function TeamPage({ ns }: { readonly ns: string }): ReactElement {
                 )}
 
                 {tokenQuery.isError && (
-                  <div role="alert">
-                    Couldn't load tokens.
-                    <RefreshButton checks={{ tokens: tokenQuery.refetch }} />
-                  </div>
+                  <LoadError
+                    title="Couldn’t load tokens"
+                    error={tokenQuery.error}
+                    onRetry={tokenQuery.refetch}
+                  />
                 )}
                 {bindingQuery.isError && (
-                  <div role="alert">
-                    Couldn’t load repositories for publish tokens.
-                    <RefreshButton checks={{ repositories: bindingQuery.refetch }} />
-                  </div>
+                  <LoadError
+                    title="Couldn’t load repositories for publish tokens"
+                    error={bindingQuery.error}
+                    onRetry={bindingQuery.refetch}
+                  />
                 )}
                 <form onSubmit={handleCreateToken} className="flex flex-wrap items-end gap-2">
                   <div className="min-w-[240px] flex-1 space-y-1">

@@ -56,7 +56,7 @@ import type { AdminPackageRow, AdminTeamRow, PublicReview, QualityTier } from "#
 import { formatAgentName } from "#agent-choices.ts";
 import { QualityTierBadge } from "#components/package-card.tsx";
 
-import { RefreshButton, confirmRemoval, notifyError } from "#components/feedback.tsx";
+import { LoadError, RefreshButton, confirmRemoval, notifyError } from "#components/feedback.tsx";
 
 function asQualityTier(value: string): QualityTier {
   if (value === "official" || value === "team" || value === "community") return value;
@@ -416,10 +416,7 @@ export function AdminPage(): ReactElement {
   if (me.isError)
     return (
       <Page title="Admin dashboard">
-        <div role="alert">
-          Couldn’t check your admin access.
-          <RefreshButton checks={{ account: me.refetch }} />
-        </div>
+        <LoadError title="Couldn’t check your admin access" error={me.error} onRetry={me.refetch} />
       </Page>
     );
   if (!isAdmin) {
@@ -550,14 +547,11 @@ export function AdminPage(): ReactElement {
         {/* 1. Adoption & Health */}
         <TabsContent value="adoption" className="mt-6 space-y-6">
           {overview.isError ? (
-            <Alert variant="destructive">
-              <AlertTitle>Could not load overview</AlertTitle>
-              <AlertDescription>
-                {overview.error instanceof Error
-                  ? overview.error.message
-                  : "Check your connection and try again."}
-              </AlertDescription>
-            </Alert>
+            <LoadError
+              title="Couldn’t load the overview"
+              error={overview.error}
+              onRetry={overview.refetch}
+            />
           ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -729,14 +723,11 @@ export function AdminPage(): ReactElement {
               <Skeleton className="h-44 rounded-xl" />
             </div>
           ) : reviews.isError ? (
-            <Alert variant="destructive">
-              <AlertTitle>Could not load pending reviews</AlertTitle>
-              <AlertDescription>
-                {reviews.error instanceof Error
-                  ? reviews.error.message
-                  : "Check your connection and try again."}
-              </AlertDescription>
-            </Alert>
+            <LoadError
+              title="Couldn’t load pending reviews"
+              error={reviews.error}
+              onRetry={reviews.refetch}
+            />
           ) : (reviews.data?.length ?? 0) === 0 ? (
             <Card className="p-8 text-center text-sm text-muted-foreground">
               No MCP servers are waiting for review.
@@ -762,7 +753,11 @@ export function AdminPage(): ReactElement {
             </CardHeader>
             <CardContent>
               {adminTeams.isError ? (
-                <p role="alert">Couldn’t load teams. Refresh to retry.</p>
+                <LoadError
+                  title="Couldn’t load teams"
+                  error={adminTeams.error}
+                  onRetry={adminTeams.refetch}
+                />
               ) : adminTeams.isLoading ? (
                 <Skeleton className="h-48" />
               ) : (adminTeams.data?.length ?? 0) === 0 ? (
@@ -844,8 +839,8 @@ export function AdminPage(): ReactElement {
                 )}
               </CardTitle>
               <CardDescription>
-                The systems publishers can name in a listing, with other names people use and the team
-                that owns each.
+                The systems publishers can name in a listing, with other names people use and the
+                team that owns each.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -917,7 +912,11 @@ export function AdminPage(): ReactElement {
               </form>
 
               {taxonomy.isError ? (
-                <p role="alert">Couldn’t load systems. Refresh to retry.</p>
+                <LoadError
+                  title="Couldn’t load systems"
+                  error={taxonomy.error}
+                  onRetry={taxonomy.refetch}
+                />
               ) : taxonomy.isLoading ? (
                 <Skeleton className="h-44" />
               ) : (
@@ -1026,14 +1025,11 @@ export function AdminPage(): ReactElement {
               {pkgQuery.trim() !== debouncedPkgQuery || packages.isLoading ? (
                 <Skeleton className="h-52" />
               ) : packages.isError ? (
-                <Alert variant="destructive">
-                  <AlertTitle>Could not load catalog packages</AlertTitle>
-                  <AlertDescription>
-                    {packages.error instanceof Error
-                      ? packages.error.message
-                      : "Check your connection and try again."}
-                  </AlertDescription>
-                </Alert>
+                <LoadError
+                  title="Couldn’t load plugins"
+                  error={packages.error}
+                  onRetry={packages.refetch}
+                />
               ) : (packages.data?.length ?? 0) === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No packages match this filter.
@@ -1069,14 +1065,11 @@ export function AdminPage(): ReactElement {
               {audit.isLoading ? (
                 <Skeleton className="h-52" />
               ) : audit.isError ? (
-                <Alert variant="destructive">
-                  <AlertTitle>Could not load audit log</AlertTitle>
-                  <AlertDescription>
-                    {audit.error instanceof Error
-                      ? audit.error.message
-                      : "Check your connection and try again."}
-                  </AlertDescription>
-                </Alert>
+                <LoadError
+                  title="Couldn’t load the audit log"
+                  error={audit.error}
+                  onRetry={audit.refetch}
+                />
               ) : (audit.data?.length ?? 0) === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No audit events recorded yet.

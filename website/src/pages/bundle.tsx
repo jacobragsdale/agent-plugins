@@ -18,6 +18,7 @@ import type { ReactElement } from "react";
 
 import { useBundle, useMe } from "#api/client.ts";
 import { formatComposition, hasSkill, isMcpServer } from "#catalog.ts";
+import { LoadError } from "#components/feedback.tsx";
 import { PackageCard } from "#components/package-card.tsx";
 import { installedOnPrimaryDevice, InstallAction, SetupBanner } from "#components/setup-banner.tsx";
 
@@ -29,7 +30,7 @@ export function BundlePage({
   readonly bundleId: string;
 }): ReactElement {
   const { data: me, isLoading: setupLoading } = useMe();
-  const { data: detail, isLoading, error } = useBundle(ns, bundleId);
+  const { data: detail, isLoading, error, refetch } = useBundle(ns, bundleId);
 
   if (isLoading || setupLoading) {
     return (
@@ -51,14 +52,7 @@ export function BundlePage({
     return (
       <Page title={`${ns}/${bundleId}`}>
         <title>{`${ns}/${bundleId} · Agent Plugins`}</title>
-        <Alert variant="destructive">
-          <AlertTitle>Bundle unavailable</AlertTitle>
-          <AlertDescription>
-            {error instanceof Error
-              ? error.message
-              : "This bundle does not exist or your role does not grant access to it."}
-          </AlertDescription>
-        </Alert>
+        <LoadError title="Bundle unavailable" error={error} onRetry={refetch} />
       </Page>
     );
   }

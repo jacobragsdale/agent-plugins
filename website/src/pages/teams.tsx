@@ -28,10 +28,11 @@ import { useState } from "react";
 import type { FormEvent, ReactElement } from "react";
 
 import { useCreateTeam, useTeams } from "#api/client.ts";
+import { LoadError } from "#components/feedback.tsx";
 import type { Visibility } from "#api/client.ts";
 
 export function TeamsPage(): ReactElement {
-  const { data: teams, isLoading, isError, refetch, isFetching } = useTeams();
+  const { data: teams, isLoading, isError, error, refetch } = useTeams();
   const createTeam = useCreateTeam();
   const navigate = useNavigate();
 
@@ -140,12 +141,7 @@ export function TeamsPage(): ReactElement {
       }
     >
       {isError ? (
-        <div role="alert">
-          Couldn’t load teams.{" "}
-          <Button disabled={isFetching} onClick={() => void refetch()}>
-            {isFetching ? "Loading…" : "Try again"}
-          </Button>
-        </div>
+        <LoadError title="Couldn’t load teams" error={error} onRetry={refetch} />
       ) : isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           <Skeleton className="h-36 rounded-md" />

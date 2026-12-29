@@ -205,7 +205,7 @@ describe("every page", { concurrency: 4 }, () => {
       await page.waitForLoadState("networkidle").catch(() => {});
       assert.doesNotMatch(
         await page.locator("main").innerText(),
-        /(Package|Bundle|Team) unavailable|not found|doesn’t exist/i,
+        /(Plugin|Bundle|Team) unavailable|not found|doesn’t exist/i,
         `${path} leads nowhere`,
       );
       for (const href of await page
@@ -221,9 +221,6 @@ describe("every page", { concurrency: 4 }, () => {
     assert.ok(visited.size > 15, `Only ${visited.size} pages are linked`);
   });
 });
-
-// These pages show nothing but the error, and the browser's own reload is the way back.
-const NO_RETRY = ["/p/" + SQL, "/bundles/data-team/starter-kit", "/teams/data-team"];
 
 describe("when the server fails", { concurrency: 4 }, () => {
   for (const path of [
@@ -262,10 +259,6 @@ describe("when the server fails", { concurrency: 4 }, () => {
         for (let tries = 0; tries < 6 && (await alerts.count()) && (await retry.count()); tries++) {
           await retry.first().click();
           await page.waitForTimeout(500);
-        }
-        if (await alerts.count()) {
-          assert.ok(NO_RETRY.includes(path), `${path} has no button that recovers`);
-          await page.reload();
         }
         await gone(alerts);
         await screen(page, `${path} after the server is back`, { allow: /^HTTP (503|404)/ });

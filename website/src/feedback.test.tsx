@@ -1,6 +1,7 @@
+import { ApiError } from "@basis/ui";
 import { act, cleanup, render, screen } from "@basis/ui/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { RefreshButton } from "#components/feedback.tsx";
+import { LoadError, RefreshButton } from "#components/feedback.tsx";
 import { parseSelection } from "#pages/publish.tsx";
 
 afterEach(cleanup);
@@ -37,6 +38,30 @@ describe("manual refresh", () => {
       screen.getByRole("button", { name: "Refresh" }).click();
     });
     expect(screen.getByText(/Couldn’t refresh teams, audit/)).toBeTruthy();
+  });
+});
+
+describe("something that didn't load", () => {
+  const show = (error: unknown) => {
+    const again = vi.fn();
+    render(<LoadError title="Plugin unavailable" error={error} onRetry={again} />);
+    return again;
+  };
+  it("gives the server's reason and tries again", () => {
+    const again = show(new ApiError(503, { title: "The database is unavailable." }, "503"));
+    expect(screen.getByRole("alert").textContent).toMatch(/The database is unavailable\./);
+    act(() => screen.getByRole("button", { name: "Try again" }).click());
+    expect(again).toHaveBeenCalledTimes(1);
+  });
+  it("offers no second try for what isn't there or isn't allowed", () => {
+    show(new ApiError(404, { title: "Plugin not found." }, "404"));
+    expect(screen.getByRole("alert").textContent).toMatch(/Plugin not found\./);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+  it("speaks of the connection when there was no answer", () => {
+    show(null);
+    expect(screen.getByRole("alert").textContent).toMatch(/Check your connection/);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });
 

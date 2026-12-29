@@ -47,7 +47,7 @@ import {
 import type { Provenance } from "#api/client.ts";
 import { hasSkill, isMcpServer, isMixedPackage, qualityTierOf } from "#catalog.ts";
 import { AccessPanel } from "#components/access-panel.tsx";
-import { notifyError } from "#components/feedback.tsx";
+import { LoadError, notifyError } from "#components/feedback.tsx";
 import { PluginIcon, QualityTierBadge } from "#components/package-card.tsx";
 import { PluginUsage, SlashCommandPill } from "#components/plugin-usage.tsx";
 import {
@@ -160,7 +160,7 @@ export function PackagePage({
   readonly pkg: string;
 }): ReactElement {
   const { data: me, isLoading: setupLoading } = useMe();
-  const { data: detail, isLoading, error } = usePackage(ns, pkg);
+  const { data: detail, isLoading, error, refetch } = usePackage(ns, pkg);
   const yank = useYankVersion(ns, pkg);
   const revoke = useRevokePackage(ns, pkg);
   const detachGit = useDetachGit(ns, pkg);
@@ -197,14 +197,7 @@ export function PackagePage({
     return (
       <Page title={`${ns}/${pkg}`}>
         <title>{`${ns}/${pkg} · Agent Plugins`}</title>
-        <Alert variant="destructive">
-          <AlertTitle>Package unavailable</AlertTitle>
-          <AlertDescription>
-            {error instanceof Error
-              ? error.message
-              : "This package does not exist or your role does not grant access to it."}
-          </AlertDescription>
-        </Alert>
+        <LoadError title="Plugin unavailable" error={error} onRetry={refetch} />
       </Page>
     );
   }
