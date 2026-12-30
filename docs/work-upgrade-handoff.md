@@ -46,8 +46,8 @@ All of this is read-only. Write the answers in the private copy.
    `uninstall.exe` under `HKCU` is per-user, `uninstall.exe` under `HKLM` is all-users, and `MsiExec.exe` is the MSI.
 6. **How is the server deployed, and how is a deployment undone?** Also where PostgreSQL is backed up, and whether a
    restore has ever been tried. Note whether the deployment sets `Client__LatestVersion` or `Client__MinimumVersion`.
-7. **Where are the package archives?** Usually Artifact Keeper. How many packages and versions, and are there any MCP
-   servers?
+7. **Where are the package archives?** Check the storage provider and location in the current deployment. For Azure
+   Blob Storage, record the account, container and prefix. Count packages and versions and check for MCP servers.
 8. **Which agents do people use, and do they share computers?** Setup and sync are per Windows user.
 9. **What builds the company copy?** This repository's own CI (`.github/workflows/ci.yml`) only runs on GitHub. On Azure
    DevOps it has to be rewritten, and the lab's PostgreSQL and Azurite steps with it. `ci/azure-pipelines.yml` is not it:
@@ -109,8 +109,8 @@ how setup replaces the old app.
 | Old 2.0.0 apps, command-line tools and scoped CI tokens keep working against the 3.0 server: browsing in the app; installing, publishing and exporting with the command-line tool. | Tested in the lab |
 | An old installer and `manifest.json` left in the downloads folder do no harm. The server no longer reads that file: the portal takes the helper's version from the signed `windows-x64/update.json`. | Tested in the lab; the change of file is covered by a test |
 | Added after the rehearsal: the upgrade also removes the four sample systems and the unused approved groups from the taxonomy (`TaxonomyCleanup`), so its list of systems starts empty. An admin adds the company's own under **Admin → Taxonomy**. | Tested on an empty database |
-| `copy-archives` moves archives between stores and checks every file. | Tested between disk and Azurite; never with Artifact Keeper |
-| The new server still runs on Artifact Keeper, so the archive move can wait. | Read; the code did not change |
+| `copy-archives` copies retained archives to Azure Blob Storage and verifies their size and SHA-256 against PostgreSQL. | Tested between disk and Azurite, with no test against Artifact Keeper or live Azure |
+| With `Storage__Provider=Blob`, the server uses the configured Azure container. Older provider settings still work during migration. | Read in `server/src/storage.rs` |
 
 Not tested anywhere: an old installation on a company computer, real Cursor and VS Code with a remote MCP server, Azure
 sign-in for Blob Storage, and the company's own Defender and SmartScreen rules. Those last ones matter most. In the lab,
@@ -160,8 +160,9 @@ ran. **So "nothing was blocked" in the lab says nothing about a company computer
    within 30 minutes. To make the old app insist rather than suggest, set `Client__MinimumVersion=3.0.0`; until then old
    2.x apps can keep working, so ask the owner which they want. Follow progress in the client versions the server
    records.
-8. **Later, on its own day:** move the archives to Azure Blob Storage with the runbook in
-   [`azure-blob-storage.md`](azure-blob-storage.md). Do not combine it with the switch.
+8. **Verify archive storage.** If the deployment already uses Azure Blob Storage, confirm `Storage__Provider=Blob`
+   and the expected container and prefix. Otherwise, schedule a separate [archive cutover](azure-blob-storage.md#cutover)
+   after the server upgrade. Copy and verify the archives before switching to Blob.
 
 ## Rolling back
 

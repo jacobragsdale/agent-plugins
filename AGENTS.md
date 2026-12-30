@@ -7,15 +7,16 @@
 | `crates/agent-plugins-package` | Shared manifests, MCP definitions, listing metadata, validation, staging, ranked search, and wire types. Linked by both CLI and server. |
 | `crates/agent-plugins-core` | Target adapters, planner, transactional executor, SQLite ledger, marketplace client, and proxy/env helpers. |
 | `crates/agent-plugins-cli` | `agent-plugins` binary (CLI, setup wizard, `agent-plugins://` link handler), plus the maintainer tools `generate-schema` and `sign-release`. |
-| `server/` | Axum V2 API, Kerberos/LDAP/OIDC/token auth, PostgreSQL migrations (`server/migrations/`), archive storage (`storage.rs`: Azure Blob, Artifact Keeper, disk; `copy-archives` migration), and integration tests. |
+| `server/` | Axum V2 API, Kerberos/LDAP/OIDC/token auth, PostgreSQL migrations (`server/migrations/`), Azure Blob Storage for package archives (`src/storage/blob.rs`), the `copy-archives` migration tool, and integration tests. |
 | `website/` | `@basis/ui` + React 19 + TanStack Router/Query web portal (Node 26, pnpm 12, Vite+), embedded into `/app/wwwroot` by `server/Dockerfile`. |
 | `schemas/v2/` | JSON Schemas generated from Rust types (`source-manifest.schema.json`, `discovery.schema.json`). |
 | `marketplace/skills/` | Bundled `official` skills (`agent-plugins`, `publish`) embedded into the CLI. |
 | `ci/azure-pipelines.yml` | The pipeline a **team** copies to publish its plugins, served at `/ci/azure-pipelines.yml`. This repository's own CI is `.github/workflows/ci.yml`. |
 | `evals/` | End-to-end contract tests that run a real server, database, and helper ([README](evals/README.md)). |
-| `docs/` | Helper releases, Blob Storage, and the move of an existing deployment to 3.0. |
+| `docs/` | The [overview deck](docs/agent-plugins-overview.pdf), helper releases, Azure Blob Storage, and the move of an existing deployment to 3.0. |
 | `examples/hello/` | Sample package used by CLI help and tests. |
 | `scripts/website-pnpmfile.cjs` | Points the portal's install at the packed `@basis/ui` tarball. |
+| `scripts/generate_overview_pdf.py` | Source for the overview deck. Run `uv run scripts/generate_overview_pdf.py` to rebuild the PDF. |
 
 ## Verification
 

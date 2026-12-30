@@ -2,11 +2,13 @@
 
 An internal marketplace for AI agent skills and remote MCP servers.
 
+[View the 10-slide overview (PDF)](docs/agent-plugins-overview.pdf)
+
 ## Parts
 
 - **Web portal (`website/`)** — Browse and search plugins, manage connected devices and installed plugins (**My setup**), publish packages, manage teams and access rules, and review external MCP servers.
 - **Local helper & CLI (`agent-plugins`)** — Single Rust binary. Runs one-time setup, keeps itself up to date ([how to release it](docs/release-helper.md)), handles `agent-plugins://` portal links with browser-verified reviews, keeps installed skills synced in the background every 15 minutes, adds approved remote MCP servers to each agent's own settings, and provides a JSON CLI for people, agents, CI, and containers.
-- **Marketplace server (`server/`)** — Single Rust container serving the V2 API, static portal, JSON schemas, and client downloads, backed by PostgreSQL 16 and an archive store: Azure Blob Storage, Artifact Keeper, or local disk for development.
+- **Marketplace server (`server/`)** — One Rust container serves the V2 API, static portal, JSON schemas, and client downloads. PostgreSQL 16 holds the catalog and access rules. [Azure Blob Storage](docs/azure-blob-storage.md) holds one ZIP archive per package version.
 
 ## How it works
 
@@ -50,6 +52,8 @@ docker compose -f server/compose.yaml up --build
 curl -H 'X-Dev-User: CONTOSO\alice' http://127.0.0.1:8080/api/v2/me
 ```
 
+Compose stores archives on disk by default. Set `MARKETPLACE_STORAGE=Blob` to use [Azurite](docs/azure-blob-storage.md#local-development-with-azurite), the local Azure Blob Storage emulator.
+
 Development mode (`ASPNETCORE_ENVIRONMENT=Development`) seeds sample data and accepts `X-Dev-User` / `X-Dev-Groups`. Never enable it in production.
 
 Run the isolated workflow tests with `python3 -m evals smoke --build`. See [`evals/README.md`](evals/README.md) for prerequisites and what it covers.
@@ -62,7 +66,9 @@ Build the single runtime container from the repo root:
 docker build -f server/Dockerfile --build-context basis-dist=../basis-ui-dist -t marketplace-api .
 ```
 
-Production requirements: PostgreSQL 16 (migrations run automatically on startup unless `Database__MigrateOnStartup=false`), a private Azure Blob Storage container (or an Artifact Keeper generic repository), and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`. **Run exactly one replica**: device reviews and rate limits live in the server's memory.
+Production requires PostgreSQL 16, a private Azure Blob Storage container, and a Kerberos keytab/SPN (`KRB5_KTNAME`, `krb5.conf`) readable by UID `1654` with a writable `/tmp`. Database migrations run on startup unless `Database__MigrateOnStartup=false`. **Run exactly one replica** because device reviews and rate limits live in the server's memory.
+
+Set `Storage__Provider=Blob` explicitly. If the deployment already has archives in another store, [copy and verify them](docs/azure-blob-storage.md#cutover) before switching providers.
 
 Key environment variables (`Section__Key`):
 
@@ -73,10 +79,10 @@ Key environment variables (`Section__Key`):
 | `Auth__UserJwt__SigningKey` | Random secret (>= 32 bytes) that signs portal JWTs |
 | `Auth__LdapDomain`, `Auth__LdapServer` | Optional AD group lookup (SASL GSSAPI or LDAPS machine account) |
 | `Auth__AdminGroup` / `Auth__AdminAccounts__0` | Marketplace administrators |
-| `Storage__Provider` | Archive store: `Blob`, `ArtifactKeeper` or `Disk`. Unset keeps the earlier rule: `ArtifactKeeper__LocalPath` means disk, otherwise Artifact Keeper |
-| `Storage__AccountUrl`, `Container`, `Credential`, `Prefix` | Azure Blob Storage: account endpoint, private container, `WorkloadIdentity` / `ManagedIdentity` / `SharedKey`, optional path prefix ([details](docs/azure-blob-storage.md)) |
-| `ArtifactKeeper__BaseUrl`, `Repository`, `Username`, `Password` | Artifact Keeper archive storage |
-| `Storage__LocalPath` | Folder for archives with `Storage__Provider=Disk` |
+| `Storage__Provider` | `Blob` for Azure Blob Storage |
+| `Storage__AccountUrl`, `Storage__Container` | HTTPS Blob endpoint and name of the private container |
+| `Storage__Credential` | `WorkloadIdentity` on AKS or `ManagedIdentity` ([configuration](docs/azure-blob-storage.md#configuration)) |
+| `Storage__Prefix` | Optional path prefix inside the container |
 | `Server__DownloadsPath` | Folder with the signed Windows helper and its `update.json` ([how to release it](docs/release-helper.md)). Image: `/srv/downloads` |
 | `Client__MinimumVersion` | Oldest helper the server still answers (default `2.0.0`). `Client__LatestVersion` defaults to the server's own version, so leave it unset |
 | `Mcp__AllowedRemoteDomains__0` | Internal HTTPS domains for `internal-remote` trust tier |

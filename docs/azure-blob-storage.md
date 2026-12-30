@@ -1,10 +1,11 @@
 # Azure Blob Storage for package archives
 
-The marketplace keeps every published skill and plugin ZIP in an archive store. Azure Blob Storage is the production
-target. Artifact Keeper stays available for existing deployments and rollback, and local disk stays for development.
-PostgreSQL remains authoritative for package identities, versions, manifests, digests, permissions, approvals and
-lifecycle state. Users never see the store or need storage credentials: every download goes through the marketplace API,
-which enforces visibility first.
+Use a private Azure Blob Storage container for production package archives. PostgreSQL holds package identities,
+versions, manifests, digests, permissions, approvals and lifecycle state. The marketplace API checks access before
+serving each download. Users and CI jobs need no Azure storage credentials.
+
+New deployments can start with the [Blob configuration](#configuration) below. If another store already holds
+archives, follow the [cutover runbook](#cutover) before changing the running server's provider.
 
 ## How archives are stored
 
@@ -26,16 +27,25 @@ which enforces visibility first.
 
 ## Configuration
 
+This example uses AKS workload identity and a private container named `plugin-archives`. Replace the account URL
+and container name with the ones you provisioned.
+
+```ini
+Storage__Provider=Blob
+Storage__AccountUrl=https://contosomarketplace.blob.core.windows.net
+Storage__Container=plugin-archives
+Storage__Credential=WorkloadIdentity
+```
+
 | Setting | Meaning |
 | --- | --- |
-| `Storage__Provider` | `Blob`, `ArtifactKeeper` or `Disk`. Unset keeps the earlier rule: `ArtifactKeeper__LocalPath` means disk, otherwise Artifact Keeper. An explicit provider never falls back to another. |
+| `Storage__Provider` | Set `Blob` explicitly. The account URL alone does not select Azure Blob Storage. |
 | `Storage__AccountUrl` | Blob endpoint, for example `https://contosomarketplace.blob.core.windows.net`. No query string: SAS tokens are not supported. |
 | `Storage__Container` | The dedicated private container. |
 | `Storage__Prefix` | Optional path prefix inside the container. |
 | `Storage__Credential` | `WorkloadIdentity`, `ManagedIdentity` or `SharedKey`. Required, so the server never picks one silently. |
 | `Storage__ClientId` | Optional. Overrides `AZURE_CLIENT_ID`, for example to select a user-assigned managed identity. |
 | `Storage__AccountKey`, `Storage__AccountName` | `SharedKey` only. The account name comes from the URL unless set. |
-| `Storage__LocalPath` | `Disk` only. Falls back to `ArtifactKeeper__LocalPath`. |
 | `Storage__CreateContainer` | Development only: create the container at startup. Rejected outside Development. |
 
 Incomplete or invalid Blob settings stop the server at startup. Identity credentials require an `https` account URL;
@@ -64,8 +74,8 @@ Credentials:
    versioning, point-in-time restore, immutability policies, legal holds and backups would all keep purged data, and
    an immutability policy would make the purge fail. Decide which of these the container gets, and record any retention
    window as part of the purge promise, before enabling them.
-5. **Scanning and audit.** Check whether Artifact Keeper enforced scanning, quarantine or audit that must be replaced,
-   for example Defender for Storage malware scanning or `StorageBlobLogs` diagnostic settings.
+5. **Scanning and audit.** Check which scanning, quarantine and audit controls the deployment needs. Options include
+   Defender for Storage malware scanning and `StorageBlobLogs` diagnostic settings.
 6. **Lifecycle rules.** No lifecycle rule may delete archives or move them to the Archive tier, which cannot be read
    without rehydration.
 
@@ -74,7 +84,8 @@ Credentials:
 [Azurite](https://github.com/Azure/Azurite) is Microsoft's open-source Azure Storage emulator. It implements the Blob
 REST API, Shared Key signing and the conditional headers used here.
 
-With Docker Compose, archives go to Azurite instead of the disk volume:
+Compose defaults to `Storage__Provider=Disk` with `Storage__LocalPath=/app/data`. To exercise Blob storage locally,
+run the stack with Azurite.
 
 ```sh
 MARKETPLACE_STORAGE=Blob docker compose -f server/compose.yaml up --build
@@ -116,12 +127,21 @@ If `mcr.microsoft.com` is blocked, `npx azurite-blob` runs the same emulator fro
 
 ## Cutover
 
-Start by checking whether the deployment has any archives yet. A new deployment can start directly with
-`Storage__Provider=Blob`. An existing one copies its archives with `copy-archives`. It reads `PackageVersions` from
-PostgreSQL and copies every retained archive (current, withdrawn and historical; never purged) to the same
-`StoragePath`. It checks size and SHA-256 against the database in the source and again after writing. It never
-regenerates, republishes or overwrites anything. Both stores are configured exactly as for the server, and the
-source is read through its own configured prefix.
+Check the running server's startup log for the provider and location. Skip the copy if the deployment already uses
+the intended Blob container and prefix or has no archives. Older deployments that omit `Storage__Provider` use disk
+when `ArtifactKeeper__LocalPath` is set and Artifact Keeper otherwise.
+
+Give `copy-archives` the database connection, the [Blob settings](#configuration) and the existing store's settings.
+The `--from` and `--to` flags select the two providers for the copy independently of the running server.
+
+- **Artifact Keeper** deployments use `ArtifactKeeper__BaseUrl`, `ArtifactKeeper__Repository`,
+  `ArtifactKeeper__Username`, `ArtifactKeeper__Password` and the existing `ArtifactKeeper__Prefix` (default `marketplace`).
+- **Disk** deployments use `Storage__LocalPath` (or the legacy `ArtifactKeeper__LocalPath`). Replace `ArtifactKeeper`
+  with `Disk` in the cutover and rollback commands below.
+
+`copy-archives` reads `PackageVersions` from PostgreSQL and copies each retained archive to the same `StoragePath`.
+It verifies the size and SHA-256 against the database before and after each copy. It never regenerates, republishes
+or overwrites an archive. With `--apply`, it also deletes any purged releases still present in the target store.
 
 ```sh
 # Dry run (the default): reports what it would copy. Exit 0 only if nothing is missing, conflicting or failing.
@@ -140,14 +160,13 @@ marketplace copy-archives --from ArtifactKeeper --to Blob --apply
 3. Set `Storage__Provider=Blob` and restart while writes are paused. Check `/api/health` (`artifactStore: ok`), then
    download a current, an old, a pinned and a restricted package through the marketplace, and confirm that a denied
    user is refused. If anything fails, switch back before allowing writes.
-4. Resume writes. Keep the Artifact Keeper repository until the rollback window and any erasure obligations are
-   settled.
+4. Resume writes. Keep the previous store until the rollback window ends and any erasure obligations are settled.
 
 ## Rollback
 
-Before writes resume, rollback is a configuration switch. After writes resume, the Keeper repository is out of date:
-switching back alone would lose new releases and resurrect purged ones. Pause writes as for cutover, then reconcile
-Keeper against the current database:
+Before writes resume, restore the previous provider settings and restart the server to roll back. After writes
+resume, switching back alone would lose new releases and resurrect purged ones. Pause writes as for cutover, then
+reconcile the previous store against the current database.
 
 ```sh
 marketplace copy-archives --from Blob --to ArtifactKeeper            # dry run
@@ -155,9 +174,10 @@ marketplace copy-archives --from Blob --to ArtifactKeeper --apply    # copies ne
 ```
 
 With `--apply`, the tool deletes from the target any archive whose version was purged. It never deletes from the
-source. Packages deleted outright while on Blob have no database rows left, so their archives can remain in Keeper as
-orphans. Remove those separately if erasure requires it. Rehearse this path in staging before the production
-cutover.
+source. Packages deleted outright while on Blob have no database rows left, so their archives can remain in the
+previous store as orphans. Remove those separately if erasure requires it. Once the copy succeeds, restore the
+previous provider settings, restart the server and repeat the health and download checks before resuming writes.
+Rehearse this path in staging before the production cutover.
 
 ## Before the production cutover
 
